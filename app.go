@@ -102,11 +102,12 @@ type app struct {
 	pendingConflicts []syncConflict
 	ignoredConflicts map[string]string
 
-	// pingInterval 和 reconnectBaseDelay 用于测试调节保活和重连退避时间，零值使用默认值。
+	// pingInterval、reconnectBaseDelay、openShellTimeout 用于测试调节保活、重连退避与终端打开超时，零值使用默认值。
 	pingInterval time.Duration
 	// restoreActive 是恢复会话时上次激活的标签位置（从 1 开始），见 insertRestoredTab。
 	restoreActive      int
 	reconnectBaseDelay time.Duration
+	openShellTimeout   time.Duration
 
 	sidebarOpen bool
 	// sidebarWidth 是左侧主机列表宽度（DIP），默认 240，范围 200~360。
@@ -712,6 +713,8 @@ func (a *app) connectWithLayout(h hosts.Host, creds map[int]credential, layout *
 		leafCount = 1
 	}
 
+	shellTimeout := a.shellTimeout()
+
 	// cancel 只能在回到主线程之后调用：connectFailed 靠 ctx 区分“用户主动取消”和
 	// 真正的连接失败，提前调用会把失败误判成取消，错误提示就丢了。
 	go func() {
@@ -725,7 +728,9 @@ func (a *app) connectWithLayout(h hosts.Host, creds map[int]credential, layout *
 			})
 			shells = make([]*sshconn.Shell, leafCount)
 			for i := 0; i < leafCount; i++ {
-				shells[i], err = client.OpenShell(80, 24)
+				shellCtx, cancelShell := context.WithTimeout(ctx, shellTimeout)
+				shells[i], err = client.OpenShellContext(shellCtx, 80, 24)
+				cancelShell()
 				if err != nil {
 					for j := 0; j < i; j++ {
 						shells[j].Close()
@@ -1069,8 +1074,10 @@ func (a *app) addTab(h hosts.Host, client *sshconn.Client, shell *sshconn.Shell)
 	leaf, err := a.newPane(t, shell)
 	if err != nil {
 		stop()
-		shell.Close()
-		client.Close()
+		go func() {
+			shell.Close()
+			client.Close()
+		}()
 		a.notice = locales.AppTerminalStartFailed(friendlyTerminalError(err))
 		return
 	}
@@ -1269,10 +1276,12 @@ func (a *app) addTabWithLayout(h hosts.Host, client *sshconn.Client, shells []*s
 	root, err := a.restorePaneNode(t, shells, &idx, layout)
 	if err != nil {
 		stop()
-		for _, s := range shells {
-			s.Close()
-		}
-		client.Close()
+		go func() {
+			for _, s := range shells {
+				s.Close()
+			}
+			client.Close()
+		}()
 		a.notice = locales.AppTerminalStartFailed(friendlyTerminalError(err))
 		return
 	}
@@ -1623,17 +1632,20 @@ func (p *pane) leaves() int {
 // 同一个标签同时只处理一个拆分请求：连点按钮不应一下子多出好几个窗格，
 // 而且上一个新窗格还没出现时，“当前窗格”也还没确定。
 func (a *app) split(t *tab, vertical bool) {
-	if t == nil || (!t.local && t.client == nil) || t.splitting {
+	if t == nil || (!t.local && (t.client == nil || t.reconnecting)) || t.splitting {
 		return
 	}
 	client := t.client
 	isLocal := t.local
+	shellTimeout := a.shellTimeout()
 	t.splitting = true
 	go func() {
 		var shell *sshconn.Shell
 		var err error
 		if !isLocal && client != nil {
-			shell, err = client.OpenShell(80, 24)
+			shellCtx, cancelShell := context.WithTimeout(context.Background(), shellTimeout)
+			shell, err = client.OpenShellContext(shellCtx, 80, 24)
+			cancelShell()
 		}
 		a.post(func() {
 			t.splitting = false
@@ -1641,16 +1653,16 @@ func (a *app) split(t *tab, vertical bool) {
 				a.notice = "拆分窗格失败：" + strings.TrimPrefix(friendlySSHConnectError("", err), "连接失败：")
 				return
 			}
-			if !slices.Contains(a.tabs, t) {
+			if !slices.Contains(a.tabs, t) || (!isLocal && t.client != client) {
 				if shell != nil {
-					shell.Close()
+					go shell.Close()
 				}
 				return
 			}
 			leaf, err := a.newPane(t, shell)
 			if err != nil {
 				if shell != nil {
-					shell.Close()
+					go shell.Close()
 				}
 				a.notice = locales.AppTerminalStartFailed(friendlyTerminalError(err))
 				return
@@ -2023,6 +2035,19 @@ func (a *app) stopReconnect(t *tab, err error) {
 	a.notice = locales.AppReconnectStopped(t.host.Name, strings.TrimPrefix(friendlySSHConnectError("", err), "连接失败："))
 }
 
+func (a *app) shellTimeout() time.Duration {
+	if a.openShellTimeout > 0 {
+		return a.openShellTimeout
+	}
+	return 15 * time.Second
+}
+
+type reconnectPaneSpec struct {
+	pane *pane
+	cols int
+	rows int
+}
+
 func (a *app) retryReconnect(ctx context.Context, t *tab, attempt int) {
 	if ctx.Err() != nil || !t.reconnecting || !slices.Contains(a.tabs, t) {
 		return
@@ -2034,12 +2059,52 @@ func (a *app) retryReconnect(ctx context.Context, t *tab, attempt int) {
 		a.stopReconnect(t, err)
 		return
 	}
+	var specs []reconnectPaneSpec
+	if t.root != nil {
+		t.root.each(func(p *pane) {
+			cols, rows := 80, 24
+			if p.term != nil {
+				if c, r := p.term.Size(); c > 0 && r > 0 {
+					cols, rows = c, r
+				}
+			}
+			specs = append(specs, reconnectPaneSpec{pane: p, cols: cols, rows: rows})
+		})
+	}
+	shellTimeout := a.shellTimeout()
 	go func() {
 		client, err := sshconn.Dial(ctx, cfg)
+		var shells map[*pane]*sshconn.Shell
+		if err == nil {
+			shells = make(map[*pane]*sshconn.Shell, len(specs))
+			for _, spec := range specs {
+				shellCtx, cancelShell := context.WithTimeout(ctx, shellTimeout)
+				sh, sErr := client.OpenShellContext(shellCtx, spec.cols, spec.rows)
+				cancelShell()
+				if sErr != nil {
+					for _, opened := range shells {
+						opened.Close()
+					}
+					client.Close()
+					client = nil
+					shells = nil
+					err = sErr
+					break
+				}
+				shells[spec.pane] = sh
+			}
+		}
 		a.post(func() {
 			if ctx.Err() != nil || !t.reconnecting || !slices.Contains(a.tabs, t) {
-				if client != nil {
-					client.Close()
+				if client != nil || len(shells) > 0 {
+					go func() {
+						for _, sh := range shells {
+							sh.Close()
+						}
+						if client != nil {
+							client.Close()
+						}
+					}()
 				}
 				return
 			}
@@ -2054,12 +2119,12 @@ func (a *app) retryReconnect(ctx context.Context, t *tab, attempt int) {
 				})
 				return
 			}
-			a.finishReconnect(t, client)
+			a.finishReconnect(t, client, shells)
 		})
 	}()
 }
 
-func (a *app) finishReconnect(t *tab, client *sshconn.Client) {
+func (a *app) finishReconnect(t *tab, client *sshconn.Client, shells map[*pane]*sshconn.Shell) {
 	t.reconnecting = false
 	t.reconnectAttempt = 0
 	t.stalled = false
@@ -2097,21 +2162,16 @@ func (a *app) finishReconnect(t *tab, client *sshconn.Client) {
 	}
 
 	t.root.each(func(p *pane) {
-		cols, rows := 80, 24
-		if p.term != nil {
-			if c, r := p.term.Size(); c > 0 && r > 0 {
-				cols, rows = c, r
-			}
-		}
-		shell, err := client.OpenShell(cols, rows)
-		if err != nil {
+		shell := shells[p]
+		delete(shells, p)
+		if shell == nil {
 			p.ended = true
 			return
 		}
 		oldTerm := p.term
 		term, err := a.createTerminal(t, p, shell, shell)
 		if err != nil {
-			shell.Close()
+			go shell.Close()
 			p.ended = true
 			return
 		}
@@ -2123,6 +2183,13 @@ func (a *app) finishReconnect(t *tab, client *sshconn.Client) {
 		p.ended = false
 		p.promptUser, p.promptDir, p.lastTermDir, p.lastTermTitle = "", "", "", ""
 	})
+	if len(shells) > 0 {
+		go func() {
+			for _, sh := range shells {
+				sh.Close()
+			}
+		}()
+	}
 	a.saveSessionLayout()
 }
 
@@ -2405,9 +2472,10 @@ func (a *app) ensureFiles(t *tab) {
 	if t.local || t.client == nil || t.files != nil || t.filesBusy || t.filesError != "" {
 		return
 	}
+	client := t.client
 	t.filesBusy = true
 	go func() {
-		files, err := t.client.OpenFiles()
+		files, err := client.OpenFiles()
 		home := ""
 		if err == nil {
 			home, err = files.Home()
@@ -2428,7 +2496,7 @@ func (a *app) ensureFiles(t *tab) {
 				}
 				return
 			}
-			if !slices.Contains(a.tabs, t) {
+			if !slices.Contains(a.tabs, t) || t.client != client {
 				go files.Close()
 				return
 			}

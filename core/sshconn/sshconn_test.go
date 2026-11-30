@@ -1083,3 +1083,189 @@ func TestWriteOrCreateFile(t *testing.T) {
 		t.Fatalf("expected ErrRemoteChanged when expectExists=false on existing file, got %v", err)
 	}
 }
+
+func TestOpenShellContextTimeoutAndCancel(t *testing.T) {
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvCfg := &ssh.ServerConfig{
+		PasswordCallback: func(_ ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
+			if string(password) == testPassword {
+				return nil, nil
+			}
+			return nil, errors.New("bad password")
+		},
+	}
+	srvCfg.AddHostKey(signer)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverDone := make(chan struct{})
+	var wg sync.WaitGroup
+	// t.Cleanup 按 LIFO 执行：先关闭连接和监听，最后等待 goroutine 退出。
+	t.Cleanup(wg.Wait)
+	t.Cleanup(func() {
+		close(serverDone)
+		_ = ln.Close()
+	})
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			rawConn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			wg.Add(1)
+			go func(c net.Conn) {
+				defer wg.Done()
+				defer c.Close()
+				sconn, chans, reqs, err := ssh.NewServerConn(c, srvCfg)
+				if err != nil {
+					return
+				}
+				defer sconn.Close()
+				go ssh.DiscardRequests(reqs)
+				for newCh := range chans {
+					if newCh.ChannelType() != "session" {
+						_ = newCh.Reject(ssh.UnknownChannelType, "unknown")
+						continue
+					}
+					ch, reqs, err := newCh.Accept()
+					if err != nil {
+						continue
+					}
+					wg.Add(1)
+					go func(ch ssh.Channel, reqs <-chan *ssh.Request) {
+						defer wg.Done()
+						defer ch.Close()
+						for {
+							select {
+							case <-serverDone:
+								return
+							case req, ok := <-reqs:
+								if !ok {
+									return
+								}
+								switch req.Type {
+								case "pty-req":
+									if req.WantReply {
+										_ = req.Reply(true, nil)
+									}
+								case "shell":
+									// 故意不回复，模拟服务端在 shell 请求后卡死。
+									<-serverDone
+									return
+								default:
+									if req.WantReply {
+										_ = req.Reply(false, nil)
+									}
+								}
+							}
+						}
+					}(ch, reqs)
+				}
+			}(rawConn)
+		}
+	}()
+
+	host, portStr, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dialStalled := func(t *testing.T) *Client {
+		t.Helper()
+		client, err := Dial(context.Background(), Config{
+			Host:     host,
+			Port:     port,
+			User:     "dev",
+			Password: testPassword,
+			HostKeys: acceptAll(t),
+		})
+		if err != nil {
+			t.Fatalf("Dial 失败: %v", err)
+		}
+		t.Cleanup(func() { _ = client.Close() })
+		return client
+	}
+
+	t.Run("timeout", func(t *testing.T) {
+		client := dialStalled(t)
+		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		sh, err := client.OpenShellContext(ctx, 80, 24)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			if sh != nil {
+				_ = sh.Close()
+			}
+			t.Fatalf("期望 context.DeadlineExceeded，实际得到 %v", err)
+		}
+		if elapsed := time.Since(start); elapsed > time.Second {
+			t.Fatalf("超时返回过慢: %v", elapsed)
+		}
+		_ = client.Close()
+	})
+
+	t.Run("cancel", func(t *testing.T) {
+		client := dialStalled(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		time.AfterFunc(80*time.Millisecond, cancel)
+		start := time.Now()
+		sh, err := client.OpenShellContext(ctx, 80, 24)
+		if !errors.Is(err, context.Canceled) {
+			if sh != nil {
+				_ = sh.Close()
+			}
+			t.Fatalf("期望 context.Canceled，实际得到 %v", err)
+		}
+		if elapsed := time.Since(start); elapsed > time.Second {
+			t.Fatalf("取消返回过慢: %v", elapsed)
+		}
+		_ = client.Close()
+	})
+
+	t.Run("already_canceled", func(t *testing.T) {
+		client := dialStalled(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		sh, err := client.OpenShellContext(ctx, 80, 24)
+		if !errors.Is(err, context.Canceled) {
+			if sh != nil {
+				_ = sh.Close()
+			}
+			t.Fatalf("期望 context.Canceled，实际得到 %v", err)
+		}
+	})
+
+	t.Run("success", func(t *testing.T) {
+		server := startServer(t, devsshd.Options{})
+		client := mustDial(t, dialConfig(server, acceptAll(t)))
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		sh, err := client.OpenShellContext(ctx, 80, 24)
+		if err != nil {
+			t.Fatalf("OpenShellContext 失败: %v", err)
+		}
+		defer sh.Close()
+		if _, err := io.WriteString(sh, "echo open-shell-ok\nexit\n"); err != nil {
+			t.Fatal(err)
+		}
+		out, _ := io.ReadAll(sh)
+		if !strings.Contains(string(out), "open-shell-ok") {
+			t.Fatalf("未收到 shell 输出: %q", string(out))
+		}
+	})
+}

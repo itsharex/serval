@@ -1,6 +1,7 @@
 package sshconn
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -26,9 +27,87 @@ type Shell struct {
 
 // OpenShell 申请 PTY 并启动登录 shell。
 func (c *Client) OpenShell(cols, rows int) (*Shell, error) {
+	return c.OpenShellContext(context.Background(), cols, rows)
+}
+
+type openShellResult struct {
+	sh  *Shell
+	err error
+}
+
+// OpenShellContext 申请 PTY 并启动登录 shell，支持通过 ctx 取消或超时。
+// 取消或超时时会在后台关闭尚未返回的会话，调用方立即收到 ctx.Err()，不会阻塞在死连接上。
+func (c *Client) OpenShellContext(ctx context.Context, cols, rows int) (*Shell, error) {
+	if c == nil || c.conn == nil {
+		return nil, errors.New("sshconn: 客户端未连接")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	var mu sync.Mutex
+	var canceled bool
+	var delivered bool
+	var sess *ssh.Session
+	done := make(chan openShellResult, 1)
+
+	go func() {
+		sh, err := c.openShellSteps(cols, rows, func(s *ssh.Session) bool {
+			mu.Lock()
+			defer mu.Unlock()
+			if canceled {
+				return false
+			}
+			sess = s
+			return true
+		})
+		mu.Lock()
+		if canceled {
+			mu.Unlock()
+			if sh != nil {
+				_ = sh.Close()
+			}
+			return
+		}
+		delivered = true
+		done <- openShellResult{sh: sh, err: err}
+		mu.Unlock()
+	}()
+
+	select {
+	case res := <-done:
+		return res.sh, res.err
+	case <-ctx.Done():
+		mu.Lock()
+		canceled = true
+		if delivered {
+			mu.Unlock()
+			res := <-done
+			if res.sh != nil {
+				go res.sh.Close()
+			}
+		} else {
+			s := sess
+			mu.Unlock()
+			if s != nil {
+				go s.Close()
+			}
+		}
+		return nil, ctx.Err()
+	}
+}
+
+func (c *Client) openShellSteps(cols, rows int, onSession func(*ssh.Session) bool) (*Shell, error) {
 	session, err := c.conn.NewSession()
 	if err != nil {
 		return nil, fmt.Errorf("打开会话失败: %w", err)
+	}
+	if onSession != nil && !onSession(session) {
+		_ = session.Close()
+		return nil, context.Canceled
 	}
 	stdin, err := session.StdinPipe()
 	if err != nil {

@@ -1,17 +1,25 @@
 package main
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"serval/core/hosts"
 	"serval/core/sshconn"
 	"serval/internal/devsshd"
 
 	"github.com/egoist/mygo/ui"
+	"golang.org/x/crypto/ssh"
 )
 
 // 只有网络类错误值得自动重试；认证和主机密钥类错误重试只会重复失败。
@@ -172,4 +180,324 @@ func TestEnterReconnectsEndedTerminal(t *testing.T) {
 	h.pump("重连后的终端可用", func() bool {
 		return strings.Contains(cur.focus.term.Text(), "enter-reconnected-7")
 	})
+}
+
+func newTestHostSigner(t *testing.T) ssh.Signer {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return signer
+}
+
+func listenLoopbackWithRetry(t *testing.T, addr string) net.Listener {
+	t.Helper()
+	var ln net.Listener
+	var err error
+	for range 20 {
+		ln, err = net.Listen("tcp", addr)
+		if err == nil {
+			return ln
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("监听 %s 失败: %v", addr, err)
+	return nil
+}
+
+func startDevSSHDWithRetry(t *testing.T, opts devsshd.Options) *devsshd.Server {
+	t.Helper()
+	var srv *devsshd.Server
+	var err error
+	for range 20 {
+		srv, err = devsshd.Start(opts)
+		if err == nil {
+			return srv
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("启动 devsshd(%s) 失败: %v", opts.Addr, err)
+	return nil
+}
+
+// 握手成功后服务器对 "shell" 请求故意不回包时，自动重连的 OpenShell 必须在后台超时退出，
+// 绝不能阻塞 UI 主线程，且恢复正常服务端后能自动重连成功。
+func TestAutoReconnectOpenShellStallDoesNotBlockMainThread(t *testing.T) {
+	signer := newTestHostSigner(t)
+	srv1 := startDevSSHDWithRetry(t, devsshd.Options{HostKeys: []ssh.Signer{signer}, Password: testPassword})
+	addr := srv1.Addr().String()
+	host, portStr, err := net.SplitHostPort(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	h := newHarness(t, hosts.Host{
+		ID:      "stall-host",
+		Name:    "stall",
+		Address: host,
+		Port:    port,
+		User:    "dev",
+		Auth:    hosts.AuthPassword,
+	})
+	h.a.pingInterval = 50 * time.Millisecond
+	h.a.reconnectBaseDelay = 50 * time.Millisecond
+	h.a.openShellTimeout = 150 * time.Millisecond
+
+	h.click("stall")
+	h.pump("密码询问", func() bool { return h.a.auth.open })
+	h.a.auth.secret = testPassword
+	h.tt.Frame()
+	h.click("连接")
+	h.pump("主机密钥询问", func() bool { return len(h.a.prompts) > 0 })
+	h.click("信任并连接")
+	h.pump("会话建立", func() bool { return len(h.a.tabs) == 1 })
+	tb := h.a.tabs[0]
+
+	// 断开第一台服务器，触发自动重连。
+	srv1.Close()
+	h.pump("开始重连", func() bool { return tb.reconnecting })
+
+	// 在同一地址启动会接受认证但卡死 "shell" 请求的服务端。
+	srvCfg := &ssh.ServerConfig{
+		PasswordCallback: func(_ ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
+			if string(password) == testPassword {
+				return nil, nil
+			}
+			return nil, errors.New("bad password")
+		},
+	}
+	srvCfg.AddHostKey(signer)
+
+	ln := listenLoopbackWithRetry(t, addr)
+	stallDone := make(chan struct{})
+	var stallCloseOnce sync.Once
+	var stallWG sync.WaitGroup
+	closeStallServer := func() {
+		stallCloseOnce.Do(func() {
+			close(stallDone)
+			_ = ln.Close()
+			stallWG.Wait()
+		})
+	}
+	t.Cleanup(closeStallServer)
+
+	var shellStalled atomic.Bool
+	stallWG.Add(1)
+	go func() {
+		defer stallWG.Done()
+		for {
+			rawConn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			stallWG.Add(1)
+			go func(c net.Conn) {
+				defer stallWG.Done()
+				defer c.Close()
+				sconn, chans, reqs, err := ssh.NewServerConn(c, srvCfg)
+				if err != nil {
+					return
+				}
+				defer sconn.Close()
+				go ssh.DiscardRequests(reqs)
+				for newCh := range chans {
+					if newCh.ChannelType() != "session" {
+						_ = newCh.Reject(ssh.UnknownChannelType, "unknown")
+						continue
+					}
+					ch, reqs, err := newCh.Accept()
+					if err != nil {
+						continue
+					}
+					stallWG.Add(1)
+					go func(ch ssh.Channel, reqs <-chan *ssh.Request) {
+						defer stallWG.Done()
+						defer ch.Close()
+						for {
+							select {
+							case <-stallDone:
+								return
+							case req, ok := <-reqs:
+								if !ok {
+									return
+								}
+								switch req.Type {
+								case "pty-req":
+									if req.WantReply {
+										_ = req.Reply(true, nil)
+									}
+								case "shell":
+									shellStalled.Store(true)
+									<-stallDone
+									return
+								default:
+									if req.WantReply {
+										_ = req.Reply(false, nil)
+									}
+								}
+							}
+						}
+					}(ch, reqs)
+				}
+			}(rawConn)
+		}
+	}()
+
+	// 主线程帧循环必须保持响应，且 OpenShell 超时后应继续递增重试次数。
+	h.pump("重连触发 OpenShell 卡死", func() bool { return shellStalled.Load() })
+	beforeAttempt := tb.reconnectAttempt
+	h.pump("OpenShell 超时后推进下一轮重连", func() bool { return tb.reconnectAttempt > beforeAttempt })
+
+	// 换回正常服务端，验证自动重连能恢复可用终端。
+	closeStallServer()
+	srv2 := startDevSSHDWithRetry(t, devsshd.Options{Addr: addr, HostKeys: []ssh.Signer{signer}, Password: testPassword})
+	defer srv2.Close()
+
+	h.pump("自动重连恢复完成", func() bool { return !tb.reconnecting && !tb.focus.ended && tb.client != nil })
+	tb.focus.term.Send([]byte("echo reconnect-after-stall-$((2+3))\n"))
+	h.pump("恢复后的终端可用", func() bool {
+		return strings.Contains(tb.focus.term.Text(), "reconnect-after-stall-5")
+	})
+}
+
+// 分屏打开第二个终端时若远端对 "shell" 请求卡死，必须在超时后恢复 splitting 状态并给出提示，
+// 不得让界面或分屏锁永久卡住。
+func TestSplitOpenShellTimeoutRecoversSplittingFlag(t *testing.T) {
+	signer := newTestHostSigner(t)
+	srvCfg := &ssh.ServerConfig{
+		PasswordCallback: func(_ ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
+			if string(password) == testPassword {
+				return nil, nil
+			}
+			return nil, errors.New("bad password")
+		},
+	}
+	srvCfg.AddHostKey(signer)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	t.Cleanup(wg.Wait)
+	t.Cleanup(func() {
+		close(done)
+		_ = ln.Close()
+	})
+
+	var shellCount atomic.Int32
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			rawConn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			wg.Add(1)
+			go func(c net.Conn) {
+				defer wg.Done()
+				defer c.Close()
+				sconn, chans, reqs, err := ssh.NewServerConn(c, srvCfg)
+				if err != nil {
+					return
+				}
+				defer sconn.Close()
+				go ssh.DiscardRequests(reqs)
+				for newCh := range chans {
+					if newCh.ChannelType() != "session" {
+						_ = newCh.Reject(ssh.UnknownChannelType, "unknown")
+						continue
+					}
+					ch, reqs, err := newCh.Accept()
+					if err != nil {
+						continue
+					}
+					wg.Add(1)
+					go func(ch ssh.Channel, reqs <-chan *ssh.Request) {
+						defer wg.Done()
+						defer ch.Close()
+						for {
+							select {
+							case <-done:
+								return
+							case req, ok := <-reqs:
+								if !ok {
+									return
+								}
+								switch req.Type {
+								case "pty-req":
+									if req.WantReply {
+										_ = req.Reply(true, nil)
+									}
+								case "shell":
+									if shellCount.Add(1) == 1 {
+										if req.WantReply {
+											_ = req.Reply(true, nil)
+										}
+									} else {
+										// 第二个窗格故意不回包，触发 OpenShellContext 超时。
+										<-done
+										return
+									}
+								default:
+									if req.WantReply {
+										_ = req.Reply(false, nil)
+									}
+								}
+							}
+						}
+					}(ch, reqs)
+				}
+			}(rawConn)
+		}
+	}()
+
+	host, portStr, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	h := newHarness(t, hosts.Host{
+		ID:      "split-stall",
+		Name:    "split-stall",
+		Address: host,
+		Port:    port,
+		User:    "dev",
+		Auth:    hosts.AuthPassword,
+	})
+	h.a.openShellTimeout = 150 * time.Millisecond
+
+	h.click("split-stall")
+	h.pump("密码询问", func() bool { return h.a.auth.open })
+	h.a.auth.secret = testPassword
+	h.tt.Frame()
+	h.click("连接")
+	h.pump("主机密钥询问", func() bool { return len(h.a.prompts) > 0 })
+	h.click("信任并连接")
+	h.pump("会话建立", func() bool { return len(h.a.tabs) == 1 })
+	tb := h.a.tabs[0]
+
+	h.a.split(tb, true)
+	h.pump("分屏超时恢复 splitting 状态", func() bool { return !tb.splitting && h.a.notice != "" })
+	if !strings.Contains(h.a.notice, "拆分窗格失败") || !strings.Contains(h.a.notice, "连接超时") {
+		t.Fatalf("期望分屏超时提示，实际为 %q", h.a.notice)
+	}
+	if tb.root.leaves() != 1 {
+		t.Fatalf("分屏失败后应保持 1 个窗格，实际为 %d", tb.root.leaves())
+	}
 }
