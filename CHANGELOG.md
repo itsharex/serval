@@ -2,6 +2,12 @@
 
 All notable changes to Serval will be documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.6.10] - 2026-11-30
+
+### Fixed
+
+- **UI Hang on Auto-Reconnect & Timeout Protection (`app.go`, `core/sshconn/shell.go`)**: Moved `OpenShell` out of `finishReconnect` on the UI main thread into the background `retryReconnect` goroutine so a stalled SSH `shell` request can no longer freeze the entire application; added `OpenShellContext` with a 15-second timeout and cancellation cleanup across connect, split, and reconnect flows, moved remaining synchronous `Close()` calls off the main thread, and captured `client` safely before background `ensureFiles` calls.
+
 ## [0.6.9] - 2026-11-28
 
 ### Added
