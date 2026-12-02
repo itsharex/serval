@@ -295,18 +295,25 @@ func TestPaletteCheckUpdate(t *testing.T) {
 }
 
 func TestUpdateDialogRendersMarkdownNotes(t *testing.T) {
-	body := `## Downloads · 下载
+	body := `### Changed
+
+| Module · 模块 | Improvement · 改进 |
+|---|---|
+| Native UI | ` + "`AlertDialogWith`" + ` 危险按钮标红 |
+
+- 修复更新日志 Markdown 表格渲染
+
+---
+
+## Downloads · 下载
 
 | Platform · 平台 | Desktop App · 桌面应用 |
 |---|---|
 | macOS 13+ | ` + "`serval-99.0.0.dmg`" + ` |
-| Windows 10 / 11 | Installer · 安装版<br>` + "`serval-setup-99.0.0-amd64.exe`" + ` |
 
 > **macOS:** ad-hoc signed, use Homebrew.
 
-<!-- Release notes generated using configuration in .github/release.yml -->
-
-- 修复更新日志 Markdown 表格渲染`
+<!-- Release notes generated using configuration in .github/release.yml -->`
 
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(githubReleaseResponse{
@@ -327,22 +334,61 @@ func TestUpdateDialogRendersMarkdownNotes(t *testing.T) {
 	h.tt.Frame()
 
 	texts := h.tt.Texts()
-	for _, rawMarker := range []string{"## ", "|---|", "<br>", "<!--", "**macOS:**"} {
+	for _, rawMarker := range []string{"### ", "## ", "|---|", "<br>", "<!--", "**macOS:**"} {
 		for _, txt := range texts {
 			if strings.Contains(txt, rawMarker) {
 				t.Fatalf("更新日志仍显示未渲染的原始标记 %q: %q", rawMarker, txt)
 			}
 		}
 	}
-	if !h.tt.HasText("Downloads · 下载") {
+	for _, hidden := range []string{"Downloads · 下载", "Platform · 平台", "serval-99.0.0.dmg"} {
+		if h.tt.HasText(hidden) {
+			t.Fatalf("更新日志应过滤掉下载说明 %q: texts=%q", hidden, texts)
+		}
+	}
+	if !h.tt.HasText("Changed") {
 		t.Fatalf("未渲染 Markdown 标题: texts=%q", texts)
 	}
-	if !h.tt.HasText("Platform · 平台") || !h.tt.HasText("serval-99.0.0.dmg") {
+	if !h.tt.HasText("Module · 模块") || !h.tt.HasText("AlertDialogWith") {
 		t.Fatalf("未渲染 Markdown 表格单元: texts=%q", texts)
 	}
 	if !h.tt.HasText("• 修复更新日志 Markdown 表格渲染") {
 		t.Fatalf("未渲染 Markdown 列表项: texts=%q", texts)
 	}
+}
+
+func TestExtractUpdateNotes(t *testing.T) {
+	t.Run("new format keeps changelog and strips downloads", func(t *testing.T) {
+		raw := "### Added\n\n- Editor word-wrap toggle\n\n---\n\n## Downloads · 下载\n\n| Platform | App |\n|---|---|\n| macOS | `serval-0.6.11.dmg` |\n\n**Full Changelog**: https://github.com/jhzhang09/serval/compare/v0.6.10...v0.6.11\n"
+		got := extractUpdateNotes(raw)
+		want := "### Added\n\n- Editor word-wrap toggle"
+		if got != want {
+			t.Fatalf("extractUpdateNotes() =\n%q\nwant:\n%q", got, want)
+		}
+	})
+
+	t.Run("legacy v0.6.10 downloads-only returns empty", func(t *testing.T) {
+		raw := "## Downloads · 下载\n\n| Platform · 平台 | Desktop App |\n|---|---|\n| macOS | `serval-0.6.10.dmg` |\n\n<!-- Release notes generated -->\n\n**Full Changelog**: https://github.com/jhzhang09/serval/compare/v0.6.9...v0.6.10\n"
+		if got := extractUpdateNotes(raw); got != "" {
+			t.Fatalf("legacy downloads-only should return empty, got %q", got)
+		}
+	})
+
+	t.Run("mixed format keeps sections after downloads", func(t *testing.T) {
+		raw := "## Downloads · 下载\n\n- `serval.dmg`\n\n## What's Changed\n\n- fix bug\n"
+		got := extractUpdateNotes(raw)
+		want := "## What's Changed\n\n- fix bug"
+		if got != want {
+			t.Fatalf("extractUpdateNotes() = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("plain changelog unchanged", func(t *testing.T) {
+		raw := "### Fixed\n- something\n"
+		if got := extractUpdateNotes(raw); got != "### Fixed\n- something" {
+			t.Fatalf("extractUpdateNotes() = %q", got)
+		}
+	})
 }
 
 func TestUpdateSkipVersionAndOpenURLFallback(t *testing.T) {

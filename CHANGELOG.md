@@ -14,6 +14,10 @@ All notable changes to Serval will be documented in this file. The format follow
 
 - **Built-in Editor Word-Wrap Toggle (`editor.go`, `settings.go`)**: Added an `"自动换行"` checkbox in the built-in UTF-8 text editor backed by `TextArea.NoWrap()` for horizontal scrolling of long lines, persisted locally via `EditorNoWrap` in `device.json`.
 
+### Fixed
+
+- **Release Notes & In-App Update Changelog (`.github/workflows/release.yml`, `scripts/build-release-notes.sh`, `update.go`)**: Extracted the real version changelog from `CHANGELOG.md` when publishing GitHub Releases (placed above the download matrix with `<version>` substituted) and filtered out the `## Downloads · 下载` boilerplate in the in-app update dialog so users see actual release notes.
+
 ## [0.6.10] - 2026-11-30
 
 ### Fixed

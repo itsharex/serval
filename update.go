@@ -283,7 +283,7 @@ func (a *app) updateDialog(c *ui.Context, colors design.Colors) {
 				}
 			})
 
-			if notes := stripHTMLComments(info.Notes); notes != "" {
+			if notes := extractUpdateNotes(info.Notes); notes != "" {
 				ui.Column(c).Padding(10).Radius(design.RadiusRow).Background(colors.Chip).Gap(6).Children(func() {
 					ui.Text(c, "更新日志").FontSize(design.TextSmall).TextColor(t.TextMuted).FontWeight(600)
 					ui.Scroll(c.Key("updateNotesScroll")).MaxHeight(notesMaxH).Children(func() {
@@ -376,4 +376,103 @@ func stripHTMLComments(s string) string {
 		s = s[:start] + s[start+4+end+3:]
 	}
 	return strings.TrimSpace(s)
+}
+
+// isHorizontalRule 判断一行是否为独立的 Markdown 分隔线（---、***、___）。
+func isHorizontalRule(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if len(trimmed) < 3 {
+		return false
+	}
+	ch := trimmed[0]
+	if ch != '-' && ch != '*' && ch != '_' {
+		return false
+	}
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] != ch && trimmed[i] != ' ' {
+			return false
+		}
+	}
+	return true
+}
+
+// isDownloadsHeading 判断二级标题是否为下载说明块（如 "## Downloads · 下载"）。
+func isDownloadsHeading(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if !strings.HasPrefix(trimmed, "##") || strings.HasPrefix(trimmed, "###") {
+		return false
+	}
+	title := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(trimmed, "##")))
+	return strings.HasPrefix(title, "downloads") || strings.HasPrefix(title, "下载")
+}
+
+// extractUpdateNotes 从 GitHub Release 说明中提取真正的更新日志，
+// 剔除各端安装包下载表格（## Downloads · 下载）与 HTML 注释，避免与弹窗底部的下载指引重复。
+func extractUpdateNotes(raw string) string {
+	cleaned := strings.ReplaceAll(stripHTMLComments(raw), "\r\n", "\n")
+	if cleaned == "" {
+		return ""
+	}
+	lines := strings.Split(cleaned, "\n")
+	var kept []string
+	skipDownloads := false
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "##") && !strings.HasPrefix(trimmed, "###") {
+			if isDownloadsHeading(trimmed) {
+				skipDownloads = true
+				continue
+			}
+			skipDownloads = false
+		}
+		if skipDownloads {
+			continue
+		}
+		kept = append(kept, line)
+	}
+
+	// 去掉首尾的空行与分隔线，并将连续多余空行压缩为单个空行。
+	for len(kept) > 0 && (strings.TrimSpace(kept[0]) == "" || isHorizontalRule(kept[0])) {
+		kept = kept[1:]
+	}
+	for len(kept) > 0 && (strings.TrimSpace(kept[len(kept)-1]) == "" || isHorizontalRule(kept[len(kept)-1])) {
+		kept = kept[:len(kept)-1]
+	}
+
+	var out []string
+	blank := false
+	for _, line := range kept {
+		if strings.TrimSpace(line) == "" {
+			if !blank {
+				out = append(out, "")
+				blank = true
+			}
+			continue
+		}
+		blank = false
+		out = append(out, line)
+	}
+	result := strings.TrimSpace(strings.Join(out, "\n"))
+	if result == "" {
+		return ""
+	}
+
+	// 若过滤后只剩孤立的 Full Changelog 对比链接，视为无有效更新日志，避免展示空壳区域。
+	nonEmpty := 0
+	onlyCompare := true
+	for _, line := range out {
+		t := strings.TrimSpace(line)
+		if t == "" {
+			continue
+		}
+		nonEmpty++
+		if !strings.HasPrefix(t, "**Full Changelog**:") {
+			onlyCompare = false
+			break
+		}
+	}
+	if nonEmpty > 0 && onlyCompare {
+		return ""
+	}
+	return result
 }

@@ -138,6 +138,8 @@ jobs:
       HAS_TAP_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v8
         with:
           path: assets
@@ -154,11 +156,11 @@ jobs:
         run: |
           prerelease=""
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then prerelease="--prerelease"; fi
+          scripts/build-release-notes.sh "$GITHUB_REF_NAME" release-notes-generated.md
           gh release create "$GITHUB_REF_NAME" assets/* \
             --verify-tag \
             --title "Serval $GITHUB_REF_NAME" \
-            --notes-file .github/release-notes.md \
-            --generate-notes \
+            --notes-file release-notes-generated.md \
             $prerelease
       - name: Update Homebrew tap
         if: env.HAS_TAP_TOKEN == 'true' && !contains(github.ref_name, '-')
