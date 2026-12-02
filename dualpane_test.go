@@ -223,6 +223,14 @@ func dragOnto(t *testing.T, h *harness, from, to string) {
 	if !ok {
 		t.Fatalf("找不到 %s: %q", from, h.tt.Texts())
 	}
+	if !strings.HasPrefix(from, "本地 ") {
+		if sep, ok := h.tt.Find("分隔条"); ok && src.X < sep.X {
+			if hdr, ok := h.tt.Find("上传文件"); ok {
+				src.X = hdr.X
+				src.W = hdr.W
+			}
+		}
+	}
 	dst, ok := h.tt.Find(to)
 	if !ok {
 		t.Fatalf("找不到 %s: %q", to, h.tt.Texts())

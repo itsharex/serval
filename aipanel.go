@@ -1788,7 +1788,10 @@ func (a *app) aiDrawer(c *ui.Context, colors design.Colors, width, maxW float32)
 	// 代码块填入高危命令的弹窗二次确认（默认按钮放取消）
 	if p.confirmDanger {
 		open := true
-		choice := ui.AlertDialog(c, &open, "执行高危命令确认", fmt.Sprintf("该命令包含高危操作：\n\n%s\n\n是否仍将其填入终端？（填入后仍需在终端人工敲击回车执行）", p.pendingCmd), "确认填入", locales.Cancel())
+		choice := ui.AlertDialogWith(c, &open, "执行高危命令确认", fmt.Sprintf("该命令包含高危操作：\n\n%s\n\n是否仍将其填入终端？（填入后仍需在终端人工敲击回车执行）", p.pendingCmd),
+			ui.AlertButton{Label: "确认填入", Destructive: true},
+			ui.AlertButton{Label: locales.Cancel()},
+		)
 		if choice == -1 && open {
 			return
 		}

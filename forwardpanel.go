@@ -651,7 +651,10 @@ func (a *app) forwardDeleteDialog(c *ui.Context) {
 	}
 	f := *p.deleting
 	open := true
-	choice := ui.AlertDialog(c, &open, "删除转发 "+f.Name+"？", "删除后这条转发会停掉，规则也从保险库里去掉。", "删除", "取消")
+	choice := ui.AlertDialogWith(c, &open, "删除转发 "+f.Name+"？", "删除后这条转发会停掉，规则也从保险库里去掉。",
+		ui.AlertButton{Label: "删除", Destructive: true},
+		ui.AlertButton{Label: "取消"},
+	)
 	if choice == -1 && open {
 		return
 	}

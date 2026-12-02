@@ -305,3 +305,33 @@ func TestEditorReasonTimeout(t *testing.T) {
 		t.Fatalf("editorReason timeout = %q", got)
 	}
 }
+
+func TestEditorNoWrapToggleAndPersist(t *testing.T) {
+	h := newHarness(t)
+	tb := h.connectDev()
+	longLine := strings.Repeat("0123456789abcdef", 20)
+	openEditorOn(t, h, tb, "long.txt", longLine)
+	h.tt.Frame()
+	if h.a.local.EditorNoWrap {
+		t.Fatal("默认应开启自动换行")
+	}
+
+	h.click("自动换行")
+	h.tt.Frame()
+	if !h.a.local.EditorNoWrap {
+		t.Fatal("取消勾选自动换行后应记录 EditorNoWrap = true")
+	}
+	saved, err := loadDeviceSettings(h.a.devicePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !saved.EditorNoWrap {
+		t.Fatal("EditorNoWrap 应持久化到 device.json")
+	}
+
+	h.click("自动换行")
+	h.tt.Frame()
+	if h.a.local.EditorNoWrap {
+		t.Fatal("再次勾选自动换行后应恢复 EditorNoWrap = false")
+	}
+}

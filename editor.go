@@ -449,14 +449,20 @@ func (a *app) editorDialog(c *ui.Context, colors design.Colors) {
 		ui.Column(c).Gap(10).OnShortcut(chromeShortcut(), ui.KeyS, triggerManualSave).Children(func() {
 			ui.Column(c).Gap(3).Children(func() {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, title).FontSize(design.TextHeading).FontWeight(600).SingleLine().Ellipsis("…").Tooltip(title).MinWidth(0).Grow(1)
+					tooltipIfTruncated(
+						ui.Text(c, title).FontSize(design.TextHeading).FontWeight(600).SingleLine().Ellipsis("…").MinWidth(0).Grow(1),
+						title,
+					)
 					if ed.dirty {
 						chip(c, "未保存", t.Accent, t.Accent.Alpha(0.14))
 					}
 				})
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, ed.path).FontSize(design.TextSmall).TextColor(t.TextMuted).
-						SingleLine().TruncateStart().Ellipsis("…").MinWidth(0).Grow(1).Tooltip(ed.path)
+					tooltipIfTruncated(
+						ui.Text(c, ed.path).FontSize(design.TextSmall).TextColor(t.TextMuted).
+							SingleLine().TruncateStart().Ellipsis("…").MinWidth(0).Grow(1),
+						ed.path,
+					)
 					ui.Text(c, shortcutText("S")+" 保存").FontSize(design.TextSmall).TextColor(colors.TextFaint).NoWrap().Shrink(0)
 				})
 			})
@@ -464,13 +470,24 @@ func (a *app) editorDialog(c *ui.Context, colors design.Colors) {
 				ui.Text(c, ed.err).FontSize(design.TextSmall).TextColor(colors.Danger).Selectable()
 			}
 			c.Key("editorText")
-			ui.TextAreaBuffer(c, ed.buf).Label("编辑内容").Height(editorH).
+			area := ui.TextAreaBuffer(c, ed.buf).Label("编辑内容").Height(editorH).
 				Font(design.FontTerminal).FontSize(design.TextBody).
 				ReadOnly(ed.busy).AutoFocus()
+			if a.local.EditorNoWrap {
+				area.NoWrap()
+			}
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c.Key("editorStatus"), ed.statusText).
 					FontSize(design.TextSmall).TextColor(colors.TextFaint).FontFeatures("tnum").
 					SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
+				wrap := !a.local.EditorNoWrap
+				c.Key("editorWrap")
+				if ui.Checkbox(c, &wrap, "自动换行").Changed() {
+					a.local.EditorNoWrap = !wrap
+					if a.devicePath != "" {
+						_ = a.saveLocal(a.local)
+					}
+				}
 				ui.Button(c.Key("editorClose"), "关闭").Disabled(ed.busy).OnClick(func() { a.requestCloseEditor() })
 				ui.PrimaryButton(c.Key("editorSave"), saveText).Disabled(ed.busy).OnClick(triggerManualSave)
 			})
@@ -493,7 +510,11 @@ func (a *app) editorConfirm(c *ui.Context) {
 	ed := &a.editor
 	if ed.askDiscard {
 		open := true
-		choice := ui.AlertDialog(c, &open, "放弃修改？", ed.name+" 有未保存的修改。", "放弃修改", "保存并关闭", "取消")
+		choice := ui.AlertDialogWith(c, &open, "放弃修改？", ed.name+" 有未保存的修改。",
+			ui.AlertButton{Label: "放弃修改", Destructive: true},
+			ui.AlertButton{Label: "保存并关闭"},
+			ui.AlertButton{Label: "取消"},
+		)
 		if choice == -1 && open {
 			return
 		}
@@ -526,7 +547,11 @@ func (a *app) editorConfirm(c *ui.Context) {
 		body = locales.EditorLocalChangedBody()
 	}
 	open := true
-	choice := ui.AlertDialog(c, &open, title, body, "仍然保存", "重新加载", locales.Cancel())
+	choice := ui.AlertDialogWith(c, &open, title, body,
+		ui.AlertButton{Label: "仍然保存", Destructive: true},
+		ui.AlertButton{Label: "重新加载"},
+		ui.AlertButton{Label: locales.Cancel()},
+	)
 	if choice == -1 && open {
 		return
 	}

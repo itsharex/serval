@@ -250,11 +250,19 @@ func (a *app) uploadConfirmDialog(c *ui.Context) {
 	var choice int
 	if len(a.pendingUploads) > 1 {
 		body = fmt.Sprintf("%s\n\n还有 %d 个同名文件待确认。", body, len(a.pendingUploads)-1)
-		choice = ui.AlertDialog(c, &open, locales.FileReplaceNamed(u.fileName),
-			body, locales.FileReplace(), locales.FolderReplaceAll(), locales.FolderSkipAll(), locales.Cancel())
+		choice = ui.AlertDialogWith(c, &open, locales.FileReplaceNamed(u.fileName),
+			body,
+			ui.AlertButton{Label: locales.FileReplace(), Destructive: true},
+			ui.AlertButton{Label: locales.FolderReplaceAll(), Destructive: true},
+			ui.AlertButton{Label: locales.FolderSkipAll()},
+			ui.AlertButton{Label: locales.Cancel()},
+		)
 	} else {
-		choice = ui.AlertDialog(c, &open, locales.FileReplaceNamed(u.fileName),
-			body, locales.FileReplace(), locales.Cancel())
+		choice = ui.AlertDialogWith(c, &open, locales.FileReplaceNamed(u.fileName),
+			body,
+			ui.AlertButton{Label: locales.FileReplace(), Destructive: true},
+			ui.AlertButton{Label: locales.Cancel()},
+		)
 	}
 	if choice == -1 && open {
 		return
@@ -298,11 +306,19 @@ func (a *app) downloadConfirmDialog(c *ui.Context) {
 	var choice int
 	if len(a.pendingDownloads) > 1 {
 		body = fmt.Sprintf("%s\n\n还有 %d 个同名文件待确认。", body, len(a.pendingDownloads)-1)
-		choice = ui.AlertDialog(c, &open, locales.FileReplaceNamed(d.fileName),
-			body, locales.FileReplace(), locales.FolderReplaceAll(), locales.FolderSkipAll(), locales.Cancel())
+		choice = ui.AlertDialogWith(c, &open, locales.FileReplaceNamed(d.fileName),
+			body,
+			ui.AlertButton{Label: locales.FileReplace(), Destructive: true},
+			ui.AlertButton{Label: locales.FolderReplaceAll(), Destructive: true},
+			ui.AlertButton{Label: locales.FolderSkipAll()},
+			ui.AlertButton{Label: locales.Cancel()},
+		)
 	} else {
-		choice = ui.AlertDialog(c, &open, locales.FileReplaceNamed(d.fileName),
-			body, locales.FileReplace(), locales.Cancel())
+		choice = ui.AlertDialogWith(c, &open, locales.FileReplaceNamed(d.fileName),
+			body,
+			ui.AlertButton{Label: locales.FileReplace(), Destructive: true},
+			ui.AlertButton{Label: locales.Cancel()},
+		)
 	}
 	if choice == -1 && open {
 		return

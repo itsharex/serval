@@ -332,7 +332,10 @@ func (a *app) proxyDeleteDialog(c *ui.Context) {
 		message += locales.ProxyDeleteInUse(hostNames(used))
 	}
 	open := true
-	choice := ui.AlertDialog(c, &open, locales.ProxyDeleteTitle(px.Name), message, locales.Delete(), locales.Cancel())
+	choice := ui.AlertDialogWith(c, &open, locales.ProxyDeleteTitle(px.Name), message,
+		ui.AlertButton{Label: locales.Delete(), Destructive: true},
+		ui.AlertButton{Label: locales.Cancel()},
+	)
 	if choice == -1 && open {
 		return
 	}

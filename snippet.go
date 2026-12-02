@@ -513,8 +513,11 @@ func (a *app) snippetDeleteDialog(c *ui.Context) {
 	}
 	s := *p.deleting
 	open := true
-	choice := ui.AlertDialog(c, &open, "删除片段 "+s.Name+"？",
-		"删除后无法恢复。其他设备同步后也会删掉。", "删除", "取消")
+	choice := ui.AlertDialogWith(c, &open, "删除片段 "+s.Name+"？",
+		"删除后无法恢复。其他设备同步后也会删掉。",
+		ui.AlertButton{Label: "删除", Destructive: true},
+		ui.AlertButton{Label: "取消"},
+	)
 	if choice == -1 && open {
 		return
 	}

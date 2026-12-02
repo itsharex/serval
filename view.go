@@ -490,7 +490,10 @@ func (a *app) sidebar(c *ui.Context, colors design.Colors) {
 							})
 							header.Children(func() {
 								ui.Icon(c, design.Icon(iconName)).FontSize(12).TextColor(colors.TextFaint).Shrink(0)
-								ui.Text(c, group).FontSize(design.TextSmall).FontWeight(500).TextColor(colors.TextFaint).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+								tooltipIfTruncated(
+									ui.Text(c, group).FontSize(design.TextSmall).FontWeight(500).TextColor(colors.TextFaint).Grow(1).MinWidth(0).SingleLine().Ellipsis("…"),
+									group,
+								)
 								if hasLive {
 									ui.Box(c).Size(5, 5).Radius(3).Background(colors.Live).Shrink(0)
 								}
@@ -1290,9 +1293,9 @@ func (a *app) paneView(c *ui.Context, colors design.Colors, t *tab, p *pane) {
 		// Themed 默认会铺上主题的底色，这里要透明，否则渐变背景上会多出一块矩形。
 		ui.Themed(c.Key(p.id), &quiet).Background(ui.Transparent).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
 			if p.vertical {
-				ui.SplitVerticalPercent(c, &p.percent, first, second).Grow(1).MinHeight(0)
+				ui.SplitVerticalPercent(c, &p.percent, first, second).Grow(1).MinHeight(0).SplitReset(50)
 			} else {
-				ui.SplitPercent(c, &p.percent, first, second).Grow(1).MinHeight(0)
+				ui.SplitPercent(c, &p.percent, first, second).Grow(1).MinHeight(0).SplitReset(50)
 			}
 		})
 		return
@@ -1553,6 +1556,14 @@ func (a *app) paneHeader(c *ui.Context, colors design.Colors, t *tab, p *pane) {
 	})
 }
 
+// tooltipIfTruncated 仅在文本上一帧实际发生省略号截断时挂载完整文本提示，避免多余悬浮提示。
+func tooltipIfTruncated(el ui.Element, full string) ui.Element {
+	if full != "" && el.Truncated() {
+		el.Tooltip(full)
+	}
+	return el
+}
+
 // chip 是一枚小标签。
 func chip(c *ui.Context, text string, fg, bg ui.Color) ui.Element {
 	return ui.Row(c).Height(20).Padding(0, 8).Radius(design.RadiusChip).AlignItems(ui.Center).Shrink(0).Background(bg).Children(func() {
@@ -1621,7 +1632,10 @@ func (a *app) filesDrawer(c *ui.Context, colors design.Colors, t *tab, width, ma
 			ui.Text(c, "文件管理").FontSize(design.TextSmall).FontWeight(600).SingleLine()
 			if target := t.host.Target(); target != "" {
 				ui.Box(c).Padding(1, 6).Radius(design.RadiusChip).Background(colors.Chip).Shrink(1).MinWidth(0).Children(func() {
-					ui.Text(c, target).FontSize(design.TextSmall - 1).TextColor(theme.TextMuted).SingleLine().Ellipsis("…")
+					tooltipIfTruncated(
+						ui.Text(c, target).FontSize(design.TextSmall-1).TextColor(theme.TextMuted).SingleLine().Ellipsis("…"),
+						target,
+					)
 				})
 			}
 			ui.Spacer(c)
@@ -1636,7 +1650,7 @@ func (a *app) filesDrawer(c *ui.Context, colors design.Colors, t *tab, width, ma
 			a.localColumn(c, colors, t)
 		}, func() {
 			a.remoteColumn(c, colors, t)
-		}).Grow(1).MinHeight(0).SplitReset(50)
+		}).Grow(1).MinHeight(0).SplitReset(50).SplitLimits(ui.SplitLimits{FirstMin: 120, SecondMin: 120})
 		if len(t.transfers) > 0 {
 			ui.Divider(c)
 			a.transferQueueView(c, colors, t)

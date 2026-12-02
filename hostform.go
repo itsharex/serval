@@ -714,7 +714,10 @@ func (a *app) deleteDialog(c *ui.Context) {
 		message += locales.HostDeleteJumps(strings.Join(names, locales.NameSeparator()))
 	}
 	open := true
-	choice := ui.AlertDialog(c, &open, locales.HostDeleteTitle(h.Name), message, locales.Delete(), locales.Cancel())
+	choice := ui.AlertDialogWith(c, &open, locales.HostDeleteTitle(h.Name), message,
+		ui.AlertButton{Label: locales.Delete(), Destructive: true},
+		ui.AlertButton{Label: locales.Cancel()},
+	)
 	if choice == -1 && open {
 		return
 	}

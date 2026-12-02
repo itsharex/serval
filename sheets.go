@@ -288,7 +288,10 @@ func (a *app) fileOpDialog(c *ui.Context, colors design.Colors) {
 
 	sheet(c, colors, &op.open, &op.fresh, 360, 22, func() {
 		ui.Column(c).Gap(14).Children(func() {
-			ui.Text(c, title).FontSize(design.TextHeading).FontWeight(600).SingleLine().Ellipsis("…").Tooltip(title)
+			tooltipIfTruncated(
+				ui.Text(c, title).FontSize(design.TextHeading).FontWeight(600).SingleLine().Ellipsis("…"),
+				title,
+			)
 			var input ui.Element
 			f := ui.Field(c, label, func() {
 				c.Key("fileOpInput")
@@ -328,7 +331,10 @@ func (a *app) fileDeleteDialog(c *ui.Context) {
 		message = locales.SheetDeleteDirectory()
 	}
 	open := true
-	choice := ui.AlertDialog(c, &open, locales.SheetDeleteNamed(del.name), message, locales.Delete(), locales.Cancel())
+	choice := ui.AlertDialogWith(c, &open, locales.SheetDeleteNamed(del.name), message,
+		ui.AlertButton{Label: locales.Delete(), Destructive: true},
+		ui.AlertButton{Label: locales.Cancel()},
+	)
 	if choice == -1 && open {
 		return
 	}

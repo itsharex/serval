@@ -181,6 +181,8 @@ type deviceSettings struct {
 	LegacyAIKey string `json:"aiKey,omitempty"`
 	// AIKeyMigrated 标记已完成一次性旧版 AI Key 迁移检查，避免每次启动都读取系统钥匙串。
 	AIKeyMigrated bool `json:"aiKeyMigrated,omitempty"`
+	// EditorNoWrap 为真时内置文本编辑器不自动折行，长行可横向滚动。
+	EditorNoWrap bool `json:"editorNoWrap,omitempty"`
 }
 
 // savedPane 保存一个窗格或窗格拆分。叶子窗格（终端）时 First 和 Second 为空。
@@ -692,7 +694,10 @@ func (a *app) settingsDialog(c *ui.Context, colors design.Colors) {
 								if pathText == "" {
 									pathText = "还没有选择"
 								}
-								ui.Text(c, pathText).TextColor(t.TextMuted).FontSize(design.TextSmall).SingleLine().TruncateStart().Ellipsis("…").Grow(1).MinWidth(0)
+								tooltipIfTruncated(
+									ui.Text(c, pathText).TextColor(t.TextMuted).FontSize(design.TextSmall).SingleLine().TruncateStart().Ellipsis("…").Grow(1).MinWidth(0),
+									a.local.SessionLogDir,
+								)
 							})
 						}).Description("默认关闭。只记录远程会话的输出，存成纯文本并去掉颜色和控制字符。文件在所选文件夹里，不进保险库。本机终端不记录。")
 
@@ -1493,7 +1498,10 @@ func (a *app) syncSettingsSection(c *ui.Context, colors design.Colors) {
 		dirLabel = a.local.SyncDir
 	}
 	ui.Field(c, "本地同步文件夹", func() {
-		ui.Text(c.Key("syncDirPath"), dirLabel).FontSize(design.TextSmall).TextColor(c.Theme().TextMuted).SingleLine().TruncateStart().Ellipsis("…")
+		tooltipIfTruncated(
+			ui.Text(c.Key("syncDirPath"), dirLabel).FontSize(design.TextSmall).TextColor(c.Theme().TextMuted).SingleLine().TruncateStart().Ellipsis("…"),
+			a.local.SyncDir,
+		)
 	}).Description("将加密的保险库镜像保存至 iCloud Drive、Dropbox 或 Syncthing 文件夹。与云同步独立运作。")
 	ui.Row(c).Gap(8).Children(func() {
 		ui.Button(c.Key("syncDirChoose"), "选择同步文件夹").OnClick(a.chooseSyncDir)

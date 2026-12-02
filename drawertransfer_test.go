@@ -358,3 +358,28 @@ func TestTransferQueueRetryDismissAndClearFinished(t *testing.T) {
 		t.Fatalf("清除已完成后队列应为空，实际 %d", len(tb.transfers))
 	}
 }
+
+func TestDrawerDragFilesHoverOverlay(t *testing.T) {
+	h := newHarness(t)
+	tb := h.connectDev()
+	h.click(locales.ViewFilesShortcut(shortcutText("J")))
+	h.pump("打开文件抽屉", func() bool { return tb.dir != "" })
+
+	box, ok := h.tt.Find("上传文件")
+	if !ok {
+		t.Fatalf("找不到上传按钮: %q", h.tt.Texts())
+	}
+	if !h.tt.DragFiles(box.X+4, box.Y+4) {
+		t.Fatal("拖入文件抽屉区域时应接收文件悬停")
+	}
+	h.tt.Frame()
+	if !h.tt.HasText(locales.ViewReleaseToUpload()) {
+		t.Fatalf("文件悬停时应显示释放上传提示: %q", h.tt.Texts())
+	}
+
+	h.tt.DragFilesOut()
+	h.tt.Frame()
+	if h.tt.HasText(locales.ViewReleaseToUpload()) {
+		t.Fatalf("拖离窗口后释放上传提示应消失: %q", h.tt.Texts())
+	}
+}

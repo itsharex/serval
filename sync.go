@@ -821,9 +821,11 @@ func (a *app) syncOverwriteDialog(c *ui.Context) {
 	if !a.syncOverwriteAsk {
 		return
 	}
-	choice := ui.AlertDialog(c, &a.syncOverwriteAsk, "用本机数据覆盖远端？",
+	choice := ui.AlertDialogWith(c, &a.syncOverwriteAsk, "用本机数据覆盖远端？",
 		"远端已存在属于另一个保险库的文件（可能是历史测试遗留数据）。覆盖后远端历史文件将被替换为当前设备的数据。",
-		"覆盖远端", "取消")
+		ui.AlertButton{Label: "覆盖远端", Destructive: true},
+		ui.AlertButton{Label: "取消"},
+	)
 	if choice == 0 {
 		a.overwriteRemote()
 	}

@@ -484,7 +484,10 @@ func (a *app) broadcastDialog(c *ui.Context) {
 		message = fmt.Sprintf("%s 是生产环境。确认后，当前标签页里所有可用窗格都会同时收到广播输入。", ask.tab.host.Name)
 		confirmText = "全部加入"
 	}
-	choice := ui.AlertDialog(c, &open, title, message, confirmText, "取消")
+	choice := ui.AlertDialogWith(c, &open, title, message,
+		ui.AlertButton{Label: confirmText, Destructive: true},
+		ui.AlertButton{Label: "取消"},
+	)
 	if choice == -1 && open {
 		return
 	}

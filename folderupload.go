@@ -197,8 +197,12 @@ func (a *app) folderConflictDialog(c *ui.Context) {
 		body = fmt.Sprintf("%s\n\n还有 %d 个文件夹待确认。", body, len(a.pendingFolders)-1)
 	}
 	open := true
-	choice := ui.AlertDialog(c, &open, locales.FolderConflictsTitle(plan.name, len(plan.conflicts)),
-		body, locales.FolderReplaceAll(), locales.FolderSkipAll(), locales.Cancel())
+	choice := ui.AlertDialogWith(c, &open, locales.FolderConflictsTitle(plan.name, len(plan.conflicts)),
+		body,
+		ui.AlertButton{Label: locales.FolderReplaceAll(), Destructive: true},
+		ui.AlertButton{Label: locales.FolderSkipAll()},
+		ui.AlertButton{Label: locales.Cancel()},
+	)
 	if choice == -1 && open {
 		return
 	}
