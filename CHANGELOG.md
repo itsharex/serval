@@ -2,6 +2,20 @@
 
 All notable changes to Serval will be documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.6.12] - 2026-12-02
+
+### Added · 新增
+
+- **应用内签名自更新与增量更新 / Signed In-App Auto-Updates & Delta Patches**：接入 MyGo 内置 `mygo.Updater`（Ed25519 签名校验 + bsdiff 增量补丁），发现新版本时可直接在应用内点击「立即更新」下载并展示进度条，支持取消下载、后台下载与一键重启切换（从 `0.6.12` 起支持跨版本应用内增量更新）；在开发环境或包管理器安装路径下自动回退至 Homebrew / GitHub Releases 指引。Integrated MyGo's signed `mygo.Updater` with bsdiff delta patches, progress bar, cancel/retry, one-click relaunch, and automatic fallback when self-update is unavailable.
+
+### Changed · 变更
+
+- **安全与依赖更新 / Security & Dependency Updates**：升级 `github.com/pkg/sftp` 至 `v1.13.13`（包含并发竞态安全修复 `GHSA-2cq8-f6vp-3rjq` 与 `NewClient` 会话泄漏修复），升级 `golang.org/x/net` 至 `v0.63.0`。Updated `github.com/pkg/sftp` to `v1.13.13` (security fix `GHSA-2cq8-f6vp-3rjq` and session leak fix) and `golang.org/x/net` to `v0.63.0`.
+
+### Fixed · 修复
+
+- **Windows CI 单测兼容 / Windows CI Test Compatibility**：修复 `core/sshconn` 在 Windows 下的 SFTP 绝对路径重复拼接与 PTY 用例跳过检查，全平台 CI 检查恢复通过。Fixed Windows path and PTY skip handling in `core/sshconn` tests.
+
 ## [0.6.11] - 2026-12-02
 
 ### Added · 新增
