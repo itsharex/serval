@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -1050,7 +1051,7 @@ func TestExecContextStream(t *testing.T) {
 
 func TestWriteOrCreateFile(t *testing.T) {
 	dir := t.TempDir()
-	server := startServer(t, devsshd.Options{Dir: dir})
+	server := startServer(t, devsshd.Options{})
 	client := mustDial(t, dialConfig(server, acceptAll(t)))
 	files, err := client.OpenFiles()
 	if err != nil {
@@ -1066,7 +1067,7 @@ func TestWriteOrCreateFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if size != 8 || mode.Perm() != 0640 {
+	if size != 8 || (runtime.GOOS != "windows" && mode.Perm() != 0640) {
 		t.Fatalf("unexpected stat after create: size=%d mode=%v", size, mode.Perm())
 	}
 
@@ -1251,6 +1252,7 @@ func TestOpenShellContextTimeoutAndCancel(t *testing.T) {
 	})
 
 	t.Run("success", func(t *testing.T) {
+		requireDevShell(t)
 		server := startServer(t, devsshd.Options{})
 		client := mustDial(t, dialConfig(server, acceptAll(t)))
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
