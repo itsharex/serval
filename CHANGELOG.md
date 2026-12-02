@@ -4,19 +4,19 @@ All notable changes to Serval will be documented in this file. The format follow
 
 ## [0.6.11] - 2026-12-02
 
-### Changed
+### Added · 新增
 
-- **MyGo Framework Upgrade (`go.mod`, `docs/architecture.md`)**: Upgraded `github.com/egoist/mygo` from `v0.10.0` to `v0.11.1`, bringing node-identity and overlay focus/hover stability, faster macOS long-paragraph layout, VT rendering improvements, Windows Ghostty theme discovery and LF clipboard normalization, automatic packaged `crash.log` output, and GPU/font memory savings.
-- **Destructive Confirmation Safety (`hostform.go`, `keyspanel.go`, `proxypanel.go`, `forwardpanel.go`, `snippet.go`, `sheets.go`, `editor.go`, `sync.go`, `files.go`, `folderupload.go`, `aipanel.go`, `broadcast.go`)**: Adopted `ui.AlertDialogWith` with `Destructive: true` on all 14 destructive and high-risk confirmation dialogs so dangerous actions render in red while keeping Cancel as the default Enter target.
-- **Split Limits, Double-Click Reset & Truncation Tooltips (`view.go`, `editor.go`, `sheets.go`, `settings.go`)**: Added `SplitLimits` (120 DIP minimum per pane) to the dual-pane SFTP drawer, enabled double-click `SplitReset(50)` on terminal splits, and applied `Element.Truncated()` so ellipsized headers, chips, and path labels only show full-text tooltips when actually truncated.
+- **内置编辑器自动换行开关 / Built-in Editor Word-Wrap Toggle**：内置 UTF-8 文本编辑器底栏新增「自动换行」开关，关闭后长行不折行并支持横向滚动，偏好自动保存在本机。Added a word-wrap toggle in the built-in UTF-8 editor for horizontal scrolling of long lines, persisted locally in `device.json`.
 
-### Added
+### Changed · 变更
 
-- **Built-in Editor Word-Wrap Toggle (`editor.go`, `settings.go`)**: Added an `"自动换行"` checkbox in the built-in UTF-8 text editor backed by `TextArea.NoWrap()` for horizontal scrolling of long lines, persisted locally via `EditorNoWrap` in `device.json`.
+- **底层框架升级至 MyGo v0.11.1 / Upgraded to MyGo v0.11.1**：提升浮层与菜单的焦点及悬停稳定性、macOS 长段落排版速度与终端渲染效率；支持 Windows 下自动发现 `~/.config/ghostty/themes` 主题及剪贴板 LF 换行规范化；打包版发生异常退出时自动写入 `crash.log`，并降低 GPU 与字体内存占用。Improved overlay focus/hover stability, macOS long-paragraph layout speed, VT rendering, Windows Ghostty theme discovery and LF clipboard normalization, automatic packaged `crash.log`, and GPU/font memory usage.
+- **高危确认弹窗标红防护 / Destructive Confirmation Safety**：全应用 14 处删除、覆盖及高危命令确认弹窗中的危险操作按钮统一改为红色警示样式，同时保持“取消”为回车默认焦点。Styled destructive actions in red across all 14 confirmation dialogs while keeping Cancel as the default Enter target.
+- **分屏尺寸约束与截断提示优化 / Split Limits, Reset & Truncation Tooltips**：双栏文件抽屉新增每栏最小宽度限制（120 DIP），终端分屏分隔条支持双击复位为 50/50；长标题、标签和路径文本仅在实际发生省略截断时显示完整提示。Added 120 DIP minimum pane limits to the dual-pane file drawer, double-click 50/50 reset to terminal splits, and truncation-aware tooltips on ellipsized labels.
 
-### Fixed
+### Fixed · 修复
 
-- **Release Notes & In-App Update Changelog (`.github/workflows/release.yml`, `scripts/build-release-notes.sh`, `update.go`)**: Extracted the real version changelog from `CHANGELOG.md` when publishing GitHub Releases (placed above the download matrix with `<version>` substituted) and filtered out the `## Downloads · 下载` boilerplate in the in-app update dialog so users see actual release notes.
+- **真实更新日志展示 / Release Notes & In-App Update Changelog**：发版流程改为从 `CHANGELOG.md` 提取真实更新日志置于下载表格之前，客户端「发现新版本」弹窗自动过滤下载表格，只展示实际变更内容。Extracted real changelogs from `CHANGELOG.md` for GitHub Releases and filtered out the Downloads table in the in-app update dialog.
 
 ## [0.6.10] - 2026-11-30
 
