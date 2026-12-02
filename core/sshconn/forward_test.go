@@ -70,6 +70,23 @@ func waitUnreachable(t *testing.T, addr string) {
 	t.Fatalf("关闭后 %s 仍能连接", addr)
 }
 
+func waitTunnelBytes(t *testing.T, tun *Tunnel, wantIn, wantOut int64) {
+	t.Helper()
+	// relay 在底层 socket Write 返回后才原子累加计数，等短暂窗口避免客户端读完即断言的竞争。
+	var in, out int64
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		in, out = tun.Bytes()
+		if (in >= wantIn && out >= wantOut) || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if in < wantIn || out < wantOut {
+		t.Fatalf("流量统计 in=%d out=%d", in, out)
+	}
+}
+
 func TestLocalForwardRoundTrip(t *testing.T) {
 	server := startServer(t, devsshd.Options{})
 	client := mustDial(t, dialConfig(server, acceptAll(t)))
@@ -79,10 +96,7 @@ func TestLocalForwardRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	roundTrip(t, tun.Addr())
-	in, out := tun.Bytes()
-	if in < 4 || out < 4 {
-		t.Fatalf("流量统计 in=%d out=%d", in, out)
-	}
+	waitTunnelBytes(t, tun, 4, 4)
 	if err := tun.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -133,19 +147,7 @@ func TestDynamicForwardRoundTrip(t *testing.T) {
 	if string(buf) != "ping" {
 		t.Fatalf("SOCKS 往返得到 %q", buf)
 	}
-	// relay 在底层 socket Write 返回后才原子累加计数，等短暂窗口避免客户端读完即断言的竞争。
-	var in, out int64
-	deadline := time.Now().Add(time.Second)
-	for {
-		in, out = tun.Bytes()
-		if in >= 4 && out >= 4 || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if in < 4 || out < 4 {
-		t.Fatalf("流量统计 in=%d out=%d", in, out)
-	}
+	waitTunnelBytes(t, tun, 4, 4)
 }
 
 // 回归：停止转发后，已经建立的连接必须一起断开。原来 Close 只关监听，
