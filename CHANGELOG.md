@@ -2,6 +2,18 @@
 
 All notable changes to Serval will be documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.6.11] - 2026-12-02
+
+### Changed
+
+- **MyGo Framework Upgrade (`go.mod`, `docs/architecture.md`)**: Upgraded `github.com/egoist/mygo` from `v0.10.0` to `v0.11.1`, bringing node-identity and overlay focus/hover stability, faster macOS long-paragraph layout, VT rendering improvements, Windows Ghostty theme discovery and LF clipboard normalization, automatic packaged `crash.log` output, and GPU/font memory savings.
+- **Destructive Confirmation Safety (`hostform.go`, `keyspanel.go`, `proxypanel.go`, `forwardpanel.go`, `snippet.go`, `sheets.go`, `editor.go`, `sync.go`, `files.go`, `folderupload.go`, `aipanel.go`, `broadcast.go`)**: Adopted `ui.AlertDialogWith` with `Destructive: true` on all 14 destructive and high-risk confirmation dialogs so dangerous actions render in red while keeping Cancel as the default Enter target.
+- **Split Limits, Double-Click Reset & Truncation Tooltips (`view.go`, `editor.go`, `sheets.go`, `settings.go`)**: Added `SplitLimits` (120 DIP minimum per pane) to the dual-pane SFTP drawer, enabled double-click `SplitReset(50)` on terminal splits, and applied `Element.Truncated()` so ellipsized headers, chips, and path labels only show full-text tooltips when actually truncated.
+
+### Added
+
+- **Built-in Editor Word-Wrap Toggle (`editor.go`, `settings.go`)**: Added an `"自动换行"` checkbox in the built-in UTF-8 text editor backed by `TextArea.NoWrap()` for horizontal scrolling of long lines, persisted locally via `EditorNoWrap` in `device.json`.
+
 ## [0.6.10] - 2026-11-30
 
 ### Fixed
