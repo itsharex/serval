@@ -64,6 +64,7 @@ func main() {
 	a.loadLocal()
 	a.unlock.remember = a.deviceAvailable()
 	installSystemDialogs(a)
+	a.updater = mygoAppUpdater{}
 	if u, err := user.Current(); err == nil {
 		a.localUser = u.Username
 	}

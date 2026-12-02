@@ -13,5 +13,9 @@
   "i18n": {
     "dir": "locales",
     "source": "zh-Hans"
+  },
+  "updates": {
+    "publicKey": "oxZHFI5BTgQ7uXPaGYFMcE+W8uYAcRhW3fPdut4L0Us=",
+    "github": "jhzhang09/serval"
   }
 }

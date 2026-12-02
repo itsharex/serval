@@ -449,3 +449,153 @@ func TestUpdateSkipVersionAndOpenURLFallback(t *testing.T) {
 		t.Fatalf("openURL 失败时应弹出复制提示: texts=%q", h.tt.Texts())
 	}
 }
+
+type fakeAppUpdater struct {
+	enabled  bool
+	pending  pendingAppUpdate
+	err      error
+	relaunch int
+}
+
+func (f *fakeAppUpdater) Enabled() bool { return f.enabled }
+func (f *fakeAppUpdater) Check(context.Context) (pendingAppUpdate, error) {
+	return f.pending, f.err
+}
+func (f *fakeAppUpdater) Relaunch() { f.relaunch++ }
+
+type fakePendingUpdate struct {
+	version string
+	notes   string
+	date    time.Time
+	install func(ctx context.Context, progress func(downloaded, total int64)) error
+}
+
+func (f *fakePendingUpdate) Version() string { return f.version }
+func (f *fakePendingUpdate) Notes() string   { return f.notes }
+func (f *fakePendingUpdate) Date() time.Time { return f.date }
+func (f *fakePendingUpdate) Install(ctx context.Context, progress func(downloaded, total int64)) error {
+	return f.install(ctx, progress)
+}
+
+func TestAppInAppUpdateInstallAndRelaunch(t *testing.T) {
+	h := newHarness(t)
+	releaseCh := make(chan struct{})
+	up := &fakeAppUpdater{
+		enabled: true,
+		pending: &fakePendingUpdate{
+			version: "99.2.0",
+			notes:   "### Added · 新增\n- 应用内增量自更新",
+			date:    time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC),
+			install: func(ctx context.Context, progress func(downloaded, total int64)) error {
+				progress(512*1024, 1024*1024)
+				<-releaseCh
+				progress(1024*1024, 1024*1024)
+				return nil
+			},
+		},
+	}
+	h.a.updater = up
+
+	h.a.checkForUpdates(true)
+	h.pump("发现可自更新版本", func() bool { return h.a.update.sheetOpen && h.a.update.pending != nil })
+	h.tt.Frame()
+
+	if !h.tt.HasText("立即更新") {
+		t.Fatalf("应展示立即更新按钮: texts=%q", h.tt.Texts())
+	}
+	h.click("立即更新")
+	h.tt.Frame()
+
+	h.pump("进入下载进度态", func() bool { return h.a.update.installing && h.a.update.downloaded > 0 })
+	h.tt.Frame()
+	if !h.tt.HasText("正在下载并校验更新…") || !h.tt.HasText("50%") {
+		t.Fatalf("应展示下载进度: texts=%q", h.tt.Texts())
+	}
+
+	close(releaseCh)
+	h.pump("安装完成等待重启", func() bool { return h.a.update.installed && !h.a.update.installing })
+	h.tt.Frame()
+	if !h.tt.HasText("立即重启") {
+		t.Fatalf("安装完成后应展示立即重启按钮: texts=%q", h.tt.Texts())
+	}
+
+	h.click("立即重启")
+	h.tt.Frame()
+	if up.relaunch != 1 {
+		t.Fatalf("点击立即重启应调用 Relaunch，实际=%d", up.relaunch)
+	}
+}
+
+func TestAppInAppUpdateCancelAndRetry(t *testing.T) {
+	h := newHarness(t)
+	var attempts int
+	up := &fakeAppUpdater{
+		enabled: true,
+		pending: &fakePendingUpdate{
+			version: "99.3.0",
+			notes:   "- 取消与重试测试",
+			install: func(ctx context.Context, progress func(downloaded, total int64)) error {
+				attempts++
+				if attempts == 1 {
+					progress(256, 1024)
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				progress(1024, 1024)
+				return nil
+			},
+		},
+	}
+	h.a.updater = up
+
+	h.a.checkForUpdates(true)
+	h.pump("弹出更新浮层", func() bool { return h.a.update.sheetOpen && h.a.update.pending != nil })
+	h.tt.Frame()
+
+	h.click("立即更新")
+	h.pump("开始首次下载", func() bool { return h.a.update.installing })
+	h.tt.Frame()
+
+	h.click("取消下载")
+	h.pump("取消后回到待更新状态", func() bool { return !h.a.update.installing && h.a.update.pending != nil })
+	h.tt.Frame()
+	if h.a.update.installErr != "" {
+		t.Fatalf("主动取消不应显示错误: %q", h.a.update.installErr)
+	}
+
+	h.click("立即更新")
+	h.pump("重试后安装成功", func() bool { return h.a.update.installed })
+	h.tt.Frame()
+	if attempts != 2 {
+		t.Fatalf("应重试第二次安装，实际 attempts=%d", attempts)
+	}
+}
+
+func TestAppInAppUpdateInstallError(t *testing.T) {
+	h := newHarness(t)
+	up := &fakeAppUpdater{
+		enabled: true,
+		pending: &fakePendingUpdate{
+			version: "99.4.0",
+			notes:   "- 签名失败错误提示测试",
+			install: func(ctx context.Context, progress func(downloaded, total int64)) error {
+				return errors.New("mygo: installing the update: bad signature")
+			},
+		},
+	}
+	h.a.updater = up
+
+	h.a.checkForUpdates(true)
+	h.pump("弹出更新浮层", func() bool { return h.a.update.sheetOpen && h.a.update.pending != nil })
+	h.tt.Frame()
+
+	h.click("立即更新")
+	h.pump("安装失败写入错误", func() bool { return !h.a.update.installing && h.a.update.installErr != "" })
+	h.tt.Frame()
+	if !h.tt.HasText("更新包签名校验失败") {
+		t.Fatalf("应显示友好签名校验错误提示: texts=%q", h.tt.Texts())
+	}
+	if !h.tt.HasText("立即更新") || !h.tt.HasText("前往 GitHub") {
+		t.Fatalf("安装失败后应保留重试与手动下载入口: texts=%q", h.tt.Texts())
+	}
+}

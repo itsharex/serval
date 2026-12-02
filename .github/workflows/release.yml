@@ -77,11 +77,13 @@ jobs:
       - name: Build
         env:
           GOFLAGS: ${{ runner.os == 'Windows' && '-tags=mygo_nowebview' || '' }}
+          GH_TOKEN: ${{ github.token }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.MYGO_UPDATER_PRIVATE_KEY || '' }}
         run: go tool mygo build -platform "${{ matrix.platforms }}" -o dist
       - name: Collect installers
         run: |
           mkdir -p assets
-          find dist -type f \( -name '*.dmg' -o -name '*.deb' -o -name '*.tar.gz' -o -name '*-setup-*.exe' \) -exec cp {} assets/ \;
+          find dist -type f \( -name '*.dmg' -o -name '*.deb' -o -name '*.tar.gz' -o -name '*-setup-*.exe' -o -name '*.delta' -o -name 'update-*.json' \) -exec cp {} assets/ \;
       - name: Collect portable builds
         if: runner.os == 'Windows'
         shell: pwsh

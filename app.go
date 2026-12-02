@@ -182,6 +182,7 @@ type app struct {
 	aiChats        []aiChatRecord   // 保险库中持久化保存的 AI 历史会话
 	updateURL      string
 	httpClient     *http.Client
+	updater        appUpdater
 	update         updateModel
 	// lastCopiedText 记录最近一次从终端复制的文字，供 AI 报错分析直接引用。
 	lastCopiedText string

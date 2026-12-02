@@ -79,10 +79,20 @@ func (a *app) settingsAboutSection(c *ui.Context, colors design.Colors) {
 			if a.update.checking {
 				checkBtnText = "正在检查…"
 			}
-			ui.Button(c.Key("settingsCheckUpdate"), checkBtnText).Disabled(a.update.checking).OnClick(func() {
+			ui.Button(c.Key("settingsCheckUpdate"), checkBtnText).Disabled(a.update.checking || a.update.installing).OnClick(func() {
 				a.checkForUpdates(true)
 			})
-			if a.update.state == updateAvailable && a.update.latest != nil {
+			if a.update.installed {
+				ui.PrimaryButton(c.Key("settingsRestartUpdate"), "重启以应用更新").OnClick(func() {
+					a.update.sheetOpen = true
+					a.update.sheetFresh = true
+				})
+			} else if a.update.installing {
+				ui.Button(c.Key("settingsInstallingUpdate"), "正在下载更新…").OnClick(func() {
+					a.update.sheetOpen = true
+					a.update.sheetFresh = true
+				})
+			} else if a.update.state == updateAvailable && a.update.latest != nil {
 				ui.Button(c.Key("settingsViewUpdate"), fmt.Sprintf("发现新版本 v%s", strings.TrimPrefix(a.update.latest.Version, "v"))).
 					OnClick(func() {
 						a.update.sheetOpen = true
