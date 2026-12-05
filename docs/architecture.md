@@ -76,7 +76,7 @@ flowchart TB
 |---|---|
 | `main.go` | 启动：配置目录、设备 ID、打开保险库、自动解锁、加载本机设置、创建窗口、接上 `a.post`、探测系统安全存储可用性与后台主机连通性 |
 | `app.go` | `app` 状态结构、保险库会话生命周期树（`vaultCtx`/`vaultCancel`）与派生数据缓存版本号（`dataRev`）；连接流程（`connect`、`connectFailed`、`askSecret`、`submitSecret`、`rememberCredentials`）；标签和窗格树（拆分、关闭、重连）；保活；文件抽屉；登录后脚本触发 |
-| `components.go` | 跨面板共享 UI 组件与通用状态更新辅助（`confirmDeleteDialog`、`secretClearField`、`updateSettings`） |
+| `components.go` | 跨面板共享 UI 组件与通用状态更新辅助（`confirmDeleteDialog`、`secretClearField`、`listSheet`、`updateSettings`） |
 | `library.go` | 保险库与界面之间的数据层：`reload`、`apply`、`hostChange`/`keyChange`/`settingsChange`；本机设置（`device.json`）读写；设置主密码（`requireProtection`、`submitSetup`）；解锁和“在这台设备上记住”；探测系统安全存储是否受支持（`ErrUnsupported` 降级） |
 | `sync.go`、`syncdir.go` | WebDAV 同步的触发，以及同步文件夹：本地写入后导出、轮询合并、冲突副本确认后删除。密码只进出系统安全存储，文件夹路径在本机设置 |
 | `knownhosts.go` | 用保险库实现 `sshconn.TrustedKeys`；已知主机列表、指纹摘要与重置/删除主机密钥 |
@@ -99,8 +99,15 @@ flowchart TB
 | `broadcast.go` | 广播输入：工作区控制条（窗格编号芯片与全选当前窗格）、生产环境确认、把当前窗格的键盘输入镜像到其他窗格 |
 | `paths.go` | `~/` 展开 |
 | `e2e.go` | 只在 `-tags e2e` 构建里引入自动化插件 |
+| `aiagent_fs.go` | `agentFS` 统一文件操作抽象（`localAgentFS` 与 `sftpAgentFS`） |
 | `aiagent_exec.go`、`aiagent_exec_unix.go`、`aiagent_exec_windows.go` | AI Agent 跨平台本地命令流式执行与输出限流（Unix 进程组隔离 / Windows job 清理） |
 | `locales/` | 界面文案（简体中文、英文）。源语言是 `zh-Hans`，`catalog_gen.go` 由 `go tool mygo generate` 生成 |
+
+### core/engine/ 与 core/ai/ 安全/流式核心
+
+- **`core/engine/`**：无 `mygo` 依赖的后台引擎层，包含远程监控指标解析（`monitor.go`）、缓冲节流会话日志（`sessionlog.go`）与基于保险库的主机信任存储（`trust.go`），便于未来移动端（gomobile）复用与独立竞态测试。
+- **`core/ai/`**：`shell_ast.go` 提供基于 POSIX Shell 抽象语法树的安全分析（支撑 `IsDangerousCommand` / `IsDangerousExecCommand` / `IsReadOnlyProbeCommand` 穿透 `if`/`for`/`while`/子 shell/重定向/ANSI-C 引号）；`sse.go` 统一 OpenAI Chat/Responses 与 Anthropic SSE 流扫描与 30ms 节流。
+- **质量护城河**：`core/ai`、`core/telnet`、`core/zmodem` 与 `core/vault` 均配有 Go Fuzzing 目标与 CRDT 三方收敛属性测试；`core/vault`、`core/zmodem`、`core/sshconn` 与根包配有吞吐与帧渲染基准测试（`go test -bench=... -benchmem`）。
 
 ### design/
 
