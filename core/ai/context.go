@@ -101,7 +101,7 @@ func SanitizeMessageSequence(msgs []Message) []Message {
 		case "assistant":
 			// 若前一条 assistant 还有未配对的 tool_calls，先剥离其未响应的 tool_calls
 			if len(pendingCalls) > 0 && len(out) > 0 {
-				stripUnmatchedToolCalls(out, pendingCalls)
+				out = stripUnmatchedToolCalls(out, pendingCalls)
 				clear(pendingCalls)
 			}
 			out = append(out, m)
@@ -117,19 +117,19 @@ func SanitizeMessageSequence(msgs []Message) []Message {
 			}
 		default:
 			if len(pendingCalls) > 0 && len(out) > 0 {
-				stripUnmatchedToolCalls(out, pendingCalls)
+				out = stripUnmatchedToolCalls(out, pendingCalls)
 				clear(pendingCalls)
 			}
 			out = append(out, m)
 		}
 	}
 	if len(pendingCalls) > 0 && len(out) > 0 {
-		stripUnmatchedToolCalls(out, pendingCalls)
+		out = stripUnmatchedToolCalls(out, pendingCalls)
 	}
 	return out
 }
 
-func stripUnmatchedToolCalls(msgs []Message, missing map[string]bool) {
+func stripUnmatchedToolCalls(msgs []Message, missing map[string]bool) []Message {
 	for i := len(msgs) - 1; i >= 0; i-- {
 		if msgs[i].Role != "assistant" || len(msgs[i].ToolCalls) == 0 {
 			continue
@@ -141,8 +141,12 @@ func stripUnmatchedToolCalls(msgs []Message, missing map[string]bool) {
 			}
 		}
 		msgs[i].ToolCalls = kept
+		if len(kept) == 0 && strings.TrimSpace(msgs[i].Content) == "" && len(msgs[i].ReasoningDetails) == 0 {
+			msgs = append(msgs[:i], msgs[i+1:]...)
+		}
 		break
 	}
+	return msgs
 }
 
 // PruneStaleToolOutputs 将较早轮次的大体积工具输出折叠为简短摘要，同时保留 handle_id 索引行以便模型按需重读。
@@ -163,7 +167,7 @@ func PruneStaleToolOutputs(msgs []Message, keepRecentTools int) []Message {
 	out := make([]Message, len(msgs))
 	copy(out, msgs)
 	for i := 0; i < cutoffIdx; i++ {
-		if out[i].Role != "tool" || len(out[i].Content) <= 800 {
+		if out[i].Role != "tool" || utf8.RuneCountInString(out[i].Content) <= 400 {
 			continue
 		}
 		handleLine := ""
@@ -215,9 +219,19 @@ func CompactMessages(ctx context.Context, client *Client, msgs []Message, target
 		keptTokens += t
 		splitIdx = i
 	}
-	// 向前调整切分点，避免把 tool 消息与对应的 assistant(tool_calls) 拆开
-	for splitIdx < len(body) && body[splitIdx].Role == "tool" {
-		splitIdx++
+	// 优先向后退回到对应的 assistant(tool_calls)，避免尾部全为工具结果时跳过压缩导致 413。
+	if splitIdx < len(body) && body[splitIdx].Role == "tool" {
+		back := splitIdx
+		for back > 0 && body[back].Role == "tool" {
+			back--
+		}
+		if back > 0 && body[back].Role == "assistant" {
+			splitIdx = back
+		} else {
+			for splitIdx < len(body) && body[splitIdx].Role == "tool" {
+				splitIdx++
+			}
+		}
 	}
 	if splitIdx <= 0 || splitIdx >= len(body) {
 		return cleaned, false
@@ -236,7 +250,11 @@ func CompactMessages(ctx context.Context, client *Client, msgs []Message, target
 			}
 			transcript.WriteString("[" + m.Role + "] " + snippet + "\n")
 			for _, tc := range m.ToolCalls {
-				transcript.WriteString(fmt.Sprintf("  -> tool:%s(%s)\n", tc.Function.Name, tc.Function.Arguments))
+				argsSnippet := tc.Function.Arguments
+				if r := []rune(argsSnippet); len(r) > 300 {
+					argsSnippet = string(r[:300]) + "…"
+				}
+				transcript.WriteString(fmt.Sprintf("  -> tool:%s(%s)\n", tc.Function.Name, argsSnippet))
 			}
 		}
 		sumCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
@@ -279,11 +297,19 @@ func CompactMessages(ctx context.Context, client *Client, msgs []Message, target
 
 	out := make([]Message, 0, len(sysMsgs)+1+len(recent))
 	out = append(out, sysMsgs...)
-	out = append(out, Message{
-		Role:    "user",
-		Content: "[历史会话摘要]\n" + summaryText,
-	})
-	out = append(out, recent...)
+	summaryContent := "[历史会话摘要]\n" + summaryText
+	if len(recent) > 0 && recent[0].Role == "user" {
+		recentCopy := make([]Message, len(recent))
+		copy(recentCopy, recent)
+		recentCopy[0].Content = summaryContent + "\n\n" + recentCopy[0].Content
+		out = append(out, recentCopy...)
+	} else {
+		out = append(out, Message{
+			Role:    "user",
+			Content: summaryContent,
+		})
+		out = append(out, recent...)
+	}
 	return SanitizeMessageSequence(out), true
 }
 

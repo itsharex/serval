@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"path"
 	"slices"
 	"strings"
 )
@@ -23,7 +24,7 @@ func IsDangerousCommand(cmd string) bool {
 		return true
 	}
 
-	// 递归检查 $(...) 与反引号中的内嵌子命令，防止通过命令替换绕过检测
+	// 递归检查 $(...)、反引号及进程替换 <(...) / >(...) 中的内嵌子命令
 	for _, sub := range extractCommandSubstitutions(trimmed) {
 		if IsDangerousCommand(sub) {
 			return true
@@ -38,18 +39,18 @@ func IsDangerousCommand(cmd string) bool {
 			continue
 		}
 
-		// 检查管道到 shell（如 curl ... | sh, wget ... | bash）
+		// 检查管道到 shell 或常见脚本解释器（如 curl ... | sh, curl ... | python3）
 		if i > 0 {
 			idx := skipCommandWrappers(tokens)
 			if idx < len(tokens) {
 				first := normalizeProgName(tokens[idx])
-				if first == "sh" || first == "bash" || first == "zsh" || first == "dash" {
+				if isShellProg(first) || isInterpreterProg(first) {
 					return true
 				}
 			}
 		}
 
-		// 检查重定向到设备节点或关键系统文件
+		// 检查重定向到设备节点或关键系统文件（包含 1>、&>、>| 等所有写法）
 		if hasDangerousRedirect(tokens) {
 			return true
 		}
@@ -62,14 +63,10 @@ func IsDangerousCommand(cmd string) bool {
 		prog := normalizeProgName(tokens[idx])
 		args := tokens[idx+1:]
 
-		// 递归检查 sh -c "..." / bash -c "..." / eval "..."
-		if (prog == "sh" || prog == "bash" || prog == "zsh" || prog == "dash") && len(args) >= 2 {
-			for ai := 0; ai < len(args)-1; ai++ {
-				if args[ai] == "-c" || args[ai] == "-lc" {
-					if IsDangerousCommand(args[ai+1]) {
-						return true
-					}
-				}
+		// 递归检查 sh -c "..." / bash -ec "..." / eval "..."
+		if isShellProg(prog) {
+			if body, ok := extractShellInlineCmd(args); ok && IsDangerousCommand(body) {
+				return true
 			}
 		}
 		if prog == "eval" && len(args) > 0 {
@@ -78,14 +75,7 @@ func IsDangerousCommand(cmd string) bool {
 			}
 		}
 		if prog == "xargs" && len(args) > 0 {
-			xIdx := 0
-			for xIdx < len(args) && strings.HasPrefix(args[xIdx], "-") {
-				if (args[xIdx] == "-I" || args[xIdx] == "-n" || args[xIdx] == "-P" || args[xIdx] == "-d" || args[xIdx] == "-L") && xIdx+1 < len(args) {
-					xIdx += 2
-					continue
-				}
-				xIdx++
-			}
+			xIdx := skipFlagsWithArgs(args, map[string]bool{"-I": true, "-n": true, "-P": true, "-d": true, "-L": true, "-s": true})
 			if xIdx < len(args) && isDangerousInvocation(normalizeProgName(args[xIdx]), args[xIdx+1:]) {
 				return true
 			}
@@ -101,7 +91,7 @@ func IsDangerousCommand(cmd string) bool {
 
 // IsDangerousExecCommand 判断 ssh_exec 传入的命令是否高危。
 // 与 IsDangerousCommand 不同，ssh_exec 是非交互执行，不会因粘贴换行自动回车，
-// 因此折叠续行后逐行做高危词法检查，避免安全的多行只读脚本被误拦。
+// 因此按 POSIX 语义折叠续行（\\\n -> ""）后逐行做高危词法检查，避免安全的多行只读脚本被误拦。
 func IsDangerousExecCommand(cmd string) bool {
 	trimmed := strings.TrimSpace(cmd)
 	if trimmed == "" {
@@ -110,8 +100,8 @@ func IsDangerousExecCommand(cmd string) bool {
 	if strings.Contains(trimmed, ":(){") && strings.Contains(trimmed, ":|:&") {
 		return true
 	}
-	normalized := strings.ReplaceAll(trimmed, "\\\r\n", " ")
-	normalized = strings.ReplaceAll(normalized, "\\\n", " ")
+	normalized := strings.ReplaceAll(trimmed, "\\\r\n", "")
+	normalized = strings.ReplaceAll(normalized, "\\\n", "")
 	for _, line := range strings.FieldsFunc(normalized, func(r rune) bool { return r == '\r' || r == '\n' }) {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -124,31 +114,14 @@ func IsDangerousExecCommand(cmd string) bool {
 	return false
 }
 
-// IsReadOnlyProbeCommand 判断命令是否属于纯只读系统探测命令（无重定向、无命令替换且每段均为只读白名单）。
+// IsReadOnlyProbeCommand 判断命令是否属于纯只读系统探测命令（无文件重定向、无命令/进程替换且每段均为只读白名单）。
 // 用于在生产环境主机的「自动执行」模式下放行常规只读诊断，同时对写操作/服务变更强制弹窗确认。
 func IsReadOnlyProbeCommand(cmd string) bool {
-	trimmed := strings.TrimSpace(cmd)
-	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n") {
+	segments, ok := parseSimpleSegments(cmd)
+	if !ok {
 		return false
 	}
-	if len(extractCommandSubstitutions(trimmed)) > 0 {
-		return false
-	}
-	segments := splitShellSegments(trimmed)
-	if len(segments) == 0 {
-		return false
-	}
-	for _, seg := range segments {
-		tokens := shellFields(seg)
-		if len(tokens) == 0 {
-			return false
-		}
-		// 任何输出重定向（> / >>）均视为非只读
-		for _, tok := range tokens {
-			if strings.HasPrefix(tok, ">") || strings.Contains(tok, ">>") {
-				return false
-			}
-		}
+	for _, tokens := range segments {
 		idx := skipCommandWrappers(tokens)
 		if idx >= len(tokens) {
 			return false
@@ -162,29 +135,14 @@ func IsReadOnlyProbeCommand(cmd string) bool {
 	return true
 }
 
-// BaseCommandProgram 当命令为单行、无命令替换、无重定向且仅包含单一简单命令时返回规范化程序名；
+// BaseCommandProgram 当命令为单行、无命令/进程替换、无文件重定向且仅包含单一简单命令时返回规范化程序名；
 // 否则返回空字符串，用于会话级「允许同类命令」白名单判断，避免复合命令扩大授权范围。
 func BaseCommandProgram(cmd string) string {
-	trimmed := strings.TrimSpace(cmd)
-	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n") {
+	segments, ok := parseSimpleSegments(cmd)
+	if !ok || len(segments) != 1 {
 		return ""
 	}
-	if len(extractCommandSubstitutions(trimmed)) > 0 {
-		return ""
-	}
-	segments := splitShellSegments(trimmed)
-	if len(segments) != 1 {
-		return ""
-	}
-	tokens := shellFields(segments[0])
-	if len(tokens) == 0 {
-		return ""
-	}
-	for _, tok := range tokens {
-		if strings.HasPrefix(tok, ">") || strings.Contains(tok, ">>") {
-			return ""
-		}
-	}
+	tokens := segments[0]
 	idx := skipCommandWrappers(tokens)
 	if idx >= len(tokens) {
 		return ""
@@ -192,9 +150,44 @@ func BaseCommandProgram(cmd string) string {
 	return normalizeProgName(tokens[idx])
 }
 
+func parseSimpleSegments(cmd string) ([][]string, bool) {
+	trimmed := strings.TrimSpace(cmd)
+	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n") {
+		return nil, false
+	}
+	if len(extractCommandSubstitutions(trimmed)) > 0 || hasProcessSubstitution(trimmed) {
+		return nil, false
+	}
+	rawSegments := splitShellSegments(trimmed)
+	if len(rawSegments) == 0 {
+		return nil, false
+	}
+	out := make([][]string, 0, len(rawSegments))
+	for _, seg := range rawSegments {
+		tokens := shellFields(seg)
+		if len(tokens) == 0 {
+			return nil, false
+		}
+		if hasFileRedirect(tokens) {
+			return nil, false
+		}
+		out = append(out, tokens)
+	}
+	return out, true
+}
+
+func cleanUnixPath(p string) string {
+	low := strings.ToLower(strings.TrimSpace(p))
+	if low == "" {
+		return ""
+	}
+	low = strings.ReplaceAll(low, "\\", "/")
+	return path.Clean(low)
+}
+
 // IsSensitiveWritePath 判断写入目标路径是否属于高风险系统配置或认证文件。
 func IsSensitiveWritePath(p string) bool {
-	low := strings.ToLower(strings.TrimSpace(p))
+	low := cleanUnixPath(p)
 	if low == "" {
 		return false
 	}
@@ -203,7 +196,7 @@ func IsSensitiveWritePath(p string) bool {
 		"/var/spool/cron", "/etc/systemd/system/",
 	}
 	for _, pref := range prefixes {
-		if strings.HasPrefix(low, pref) {
+		if low == strings.TrimSuffix(pref, "/") || strings.HasPrefix(low, pref) {
 			return true
 		}
 	}
@@ -218,28 +211,103 @@ func IsSensitiveWritePath(p string) bool {
 	return strings.Contains(low, "/systemd/system/")
 }
 
+func isShellProg(prog string) bool {
+	return prog == "sh" || prog == "bash" || prog == "zsh" || prog == "dash" || prog == "ash" || prog == "ksh"
+}
+
+func isInterpreterProg(prog string) bool {
+	return prog == "python" || prog == "python2" || prog == "python3" || prog == "perl" || prog == "ruby" || prog == "node"
+}
+
+func extractShellInlineCmd(args []string) (string, bool) {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			break
+		}
+		if !strings.HasPrefix(a, "-") || a == "-" {
+			continue
+		}
+		hasC := false
+		if strings.HasPrefix(a, "--") {
+			hasC = a == "--command"
+		} else {
+			hasC = strings.ContainsRune(a[1:], 'c')
+		}
+		if hasC {
+			for j := i + 1; j < len(args); j++ {
+				if args[j] == "--" {
+					continue
+				}
+				return args[j], true
+			}
+		}
+	}
+	return "", false
+}
+
 func isReadOnlyInvocation(prog string, args []string) bool {
 	switch prog {
 	case "ls", "ll", "la", "dir", "pwd", "whoami", "id", "uname", "uptime", "hostname",
 		"date", "df", "du", "free", "ps", "pgrep", "lscpu", "lsmem",
 		"lsblk", "lsmod", "lspci", "lsusb", "lsof", "cat", "head", "tail",
-		"grep", "egrep", "fgrep", "rg", "sort", "uniq", "wc", "cut", "tr", "diff",
+		"grep", "egrep", "fgrep", "rg", "uniq", "wc", "cut", "tr", "diff",
 		"stat", "file", "readlink", "realpath", "which", "whereis", "type", "ss", "netstat",
-		"ifconfig", "route", "traceroute", "tracepath", "dig", "nslookup", "host",
-		"env", "printenv", "echo", "printf", "journalctl", "dmesg", "last", "who", "w",
-		"vmstat", "iostat", "mpstat", "sar", "sysctl":
-		if prog == "sysctl" {
-			for _, a := range args {
-				if strings.Contains(a, "=") || a == "-w" {
-					return false
-				}
+		"dig", "nslookup", "host", "env", "printenv", "echo", "printf", "last", "who", "w",
+		"vmstat", "iostat", "mpstat", "sar":
+		return true
+	case "sort":
+		for _, a := range args {
+			if a == "-o" || strings.HasPrefix(a, "-o") || a == "--output" || strings.HasPrefix(a, "--output=") {
+				return false
+			}
+		}
+		return true
+	case "sysctl":
+		for _, a := range args {
+			if strings.Contains(a, "=") || a == "-w" || a == "--write" {
+				return false
+			}
+		}
+		return true
+	case "ifconfig":
+		// 仅允许无参或单个网卡名查询，拒绝 up/down/inet/add/del/mtu 等配置修改。
+		if len(args) > 1 {
+			return false
+		}
+		if len(args) == 1 {
+			low := strings.ToLower(args[0])
+			if low == "up" || low == "down" || low == "add" || low == "del" {
+				return false
+			}
+		}
+		return true
+	case "route":
+		for _, a := range args {
+			low := strings.ToLower(a)
+			if low == "add" || low == "del" || low == "delete" || low == "change" || low == "flush" || low == "gw" || low == "netmask" {
+				return false
+			}
+		}
+		return true
+	case "dmesg":
+		for _, a := range args {
+			low := strings.ToLower(a)
+			if low == "-c" || low == "--clear" || low == "--read-clear" || (strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsAny(a[1:], "cC")) {
+				return false
+			}
+		}
+		return true
+	case "journalctl":
+		for _, a := range args {
+			low := strings.ToLower(a)
+			if strings.HasPrefix(low, "--vacuum") || low == "--rotate" || low == "--flush" || low == "--relinquish-var" {
+				return false
 			}
 		}
 		return true
 	case "top":
-		// 仅允许非交互批处理模式 top -b -n <N>
-		hasBatch := false
-		hasCount := false
+		hasBatch, hasCount := false, false
 		for _, a := range args {
 			if a == "-b" {
 				hasBatch = true
@@ -251,13 +319,13 @@ func isReadOnlyInvocation(prog string, args []string) bool {
 	case "sed":
 		for _, a := range args {
 			low := strings.ToLower(a)
-			if a == "-i" || strings.HasPrefix(a, "-i") || a == "--in-place" || strings.HasPrefix(a, "--in-place=") ||
-				a == "-f" || strings.HasPrefix(a, "-f") || a == "--file" || strings.HasPrefix(a, "--file=") {
+			if a == "-i" || a == "--in-place" || strings.HasPrefix(a, "--in-place=") ||
+				(strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsAny(a[1:], "if")) ||
+				a == "-f" || a == "--file" || strings.HasPrefix(a, "--file=") {
 				return false
 			}
-			// 拒绝 GNU sed 的 e（执行命令）与 w（写文件）指令
-			if strings.Contains(low, "/e") || strings.Contains(low, ";e") || low == "e" ||
-				strings.Contains(low, "w ") || strings.Contains(low, "w/") {
+			// 拒绝 GNU sed 的 e（执行命令）与 w/W（写文件）指令，兼容任意分隔符 s|a|b|e 等。
+			if hasDangerousSedScript(low) {
 				return false
 			}
 		}
@@ -265,18 +333,17 @@ func isReadOnlyInvocation(prog string, args []string) bool {
 	case "find":
 		for _, a := range args {
 			low := strings.ToLower(a)
-			if low == "-delete" || low == "-exec" || low == "-execdir" || low == "-ok" {
+			switch low {
+			case "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls":
 				return false
 			}
 		}
 		return true
 	case "ip":
-		if len(args) == 0 {
-			return true
-		}
 		for _, a := range args {
 			low := strings.ToLower(a)
-			if low == "add" || low == "del" || low == "delete" || low == "set" || low == "change" || low == "replace" || low == "flush" {
+			switch low {
+			case "add", "del", "delete", "set", "change", "replace", "flush", "exec":
 				return false
 			}
 		}
@@ -284,31 +351,83 @@ func isReadOnlyInvocation(prog string, args []string) bool {
 	case "ping", "ping6":
 		return slices.Contains(args, "-c")
 	case "systemctl":
-		if len(args) == 0 {
-			return false
-		}
-		sub := strings.ToLower(args[0])
+		sub := firstSubcommand(args, map[string]bool{"-H": true, "--host": true, "-M": true, "--machine": true, "-p": true, "-n": true})
 		return sub == "status" || sub == "list-units" || sub == "list-unit-files" ||
 			sub == "is-active" || sub == "is-enabled" || sub == "show" || sub == "cat"
 	case "service":
 		return len(args) >= 2 && strings.ToLower(args[1]) == "status"
 	case "docker", "podman":
-		if len(args) == 0 {
-			return false
-		}
-		sub := strings.ToLower(args[0])
+		sub := firstSubcommand(args, map[string]bool{"-H": true, "--host": true, "--context": true, "-c": true})
 		return sub == "ps" || sub == "images" || sub == "logs" || sub == "inspect" ||
 			sub == "stats" || sub == "info" || sub == "version" || sub == "top"
 	case "kubectl":
-		if len(args) == 0 {
-			return false
-		}
-		sub := strings.ToLower(args[0])
+		sub := firstSubcommand(args, map[string]bool{"-n": true, "--namespace": true, "--context": true, "--kubeconfig": true})
 		return sub == "get" || sub == "describe" || sub == "logs" || sub == "top" || sub == "version"
 	case "nginx", "apachectl", "httpd":
+		if slices.Contains(args, "-s") || slices.Contains(args, "-k") {
+			return false
+		}
 		return slices.Contains(args, "-t") || slices.Contains(args, "-T") || slices.Contains(args, "-v") || slices.Contains(args, "-V")
 	case "crontab":
-		return slices.Contains(args, "-l")
+		hasList := false
+		for _, a := range args {
+			if a == "-r" || a == "-e" || a == "-i" || !strings.HasPrefix(a, "-") {
+				return false
+			}
+			if a == "-l" {
+				hasList = true
+			}
+		}
+		return hasList
+	}
+	return false
+}
+
+func firstSubcommand(args []string, valueFlags map[string]bool) string {
+	idx := skipFlagsWithArgs(args, valueFlags)
+	if idx >= len(args) {
+		return ""
+	}
+	return strings.ToLower(args[idx])
+}
+
+func skipFlagsWithArgs(args []string, valueFlags map[string]bool) int {
+	i := 0
+	for i < len(args) {
+		a := args[i]
+		if a == "--" {
+			return i + 1
+		}
+		if !strings.HasPrefix(a, "-") || a == "-" {
+			break
+		}
+		if valueFlags[a] && i+1 < len(args) {
+			i += 2
+			continue
+		}
+		i++
+	}
+	return i
+}
+
+func hasDangerousSedScript(low string) bool {
+	if low == "e" || strings.HasSuffix(low, ";e") || strings.Contains(low, ";e ") {
+		return true
+	}
+	// s<delim>pat<delim>repl<delim>flags：检查末尾 flags 是否含 e 或 w
+	if strings.HasPrefix(low, "s") && len(low) >= 4 {
+		delim := low[1]
+		if last := strings.LastIndexByte(low, delim); last > 1 {
+			flags := low[last+1:]
+			if strings.ContainsAny(flags, "ew") {
+				return true
+			}
+		}
+	}
+	// sed w<file> 写文件指令（如 1wfoo / w foo）
+	trimmed := strings.TrimLeft(low, "0123456789,$ ")
+	if strings.HasPrefix(trimmed, "w") && len(trimmed) > 1 && !strings.HasPrefix(low, "-") {
+		return true
 	}
 	return false
 }
@@ -316,94 +435,63 @@ func isReadOnlyInvocation(prog string, args []string) bool {
 func normalizeProgName(tok string) string {
 	tok = strings.TrimLeft(tok, "({")
 	tok = strings.TrimRight(tok, ")}")
-	if idx := strings.LastIndexByte(tok, '/'); idx >= 0 {
+	if idx := strings.LastIndexAny(tok, "/\\"); idx >= 0 {
 		tok = tok[idx+1:]
 	}
 	return strings.ToLower(tok)
+}
+
+type wrapperSpec struct {
+	valueFlags  map[string]bool
+	hasPosArg   bool // 例如 timeout 的时长参数
+	stopOnEqVar bool // 例如 env FOO=1
+}
+
+var commandWrappers = map[string]wrapperSpec{
+	"sudo": {valueFlags: map[string]bool{
+		"-u": true, "-g": true, "-C": true, "-p": true, "-r": true,
+		"-t": true, "-h": true, "-T": true, "-D": true, "-R": true,
+		"--user": true, "--group": true, "--chdir": true, "--chroot": true,
+	}},
+	"doas":    {valueFlags: map[string]bool{"-u": true, "-C": true}},
+	"env":     {valueFlags: map[string]bool{"-u": true, "-C": true, "-S": true, "--unset": true, "--chdir": true, "--split-string": true}, stopOnEqVar: true},
+	"timeout": {valueFlags: map[string]bool{"-k": true, "-s": true, "--kill-after": true, "--signal": true}, hasPosArg: true},
+	"nice":    {valueFlags: map[string]bool{"-n": true, "--adjustment": true}},
+	"exec":    {valueFlags: map[string]bool{"-a": true}},
+	"nohup":   {},
+	"command": {},
+	"builtin": {},
+	"time":    {},
 }
 
 func skipCommandWrappers(tokens []string) int {
 	idx := 0
 	for idx < len(tokens) {
 		low := normalizeProgName(tokens[idx])
-		switch low {
-		case "sudo":
+		if spec, ok := commandWrappers[low]; ok {
 			idx++
 			for idx < len(tokens) {
 				opt := tokens[idx]
 				if opt == "--" {
 					idx++
 					break
+				}
+				if spec.stopOnEqVar && strings.Contains(opt, "=") && !strings.HasPrefix(opt, "-") {
+					idx++
+					continue
 				}
 				if !strings.HasPrefix(opt, "-") {
 					break
 				}
-				// 带值参数的 sudo 选项
-				if opt == "-u" || opt == "-g" || opt == "-C" || opt == "-p" || opt == "-r" ||
-					opt == "-t" || opt == "-h" || opt == "-T" || opt == "--user" || opt == "--group" {
+				if spec.valueFlags[opt] && idx+1 < len(tokens) {
 					idx += 2
 					continue
 				}
 				idx++
 			}
-			continue
-		case "doas":
-			idx++
-			for idx < len(tokens) && strings.HasPrefix(tokens[idx], "-") {
-				opt := tokens[idx]
-				if opt == "-u" || opt == "-C" {
-					idx += 2
-					continue
-				}
+			if spec.hasPosArg && idx < len(tokens) {
 				idx++
 			}
-			continue
-		case "env":
-			idx++
-			for idx < len(tokens) {
-				opt := tokens[idx]
-				if opt == "--" {
-					idx++
-					break
-				}
-				if opt == "-u" || opt == "-C" || opt == "--unset" {
-					idx += 2
-					continue
-				}
-				if strings.HasPrefix(opt, "-") || strings.Contains(opt, "=") {
-					idx++
-					continue
-				}
-				break
-			}
-			continue
-		case "timeout":
-			idx++
-			for idx < len(tokens) && strings.HasPrefix(tokens[idx], "-") {
-				opt := tokens[idx]
-				if opt == "-k" || opt == "-s" || opt == "--kill-after" || opt == "--signal" {
-					idx += 2
-					continue
-				}
-				idx++
-			}
-			if idx < len(tokens) {
-				idx++ // 跳过时长参数（如 10s）
-			}
-			continue
-		case "nice":
-			idx++
-			for idx < len(tokens) && strings.HasPrefix(tokens[idx], "-") {
-				opt := tokens[idx]
-				if opt == "-n" || opt == "--adjustment" {
-					idx += 2
-					continue
-				}
-				idx++
-			}
-			continue
-		case "nohup", "command", "builtin", "exec", "time":
-			idx++
 			continue
 		}
 		if strings.Contains(tokens[idx], "=") {
@@ -413,6 +501,39 @@ func skipCommandWrappers(tokens []string) int {
 		break
 	}
 	return idx
+}
+
+func hasProcessSubstitution(s string) bool {
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if quote == '\'' {
+			if ch == '\'' {
+				quote = 0
+			}
+			continue
+		}
+		if ch == '\\' && i+1 < len(s) {
+			i++
+			continue
+		}
+		if ch == '"' {
+			if quote == '"' {
+				quote = 0
+			} else {
+				quote = '"'
+			}
+			continue
+		}
+		if ch == '\'' && quote == 0 {
+			quote = '\''
+			continue
+		}
+		if (ch == '<' || ch == '>') && i+1 < len(s) && s[i+1] == '(' {
+			return true
+		}
+	}
+	return false
 }
 
 func extractCommandSubstitutions(s string) []string {
@@ -442,14 +563,43 @@ func extractCommandSubstitutions(s string) []string {
 			quote = '\''
 			continue
 		}
-		if ch == '$' && i+1 < len(s) && s[i+1] == '(' {
+		if (ch == '$' || ch == '<' || ch == '>') && i+1 < len(s) && s[i+1] == '(' {
 			depth := 1
 			j := i + 2
+			var subQuote byte
 			for j < len(s) && depth > 0 {
-				if s[j] == '(' {
-					depth++
-				} else if s[j] == ')' {
-					depth--
+				c := s[j]
+				if subQuote == '\'' {
+					if c == '\'' {
+						subQuote = 0
+					}
+					j++
+					continue
+				}
+				if c == '\\' && j+1 < len(s) {
+					j += 2
+					continue
+				}
+				if c == '"' {
+					if subQuote == '"' {
+						subQuote = 0
+					} else {
+						subQuote = '"'
+					}
+					j++
+					continue
+				}
+				if c == '\'' && subQuote == 0 {
+					subQuote = '\''
+					j++
+					continue
+				}
+				if subQuote == 0 {
+					if c == '(' {
+						depth++
+					} else if c == ')' {
+						depth--
+					}
 				}
 				j++
 			}
@@ -506,16 +656,25 @@ func splitShellSegments(s string) []string {
 			cur.WriteByte(ch)
 			continue
 		}
-		if ch == ';' || ch == '|' {
+		if ch == ';' {
 			out = append(out, cur.String())
 			cur.Reset()
-			if ch == '|' && i+1 < len(s) && s[i+1] == '|' {
+			continue
+		}
+		if ch == '|' {
+			if i > 0 && s[i-1] == '>' {
+				cur.WriteByte(ch)
+				continue
+			}
+			out = append(out, cur.String())
+			cur.Reset()
+			if i+1 < len(s) && s[i+1] == '|' {
 				i++
 			}
 			continue
 		}
 		if ch == '&' {
-			// 保留 >&2 / <&0 / &>file 等文件描述符重定向，仅在独立 & 或 && 处切分命令
+			// 保留 >&2 / <&0 / &>file / &>>file 等文件描述符重定向，仅在独立 & 或 && 处切分命令
 			prev := byte(0)
 			if i > 0 {
 				prev = s[i-1]
@@ -598,13 +757,88 @@ func shellFields(s string) []string {
 }
 
 func isDangerousTargetPath(target string) bool {
+	cleaned := cleanUnixPath(target)
+	if cleaned == "" {
+		return false
+	}
 	dangerousTargets := []string{
 		"/dev/sd", "/dev/nvme", "/dev/vd", "/dev/hd", "/dev/disk",
-		"/etc/passwd", "/etc/shadow", "/etc/sudoers",
+		"/etc/passwd", "/etc/shadow", "/etc/sudoers", "/etc/cron",
 	}
-	low := strings.ToLower(strings.TrimSpace(target))
 	for _, dt := range dangerousTargets {
-		if strings.HasPrefix(low, dt) {
+		if strings.HasPrefix(cleaned, dt) {
+			return true
+		}
+	}
+	return IsSensitiveWritePath(cleaned)
+}
+
+// parseRedirectTarget 识别输出重定向（含 1>、&>、>|、>> 等）；fd-to-fd 重定向（如 2>&1）返回 isFDOnly=true。
+func parseRedirectTarget(tokens []string, idx int) (target string, isFDOnly bool, ok bool) {
+	tok := tokens[idx]
+	// 剥离前置可选文件描述符（如 1>、2>>、&>）
+	rest := tok
+	if len(rest) >= 2 && rest[0] >= '0' && rest[0] <= '9' && rest[1] == '>' {
+		rest = rest[1:]
+	} else if strings.HasPrefix(rest, "&>") {
+		rest = rest[1:]
+	}
+	switch {
+	case strings.HasPrefix(rest, ">>&"):
+		target = strings.TrimPrefix(rest, ">>&")
+		isFDOnly = isFDRef(target)
+		ok = true
+	case strings.HasPrefix(rest, ">&"):
+		target = strings.TrimPrefix(rest, ">&")
+		isFDOnly = isFDRef(target)
+		ok = true
+	case strings.HasPrefix(rest, ">>|"):
+		target = strings.TrimPrefix(rest, ">>|")
+		ok = true
+	case strings.HasPrefix(rest, ">>"):
+		target = strings.TrimPrefix(rest, ">>")
+		ok = true
+	case strings.HasPrefix(rest, ">|"):
+		target = strings.TrimPrefix(rest, ">|")
+		ok = true
+	case strings.HasPrefix(rest, "<>"):
+		target = strings.TrimPrefix(rest, "<>")
+		ok = true
+	case strings.HasPrefix(rest, ">"):
+		target = strings.TrimPrefix(rest, ">")
+		ok = true
+	}
+	if !ok {
+		return "", false, false
+	}
+	if target == "" && idx+1 < len(tokens) {
+		target = tokens[idx+1]
+		if isFDOnly {
+			isFDOnly = isFDRef(target)
+		}
+	}
+	return target, isFDOnly, true
+}
+
+func isFDRef(s string) bool {
+	if s == "-" {
+		return true
+	}
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func hasFileRedirect(tokens []string) bool {
+	for i := range tokens {
+		_, isFDOnly, ok := parseRedirectTarget(tokens, i)
+		if ok && !isFDOnly {
 			return true
 		}
 	}
@@ -612,20 +846,9 @@ func isDangerousTargetPath(target string) bool {
 }
 
 func hasDangerousRedirect(tokens []string) bool {
-	for i, tok := range tokens {
-		target := ""
-		if strings.HasPrefix(tok, ">>") {
-			target = strings.TrimPrefix(tok, ">>")
-			if target == "" && i+1 < len(tokens) {
-				target = tokens[i+1]
-			}
-		} else if strings.HasPrefix(tok, ">") {
-			target = strings.TrimPrefix(tok, ">")
-			if target == "" && i+1 < len(tokens) {
-				target = tokens[i+1]
-			}
-		}
-		if target != "" && isDangerousTargetPath(target) {
+	for i := range tokens {
+		target, isFDOnly, ok := parseRedirectTarget(tokens, i)
+		if ok && !isFDOnly && target != "" && isDangerousTargetPath(target) {
 			return true
 		}
 	}
@@ -644,8 +867,9 @@ func isDangerousInvocation(prog string, args []string) bool {
 				return true
 			}
 			if !strings.HasPrefix(low, "-") {
+				cleaned := cleanUnixPath(low)
 				for _, pref := range criticalPrefixes {
-					if strings.HasPrefix(low, pref) {
+					if cleaned == strings.TrimSuffix(pref, "/") || strings.HasPrefix(cleaned, pref) {
 						return true
 					}
 				}
@@ -661,24 +885,38 @@ func isDangerousInvocation(prog string, args []string) bool {
 		return true
 	case prog == "dd":
 		for _, a := range args {
-			if strings.HasPrefix(strings.ToLower(a), "of=/dev/") {
-				return true
+			low := strings.ToLower(a)
+			if strings.HasPrefix(low, "of=") {
+				dest := strings.TrimPrefix(low, "of=")
+				if dest == "/dev/null" {
+					continue
+				}
+				if strings.HasPrefix(dest, "/dev/") || isDangerousTargetPath(dest) {
+					return true
+				}
 			}
 		}
 	case prog == "shutdown" || prog == "reboot" || prog == "poweroff" || prog == "halt":
 		return true
 	case prog == "init" && len(args) > 0 && (args[0] == "0" || args[0] == "6"):
 		return true
-	case prog == "systemctl" && len(args) > 0:
-		sub := strings.ToLower(args[0])
-		if sub == "poweroff" || sub == "reboot" || sub == "halt" {
-			return true
-		}
-		if (sub == "stop" || sub == "disable") && len(args) > 1 {
-			svc := strings.ToLower(args[1])
-			if svc == "ssh" || svc == "sshd" || svc == "ssh.service" || svc == "sshd.service" ||
-				svc == "networking" || svc == "networkmanager" || svc == "systemd-networkd" {
+	case prog == "systemctl":
+		idx := skipFlagsWithArgs(args, map[string]bool{"-H": true, "--host": true, "-M": true, "--machine": true})
+		if idx < len(args) {
+			sub := strings.ToLower(args[idx])
+			if sub == "poweroff" || sub == "reboot" || sub == "halt" {
 				return true
+			}
+			if sub == "stop" || sub == "disable" {
+				rest := args[idx+1:]
+				svcIdx := skipFlagsWithArgs(rest, nil)
+				if svcIdx < len(rest) {
+					svc := strings.ToLower(rest[svcIdx])
+					if svc == "ssh" || svc == "sshd" || svc == "ssh.service" || svc == "sshd.service" ||
+						svc == "networking" || svc == "networkmanager" || svc == "systemd-networkd" {
+						return true
+					}
+				}
 			}
 		}
 	case prog == "kill":
@@ -709,31 +947,45 @@ func isDangerousInvocation(prog string, args []string) bool {
 			if low == "-delete" {
 				return true
 			}
-			if (low == "-exec" || low == "-execdir") && i+1 < len(args) {
+			if (low == "-exec" || low == "-execdir" || low == "-ok" || low == "-okdir") && i+1 < len(args) {
 				if isDangerousInvocation(normalizeProgName(args[i+1]), args[i+2:]) {
 					return true
 				}
 			}
 		}
 	case prog == "chmod" || prog == "chown":
-		hasRec := false
-		hasWide := false
-		hasRoot := false
+		hasRec, hasWide, hasRoot := false, false, false
 		for _, a := range args {
 			low := strings.ToLower(a)
-			if low == "-r" || low == "--recursive" {
+			if low == "--recursive" || (strings.HasPrefix(low, "-") && !strings.HasPrefix(low, "--") && strings.ContainsRune(low, 'r')) {
 				hasRec = true
 			}
-			if prog == "chmod" && (low == "777" || low == "000") {
+			if prog == "chmod" && (low == "777" || low == "0777" || low == "000" || low == "0000" || low == "a+rwx") {
 				hasWide = true
 			}
-			if low == "/" {
+			if cleanUnixPath(low) == "/" {
 				hasRoot = true
 			}
 		}
 		if hasRec && (hasWide || hasRoot) {
 			return true
 		}
+	case prog == "del" || prog == "erase":
+		hasSub := false
+		for _, a := range args {
+			if strings.EqualFold(a, "/s") {
+				hasSub = true
+			}
+		}
+		return hasSub
+	case prog == "rmdir" || prog == "rd":
+		for _, a := range args {
+			if strings.EqualFold(a, "/s") {
+				return true
+			}
+		}
+	case prog == "format" || prog == "diskpart":
+		return true
 	}
 	return false
 }

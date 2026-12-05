@@ -173,7 +173,7 @@ func isGoogleEndpoint(baseURL, model string) bool {
 		strings.Contains(lowURL, "aiplatform.googleapis.com") {
 		return true
 	}
-	if isOpenRouterEndpoint(baseURL) {
+	if isOpenRouterEndpoint(baseURL) || isOpenAIOfficialEndpoint(baseURL) || IsAnthropicEndpoint(baseURL) {
 		return false
 	}
 	return strings.Contains(strings.ToLower(strings.TrimSpace(model)), "gemini")
@@ -377,6 +377,28 @@ func isRetryableStreamError(err error) bool {
 
 // StreamChat 发起支持流式 SSE、推理思考与工具调用的 Chat Completions 请求。
 // 若兼容性端点返回非流式 JSON 或仅支持 OpenAI Responses API，会自动平滑回退。
+func (c *Client) retryStream(ctx context.Context, emittedAny *atomic.Bool, fn func() (*StreamResult, int, error)) (*StreamResult, int, error) {
+	backoffs := []time.Duration{300 * time.Millisecond, 900 * time.Millisecond}
+	var res *StreamResult
+	var status int
+	var err error
+	for attempt := 0; attempt <= len(backoffs); attempt++ {
+		res, status, err = fn()
+		if err == nil || emittedAny.Load() || ctx.Err() != nil || !isRetryableStreamError(err) || attempt == len(backoffs) {
+			break
+		}
+		c.closeIdleConnections()
+		timer := time.NewTimer(backoffs[attempt])
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, status, mapTransportError(ctx.Err())
+		case <-timer.C:
+		}
+	}
+	return res, status, err
+}
+
 func (c *Client) StreamChat(ctx context.Context, messages []Message, tools []ToolDefinition, onProgress func(StreamProgress)) (*StreamResult, error) {
 	if c.apiKey == "" && !isLocalEndpoint(c.baseURL) {
 		return nil, ErrNoAPIKey
@@ -386,90 +408,39 @@ func (c *Client) StreamChat(ctx context.Context, messages []Message, tools []Too
 		return nil, ErrInvalidEndpoint
 	}
 
-	if c.useAnthropic() {
-		var emittedAny atomic.Bool
-		wrappedProgress := onProgress
+	var emittedAny atomic.Bool
+	wrappedProgress := func(p StreamProgress) {
+		if p.Thinking != "" || p.Content != "" || len(p.ToolCalls) > 0 {
+			emittedAny.Store(true)
+		}
 		if onProgress != nil {
-			wrappedProgress = func(p StreamProgress) {
-				if p.Thinking != "" || p.Content != "" || len(p.ToolCalls) > 0 {
-					emittedAny.Store(true)
-				}
-				onProgress(p)
-			}
+			onProgress(p)
 		}
-		var aRes *StreamResult
-		var aErr error
-		backoffs := []time.Duration{300 * time.Millisecond, 900 * time.Millisecond}
-		for attempt := 0; attempt <= len(backoffs); attempt++ {
-			aRes, aErr = c.doAnthropicStream(ctx, messages, tools, wrappedProgress)
-			if aErr == nil || emittedAny.Load() || ctx.Err() != nil || !isRetryableStreamError(aErr) || attempt == len(backoffs) {
-				break
-			}
-			c.closeIdleConnections()
-			timer := time.NewTimer(backoffs[attempt])
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return nil, mapTransportError(ctx.Err())
-			case <-timer.C:
-			}
-		}
+	}
+
+	if c.useAnthropic() {
+		aRes, _, aErr := c.retryStream(ctx, &emittedAny, func() (*StreamResult, int, error) {
+			r, e := c.doAnthropicStream(ctx, messages, tools, wrappedProgress)
+			return r, 0, e
+		})
 		return aRes, aErr
 	}
 
 	prepared := prepareMessagesForProvider(c.baseURL, c.model, messages)
 
-	var emittedAny atomic.Bool
-	wrappedProgress := onProgress
-	if onProgress != nil {
-		wrappedProgress = func(p StreamProgress) {
-			if p.Thinking != "" || p.Content != "" || len(p.ToolCalls) > 0 {
-				emittedAny.Store(true)
-			}
-			onProgress(p)
+	res, status, err := c.retryStream(ctx, &emittedAny, func() (*StreamResult, int, error) {
+		r, st, e := c.doStreamChat(ctx, prepared, tools, true, wrappedProgress)
+		if e != nil && st == http.StatusBadRequest && !emittedAny.Load() && strings.Contains(strings.ToLower(e.Error()), "stream_options") {
+			// 部分旧版 OpenAI 兼容网关不支持 stream_options，收到相关 400 时回退重试一次。
+			r, st, e = c.doStreamChat(ctx, prepared, tools, false, wrappedProgress)
 		}
-	}
-
-	var res *StreamResult
-	var status int
-	backoffs := []time.Duration{300 * time.Millisecond, 900 * time.Millisecond}
-	for attempt := 0; attempt <= len(backoffs); attempt++ {
-		res, status, err = c.doStreamChat(ctx, prepared, tools, true, wrappedProgress)
-		if err != nil && status == http.StatusBadRequest && !emittedAny.Load() {
-			// 部分旧版 OpenAI 兼容网关不支持 stream_options，收到 400 时回退重试一次。
-			res, status, err = c.doStreamChat(ctx, prepared, tools, false, wrappedProgress)
-		}
-		if err == nil || emittedAny.Load() || ctx.Err() != nil || !isRetryableStreamError(err) || attempt == len(backoffs) {
-			break
-		}
-		c.closeIdleConnections()
-		timer := time.NewTimer(backoffs[attempt])
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil, mapTransportError(ctx.Err())
-		case <-timer.C:
-		}
-	}
+		return r, st, e
+	})
 
 	if err != nil && shouldFallbackToResponses(status, err) {
-		var rRes *StreamResult
-		var rStatus int
-		var rErr error
-		for attempt := 0; attempt <= len(backoffs); attempt++ {
-			rRes, rStatus, rErr = c.doResponses(ctx, prepared, tools, true, wrappedProgress)
-			if rErr == nil || emittedAny.Load() || ctx.Err() != nil || !isRetryableStreamError(rErr) || attempt == len(backoffs) {
-				break
-			}
-			c.closeIdleConnections()
-			timer := time.NewTimer(backoffs[attempt])
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return nil, mapTransportError(ctx.Err())
-			case <-timer.C:
-			}
-		}
+		rRes, rStatus, rErr := c.retryStream(ctx, &emittedAny, func() (*StreamResult, int, error) {
+			return c.doResponses(ctx, prepared, tools, true, wrappedProgress)
+		})
 		if rErr == nil {
 			return rRes, nil
 		} else if rStatus != 0 && rStatus != http.StatusNotFound && rStatus != http.StatusMethodNotAllowed {
@@ -686,11 +657,26 @@ func parseSSEStream(r io.Reader, onProgress func(StreamProgress)) (*StreamResult
 	var usage Usage
 	var sawAny bool
 	var sawFinishReason bool
+	var lastEmit time.Time
+	argBufs := map[int]*strings.Builder{}
+	flushArgBufs := func() {
+		for idx, sb := range argBufs {
+			if tc := toolMap[idx]; tc != nil && sb.Len() > 0 {
+				tc.Function.Arguments = sb.String()
+			}
+		}
+	}
 
-	emit := func() {
+	emit := func(force bool) {
 		if onProgress == nil {
 			return
 		}
+		now := time.Now()
+		if !force && !lastEmit.IsZero() && now.Sub(lastEmit) < 30*time.Millisecond {
+			return
+		}
+		lastEmit = now
+		flushArgBufs()
 		sec := calcThinkingSeconds(thinkStart, thinkEnd, thinkingBuf.Len() > 0)
 		th, ct := splitThinkTagsIfNeeded(thinkingBuf.String(), contentBuf.String())
 		onProgress(StreamProgress{
@@ -726,7 +712,7 @@ func parseSSEStream(r io.Reader, onProgress func(StreamProgress)) (*StreamResult
 			usage = chunk.Usage.toUsage()
 		}
 		if len(chunk.Choices) == 0 {
-			emit()
+			emit(false)
 			continue
 		}
 		if strings.TrimSpace(chunk.Choices[0].FinishReason) != "" {
@@ -799,18 +785,27 @@ func parseSSEStream(r io.Reader, onProgress func(StreamProgress)) (*StreamResult
 			if tc.Function.Name != "" {
 				if slot.Function.Name == "" {
 					slot.Function.Name = tc.Function.Name
-				} else if slot.Function.Name != tc.Function.Name && !strings.HasSuffix(slot.Function.Name, tc.Function.Name) {
+				} else if slot.Function.Name != tc.Function.Name {
 					slot.Function.Name += tc.Function.Name
 				}
 			}
 			if tc.Function.Arguments != "" {
-				slot.Function.Arguments += tc.Function.Arguments
+				sb := argBufs[idx]
+				if sb == nil {
+					sb = &strings.Builder{}
+					argBufs[idx] = sb
+				}
+				sb.WriteString(tc.Function.Arguments)
 			}
 			if trimmedExtra := bytes.TrimSpace(tc.ExtraContent); len(trimmedExtra) > 0 && string(trimmedExtra) != "null" {
 				slot.ExtraContent = slices.Clone(tc.ExtraContent)
 			}
 		}
-		emit()
+		emit(len(d.ToolCalls) > 0)
+	}
+	flushArgBufs()
+	if sawAny {
+		emit(true)
 	}
 	if err := scanner.Err(); err != nil {
 		thPartial, ctPartial := splitThinkTagsIfNeeded(thinkingBuf.String(), contentBuf.String())
@@ -895,12 +890,12 @@ func collectToolCalls(order []int, m map[int]*ToolCall) []ToolCall {
 	out := make([]ToolCall, 0, len(order))
 	for _, idx := range order {
 		if tc := m[idx]; tc != nil {
+			if tc.ID == "" {
+				tc.ID = nextSyntheticCallID()
+			}
 			copyTC := *tc
 			if copyTC.Type == "" {
 				copyTC.Type = "function"
-			}
-			if copyTC.ID == "" {
-				copyTC.ID = nextSyntheticCallID()
 			}
 			if len(copyTC.ExtraContent) > 0 {
 				copyTC.ExtraContent = slices.Clone(copyTC.ExtraContent)
@@ -999,7 +994,9 @@ func RunAgent(ctx context.Context, cfg AgentRunConfig) (*AgentRunResult, error) 
 	var totalUsage Usage
 	var finalText string
 	lastSig := ""
+	prevStepSig := ""
 	repeatCount := 0
+	cycleCount := 0
 
 	emit := func(ev AgentEvent) {
 		if cfg.OnEvent != nil {
@@ -1127,21 +1124,28 @@ func RunAgent(ctx context.Context, cfg AgentRunConfig) (*AgentRunResult, error) 
 			}
 		}
 
-		// 重复死循环检测（连续 3 次调用完全相同的工具与参数）
-		allRepeat := true
-		for _, tc := range res.ToolCalls {
-			sig := tc.Function.Name + "\x00" + strings.TrimSpace(tc.Function.Arguments)
-			if sig == lastSig {
-				repeatCount++
-			} else {
-				lastSig = sig
-				repeatCount = 1
+		// 重复死循环检测：同时捕获单步 3 连重复（A→A→A）与 2 步交替循环（A→B→A→B）。
+		var stepSigBuf strings.Builder
+		for i, tc := range res.ToolCalls {
+			if i > 0 {
+				stepSigBuf.WriteByte('|')
 			}
-			if repeatCount < 3 {
-				allRepeat = false
-			}
+			stepSigBuf.WriteString(tc.Function.Name)
+			stepSigBuf.WriteByte(':')
+			stepSigBuf.WriteString(strings.TrimSpace(tc.Function.Arguments))
 		}
-		if allRepeat && repeatCount >= 3 {
+		stepSig := stepSigBuf.String()
+		if stepSig == lastSig {
+			repeatCount++
+		} else if stepSig == prevStepSig && prevStepSig != "" {
+			cycleCount++
+		} else {
+			prevStepSig = lastSig
+			lastSig = stepSig
+			repeatCount = 1
+			cycleCount = 0
+		}
+		if repeatCount >= 3 || cycleCount >= 3 {
 			for _, tc := range res.ToolCalls {
 				emit(AgentEvent{Kind: EventToolStart, Step: step, ToolCall: tc, TotalUsage: totalUsage})
 				guide := "检测到连续重复调用相同工具与参数，请更换排查方案或直接总结当前已知结果。"
@@ -1468,7 +1472,7 @@ func extractResponsesResult(obj *responsesObject) (thinking string, content stri
 		return "", "", nil
 	}
 	var thinkBuf, textBuf strings.Builder
-	for i, item := range obj.Output {
+	for _, item := range obj.Output {
 		switch item.Type {
 		case "reasoning":
 			for _, sm := range item.Summary {
@@ -1491,7 +1495,7 @@ func extractResponsesResult(obj *responsesObject) (thinking string, content stri
 				callID = item.ID
 			}
 			if callID == "" {
-				callID = fmt.Sprintf("call_%d", i+1)
+				callID = nextSyntheticCallID()
 			}
 			toolCalls = append(toolCalls, ToolCall{
 				ID:   callID,

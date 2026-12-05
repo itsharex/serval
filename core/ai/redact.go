@@ -21,7 +21,11 @@ var (
 
 func isIgnoredSecretValue(v string) bool {
 	low := strings.ToLower(strings.TrimSpace(v))
-	if low == "" || strings.HasPrefix(low, "$") || strings.Contains(low, "已脱敏") || strings.Contains(low, "***") {
+	if low == "" || strings.Contains(low, "已脱敏") || strings.Contains(low, "***") {
+		return true
+	}
+	// 仅跳过 $ENV_VAR / ${ENV_VAR} 变量引用，不跳过 $2a$ / $6$ 等密码哈希。
+	if strings.HasPrefix(low, "${") || (strings.HasPrefix(low, "$") && len(low) > 1 && ((low[1] >= 'a' && low[1] <= 'z') || low[1] == '_')) {
 		return true
 	}
 	switch low {

@@ -18,7 +18,7 @@ const anthropicAPIVersion = "2023-06-01"
 // IsAnthropicEndpoint 判断目标配置是否使用原生 Anthropic Messages API。
 func IsAnthropicEndpoint(baseURL string) bool {
 	low := strings.ToLower(strings.TrimRight(strings.TrimSpace(baseURL), "/"))
-	return strings.Contains(low, "api.anthropic.com") || strings.HasSuffix(low, "/anthropic")
+	return strings.Contains(low, "api.anthropic.com") || strings.HasSuffix(low, "/anthropic") || strings.HasSuffix(low, "/anthropic/v1")
 }
 
 func (c *Client) useAnthropic() bool {
@@ -153,9 +153,9 @@ func buildAnthropicPayload(model string, messages []Message, tools []ToolDefinit
 				})
 			}
 			for _, tc := range m.ToolCalls {
-				var parsedInput any = map[string]any{}
+				var parsedInput map[string]any = map[string]any{}
 				if rawArgs := strings.TrimSpace(tc.Function.Arguments); rawArgs != "" {
-					var obj any
+					var obj map[string]any
 					if json.Unmarshal([]byte(rawArgs), &obj) == nil && obj != nil {
 						parsedInput = obj
 					}
@@ -504,10 +504,26 @@ func parseAnthropicSSEStream(r io.Reader, onProgress func(StreamProgress)) (*Str
 	var sawStop bool
 	var currentEvent string
 
-	emit := func() {
+	var lastEmit time.Time
+	argBufs := map[int]*strings.Builder{}
+	flushArgBufs := func() {
+		for idx, sb := range argBufs {
+			if tc := toolMap[idx]; tc != nil && sb.Len() > 0 {
+				tc.Function.Arguments = sb.String()
+			}
+		}
+	}
+
+	emit := func(force bool) {
 		if onProgress == nil {
 			return
 		}
+		now := time.Now()
+		if !force && !lastEmit.IsZero() && now.Sub(lastEmit) < 30*time.Millisecond {
+			return
+		}
+		lastEmit = now
+		flushArgBufs()
 		sec := calcThinkingSeconds(thinkStart, thinkEnd, thinkingBuf.Len() > 0)
 		onProgress(StreamProgress{
 			Thinking:        thinkingBuf.String(),
@@ -573,10 +589,12 @@ func parseAnthropicSSEStream(r io.Reader, onProgress func(StreamProgress)) (*Str
 		case "message_start":
 			if ev.Message != nil && ev.Message.Usage != nil {
 				usage = ev.Message.Usage.toUsage()
-				emit()
+				emit(false)
 			}
 		case "content_block_start":
-			if ev.ContentBlock != nil && ev.ContentBlock.Type == "tool_use" {
+			if ev.ContentBlock != nil && ev.ContentBlock.Type == "thinking" {
+				sigBuf.Reset()
+			} else if ev.ContentBlock != nil && ev.ContentBlock.Type == "tool_use" {
 				slot := &ToolCall{
 					ID:   ev.ContentBlock.ID,
 					Type: "function",
@@ -585,11 +603,13 @@ func parseAnthropicSSEStream(r io.Reader, onProgress func(StreamProgress)) (*Str
 					},
 				}
 				if trimmedIn := bytes.TrimSpace(ev.ContentBlock.Input); len(trimmedIn) > 0 && string(trimmedIn) != "{}" && string(trimmedIn) != "null" {
-					slot.Function.Arguments = string(trimmedIn)
+					sb := &strings.Builder{}
+					sb.Write(trimmedIn)
+					argBufs[ev.Index] = sb
 				}
 				toolMap[ev.Index] = slot
 				toolOrder = append(toolOrder, ev.Index)
-				emit()
+				emit(true)
 			}
 		case "content_block_delta":
 			if ev.Delta == nil {
@@ -603,7 +623,7 @@ func parseAnthropicSSEStream(r io.Reader, onProgress func(StreamProgress)) (*Str
 					}
 					thinkingBuf.WriteString(ev.Delta.Thinking)
 					thinkEnd = time.Now()
-					emit()
+					emit(false)
 				}
 			case "signature_delta":
 				if ev.Delta.Signature != "" {
@@ -615,12 +635,17 @@ func parseAnthropicSSEStream(r io.Reader, onProgress func(StreamProgress)) (*Str
 						thinkEnd = time.Now()
 					}
 					contentBuf.WriteString(ev.Delta.Text)
-					emit()
+					emit(false)
 				}
 			case "input_json_delta":
-				if slot, ok := toolMap[ev.Index]; ok && ev.Delta.PartialJSON != "" {
-					slot.Function.Arguments += ev.Delta.PartialJSON
-					emit()
+				if _, ok := toolMap[ev.Index]; ok && ev.Delta.PartialJSON != "" {
+					sb := argBufs[ev.Index]
+					if sb == nil {
+						sb = &strings.Builder{}
+						argBufs[ev.Index] = sb
+					}
+					sb.WriteString(ev.Delta.PartialJSON)
+					emit(false)
 				}
 			}
 		case "message_delta":
@@ -636,11 +661,16 @@ func parseAnthropicSSEStream(r io.Reader, onProgress func(StreamProgress)) (*Str
 					usage.CachedTokens = deltaU.CachedTokens
 				}
 				usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
-				emit()
+				emit(false)
 			}
 		case "message_stop":
 			sawStop = true
 		}
+	}
+
+	flushArgBufs()
+	if sawAny {
+		emit(true)
 	}
 
 	if err := scanner.Err(); err != nil {

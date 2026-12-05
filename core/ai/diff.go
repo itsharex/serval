@@ -39,10 +39,6 @@ func UnifiedDiff(filePath, before, after string, contextLines int) string {
 	out.WriteString("+++ b/" + filePath + "\n")
 
 	ops := computeLineDiff(aLines, bLines)
-	type hunkRange struct {
-		startOp, endOp int
-		aStart, bStart int
-	}
 
 	// 找到所有变更区间并向外扩展 contextLines，再合并相邻 hunk
 	var changeIndices []int
