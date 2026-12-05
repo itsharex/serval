@@ -169,35 +169,25 @@ func (a *app) proxiesDialog(c *ui.Context, colors design.Colors) {
 }
 
 func (a *app) proxyListPage(c *ui.Context, colors design.Colors) {
-	t := c.Theme()
-	_, windowHeight := c.Size()
-	maxListH := max(min(windowHeight-240, 340), 120)
-	ui.Column(c).Gap(14).Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, locales.Proxy()).FontSize(design.TextHeading).FontWeight(600).Grow(1)
-			ui.PrimaryButton(c.Key("proxiesAdd"), locales.AddProxy()).OnClick(func() { a.openProxyAdd(false) })
-		})
-		if len(a.proxies) == 0 {
-			ui.Column(c).Gap(6).Padding(20, 0).Children(func() {
-				ui.Text(c, locales.ProxyEmptyTitle()).FontWeight(600)
-				ui.Text(c, locales.ProxyEmptyBody()).
-					FontSize(design.TextSmall).TextColor(t.TextMuted)
-			})
-		} else {
-			ui.Scroll(c.Key("proxiesListScroll")).MaxHeight(maxListH).Children(func() {
-				ui.Column(c).Gap(2).Padding(0, 4, 0, 0).Children(func() {
-					for _, px := range a.proxies {
-						a.proxyRow(c, colors, px)
-					}
-				})
-			})
-		}
-		if p := &a.proxyPanel; p.err != "" {
-			ui.Text(c, p.err).TextColor(t.Danger)
-		}
-		ui.Row(c).Justify(ui.End).Children(func() {
-			ui.Button(c.Key("proxiesClose"), locales.Done()).OnClick(func() { a.proxyPanel = proxyPanel{} })
-		})
+	listSheet(c, listSheetConfig{
+		title:      locales.Proxy(),
+		addKey:     "proxiesAdd",
+		addLabel:   locales.AddProxy(),
+		onAdd:      func() { a.openProxyAdd(false) },
+		empty:      len(a.proxies) == 0,
+		emptyTitle: locales.ProxyEmptyTitle(),
+		emptyBody:  locales.ProxyEmptyBody(),
+		scrollKey:  "proxiesListScroll",
+		maxHCap:    340,
+		renderRows: func() {
+			for _, px := range a.proxies {
+				a.proxyRow(c, colors, px)
+			}
+		},
+		errText:    a.proxyPanel.err,
+		closeKey:   "proxiesClose",
+		closeLabel: locales.Done(),
+		onClose:    func() { a.proxyPanel = proxyPanel{} },
 	})
 }
 

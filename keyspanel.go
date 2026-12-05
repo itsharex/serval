@@ -321,34 +321,25 @@ func (a *app) keysDialog(c *ui.Context, colors design.Colors) {
 }
 
 func (a *app) keyListPage(c *ui.Context, colors design.Colors) {
-	t := c.Theme()
-	_, windowHeight := c.Size()
-	maxListH := max(min(windowHeight-240, 340), 120)
-	ui.Column(c).Gap(14).Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, locales.KeyTitle()).FontSize(design.TextHeading).FontWeight(600).Grow(1)
-			ui.PrimaryButton(c.Key("keysAdd"), locales.AddPrivateKey()).OnClick(a.startAddKey)
-		})
-		if len(a.keys) == 0 {
-			ui.Column(c).Gap(6).Padding(20, 0).Children(func() {
-				ui.Text(c, locales.KeyEmptyTitle()).FontWeight(600)
-				ui.Text(c, locales.KeyEmptyBody()).FontSize(design.TextSmall).TextColor(t.TextMuted)
-			})
-		} else {
-			ui.Scroll(c.Key("keysListScroll")).MaxHeight(maxListH).Children(func() {
-				ui.Column(c).Gap(2).Padding(0, 4, 0, 0).Children(func() {
-					for _, k := range a.keys {
-						a.keyRow(c, colors, k)
-					}
-				})
-			})
-		}
-		if p := &a.keyPanel; p.err != "" {
-			ui.Text(c, p.err).TextColor(t.Danger)
-		}
-		ui.Row(c).Justify(ui.End).Children(func() {
-			ui.Button(c.Key("keysClose"), locales.Done()).OnClick(func() { a.keyPanel = keyPanel{} })
-		})
+	listSheet(c, listSheetConfig{
+		title:      locales.KeyTitle(),
+		addKey:     "keysAdd",
+		addLabel:   locales.AddPrivateKey(),
+		onAdd:      a.startAddKey,
+		empty:      len(a.keys) == 0,
+		emptyTitle: locales.KeyEmptyTitle(),
+		emptyBody:  locales.KeyEmptyBody(),
+		scrollKey:  "keysListScroll",
+		maxHCap:    340,
+		renderRows: func() {
+			for _, k := range a.keys {
+				a.keyRow(c, colors, k)
+			}
+		},
+		errText:    a.keyPanel.err,
+		closeKey:   "keysClose",
+		closeLabel: locales.Done(),
+		onClose:    func() { a.keyPanel = keyPanel{} },
 	})
 }
 

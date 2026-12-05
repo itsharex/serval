@@ -477,36 +477,26 @@ func (a *app) forwardsDialog(c *ui.Context, colors design.Colors) {
 }
 
 func (a *app) forwardListPage(c *ui.Context, colors design.Colors) {
-	t := c.Theme()
-	p := &a.forwardPanel
-	_, windowHeight := c.Size()
-	maxListH := max(min(windowHeight-240, 360), 120)
-	ui.Column(c).Gap(14).Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "端口转发").FontSize(design.TextHeading).FontWeight(600).Grow(1)
-			ui.PrimaryButton(c.Key("forwardsAdd"), "添加转发").OnClick(a.openForwardAdd)
-		})
-		if len(a.forwards) == 0 {
-			ui.Column(c).Gap(6).Padding(12, 0).Children(func() {
-				ui.Text(c, "还没有端口转发").FontWeight(600)
-				ui.Text(c, "本地转发把本机端口接到服务器能访问的地址。远程转发在服务器上监听。动态转发是本机的 SOCKS5。").
-					FontSize(design.TextSmall).TextColor(t.TextMuted)
-			})
-		} else {
-			ui.Scroll(c.Key("forwardsListScroll")).MaxHeight(maxListH).Children(func() {
-				ui.Column(c).Gap(2).Padding(0, 4, 0, 0).Children(func() {
-					for _, f := range a.forwards {
-						a.forwardRow(c, colors, f)
-					}
-				})
-			})
-		}
-		if p.err != "" {
-			ui.Text(c, p.err).TextColor(t.Danger)
-		}
-		ui.Row(c).Justify(ui.End).Children(func() {
-			ui.Button(c.Key("forwardsClose"), "完成").OnClick(func() { a.forwardPanel = forwardPanel{} })
-		})
+	listSheet(c, listSheetConfig{
+		title:      "端口转发",
+		addKey:     "forwardsAdd",
+		addLabel:   "添加转发",
+		onAdd:      a.openForwardAdd,
+		empty:      len(a.forwards) == 0,
+		emptyTitle: "还没有端口转发",
+		emptyBody:  "本地转发把本机端口接到服务器能访问的地址。远程转发在服务器上监听。动态转发是本机的 SOCKS5。",
+		emptyPadV:  12,
+		scrollKey:  "forwardsListScroll",
+		maxHCap:    360,
+		renderRows: func() {
+			for _, f := range a.forwards {
+				a.forwardRow(c, colors, f)
+			}
+		},
+		errText:    a.forwardPanel.err,
+		closeKey:   "forwardsClose",
+		closeLabel: "完成",
+		onClose:    func() { a.forwardPanel = forwardPanel{} },
 	})
 }
 

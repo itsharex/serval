@@ -1,7 +1,6 @@
 package ai
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -492,9 +491,6 @@ func parseAnthropicJSONResponse(body []byte) (*StreamResult, error) {
 }
 
 func parseAnthropicSSEStream(r io.Reader, onProgress func(StreamProgress)) (*StreamResult, error) {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 64<<10), 4<<20)
-
 	var thinkingBuf, contentBuf, sigBuf strings.Builder
 	var thinkStart, thinkEnd time.Time
 	var toolOrder []int
@@ -502,9 +498,8 @@ func parseAnthropicSSEStream(r io.Reader, onProgress func(StreamProgress)) (*Str
 	var usage Usage
 	var sawAny bool
 	var sawStop bool
-	var currentEvent string
 
-	var lastEmit time.Time
+	throttler := emitThrottler{interval: 30 * time.Millisecond}
 	argBufs := map[int]*strings.Builder{}
 	flushArgBufs := func() {
 		for idx, sb := range argBufs {
@@ -515,14 +510,9 @@ func parseAnthropicSSEStream(r io.Reader, onProgress func(StreamProgress)) (*Str
 	}
 
 	emit := func(force bool) {
-		if onProgress == nil {
+		if onProgress == nil || !throttler.shouldEmit(force) {
 			return
 		}
-		now := time.Now()
-		if !force && !lastEmit.IsZero() && now.Sub(lastEmit) < 30*time.Millisecond {
-			return
-		}
-		lastEmit = now
 		flushArgBufs()
 		sec := calcThinkingSeconds(thinkStart, thinkEnd, thinkingBuf.Len() > 0)
 		onProgress(StreamProgress{
@@ -534,19 +524,7 @@ func parseAnthropicSSEStream(r io.Reader, onProgress func(StreamProgress)) (*Str
 		})
 	}
 
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, ":") {
-			continue
-		}
-		if strings.HasPrefix(line, "event:") {
-			currentEvent = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
-			continue
-		}
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+	scanErr := scanSSE(r, func(currentEvent, data string) (bool, error) {
 		var ev struct {
 			Type         string `json:"type"`
 			Index        int    `json:"index"`
@@ -572,17 +550,16 @@ func parseAnthropicSSEStream(r io.Reader, onProgress func(StreamProgress)) (*Str
 			} `json:"error"`
 		}
 		if err := json.Unmarshal([]byte(data), &ev); err != nil {
-			continue
+			return false, nil
 		}
 		evType := ev.Type
 		if evType == "" {
 			evType = currentEvent
 		}
-		currentEvent = ""
 		sawAny = true
 
 		if ev.Error != nil && ev.Error.Message != "" {
-			return nil, fmt.Errorf("AI 服务返回错误: %s", ev.Error.Message)
+			return false, fmt.Errorf("AI 服务返回错误: %s", ev.Error.Message)
 		}
 
 		switch evType {
@@ -613,7 +590,7 @@ func parseAnthropicSSEStream(r io.Reader, onProgress func(StreamProgress)) (*Str
 			}
 		case "content_block_delta":
 			if ev.Delta == nil {
-				continue
+				return false, nil
 			}
 			switch ev.Delta.Type {
 			case "thinking_delta":
@@ -666,17 +643,18 @@ func parseAnthropicSSEStream(r io.Reader, onProgress func(StreamProgress)) (*Str
 		case "message_stop":
 			sawStop = true
 		}
-	}
+		return false, nil
+	})
 
 	flushArgBufs()
 	if sawAny {
 		emit(true)
 	}
 
-	if err := scanner.Err(); err != nil {
+	if scanErr != nil {
 		tcsPartial := collectToolCalls(toolOrder, toolMap)
-		if !(sawStop && isStreamResetError(err) && (thinkingBuf.Len() > 0 || strings.TrimSpace(contentBuf.String()) != "" || len(tcsPartial) > 0)) {
-			return nil, err
+		if !(sawStop && isStreamResetError(scanErr) && (thinkingBuf.Len() > 0 || strings.TrimSpace(contentBuf.String()) != "" || len(tcsPartial) > 0)) {
+			return nil, scanErr
 		}
 	}
 	if !sawAny {

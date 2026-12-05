@@ -339,20 +339,34 @@ func (a *app) snippetsDialog(c *ui.Context, colors design.Colors) {
 func (a *app) snippetListPage(c *ui.Context, colors design.Colors) {
 	t := c.Theme()
 	p := &a.snippetPanel
-	_, windowHeight := c.Size()
-	maxListH := max(min(windowHeight-240, 340), 120)
-	ui.Column(c).Gap(14).Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "代码片段").FontSize(design.TextHeading).FontWeight(600).Grow(1)
-			ui.PrimaryButton(c.Key("snippetAdd"), "新建片段").OnClick(a.startAddSnippet)
-		})
-		if len(a.snippets) == 0 {
-			ui.Column(c).Gap(6).Padding(20, 0).Children(func() {
-				ui.Text(c, "还没有代码片段").FontWeight(600)
-				ui.Text(c, "把常用命令存下来，之后在命令面板里搜索，发到当前终端。").
-					FontSize(design.TextSmall).TextColor(t.TextMuted)
-			})
-		} else {
+	var filtered []snippet
+	var rowsFn func()
+	if len(a.snippets) > 0 {
+		q := strings.ToLower(strings.TrimSpace(p.filter))
+		ordered := a.sortedSnippets()
+		filtered = ordered[:0]
+		for _, s := range ordered {
+			if q == "" || strings.Contains(strings.ToLower(s.Name), q) || strings.Contains(strings.ToLower(s.Body), q) {
+				filtered = append(filtered, s)
+			}
+		}
+		if len(filtered) > 0 {
+			rowsFn = func() {
+				for _, s := range filtered {
+					a.snippetRow(c, colors, s)
+				}
+			}
+		}
+	}
+	listSheet(c, listSheetConfig{
+		title:      "代码片段",
+		addKey:     "snippetAdd",
+		addLabel:   "新建片段",
+		onAdd:      a.startAddSnippet,
+		empty:      len(a.snippets) == 0,
+		emptyTitle: "还没有代码片段",
+		emptyBody:  "把常用命令存下来，之后在命令面板里搜索，发到当前终端。",
+		topContent: func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				c.Key("snippetFilter")
 				ui.TextInput(c, &p.filter).Label(locales.SnippetSearchLabel()).Placeholder(locales.SnippetSearchPlaceholder()).Grow(1)
@@ -360,32 +374,17 @@ func (a *app) snippetListPage(c *ui.Context, colors design.Colors) {
 					ui.Button(c.Key("snippetFilterClear"), locales.SnippetClearFilter()).Height(28).OnClick(func() { p.filter = "" })
 				}
 			})
-			q := strings.ToLower(strings.TrimSpace(p.filter))
-			ordered := a.sortedSnippets()
-			filtered := ordered[:0]
-			for _, s := range ordered {
-				if q == "" || strings.Contains(strings.ToLower(s.Name), q) || strings.Contains(strings.ToLower(s.Body), q) {
-					filtered = append(filtered, s)
-				}
-			}
 			if len(filtered) == 0 {
 				ui.Text(c, locales.SnippetNoMatches()).FontSize(design.TextSmall).TextColor(t.TextMuted).Padding(12, 4)
-			} else {
-				ui.Scroll(c.Key("snippetsListScroll")).MaxHeight(maxListH).Children(func() {
-					ui.Column(c).Gap(2).Padding(0, 4, 0, 0).Children(func() {
-						for _, s := range filtered {
-							a.snippetRow(c, colors, s)
-						}
-					})
-				})
 			}
-		}
-		if p.err != "" {
-			ui.Text(c, p.err).TextColor(t.Danger)
-		}
-		ui.Row(c).Justify(ui.End).Children(func() {
-			ui.Button(c.Key("snippetClose"), "完成").OnClick(func() { a.snippetPanel = snippetPanel{} })
-		})
+		},
+		scrollKey:  "snippetsListScroll",
+		maxHCap:    340,
+		renderRows: rowsFn,
+		errText:    p.err,
+		closeKey:   "snippetClose",
+		closeLabel: "完成",
+		onClose:    func() { a.snippetPanel = snippetPanel{} },
 	})
 }
 

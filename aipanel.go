@@ -525,6 +525,41 @@ func convTitleFromTurns(turns []aiTurn) string {
 	return "新会话"
 }
 
+func (c *aiConversation) syncFromPanel(s *aiPanel) {
+	c.Turns = s.turns
+	c.ChatHistory = s.chatHistory
+	c.Plan = s.plan
+	c.PlanExpanded = s.planExpanded
+	c.Explanation = s.explanation
+	c.Command = s.command
+	c.Commands = s.commands
+	c.Loading = s.loading
+	c.Cancel = s.cancel
+	c.ReqSeq = s.reqSeq
+	c.Err = s.err
+	c.ContextError = s.contextError
+	c.Attached = s.attachedContexts
+	c.PendingApproval = s.pendingApproval
+	c.ScrollY = s.scroll.Y
+}
+
+func (s *aiPanel) syncFromConv(c *aiConversation) {
+	s.turns = c.Turns
+	s.chatHistory = c.ChatHistory
+	s.plan = c.Plan
+	s.planExpanded = c.PlanExpanded
+	s.explanation = c.Explanation
+	s.command = c.Command
+	s.commands = c.Commands
+	s.loading = c.Loading
+	s.cancel = c.Cancel
+	s.reqSeq = c.ReqSeq
+	s.err = c.Err
+	s.contextError = c.ContextError
+	s.attachedContexts = c.Attached
+	s.pendingApproval = c.PendingApproval
+}
+
 func saveActiveConversation(s *aiPanel) {
 	if s == nil {
 		return
@@ -556,21 +591,7 @@ func saveActiveConversation(s *aiPanel) {
 	}
 	c.Title = title
 	c.UpdatedAt = now
-	c.Turns = s.turns
-	c.ChatHistory = s.chatHistory
-	c.Plan = s.plan
-	c.PlanExpanded = s.planExpanded
-	c.Explanation = s.explanation
-	c.Command = s.command
-	c.Commands = s.commands
-	c.Loading = s.loading
-	c.Cancel = s.cancel
-	c.ReqSeq = s.reqSeq
-	c.Err = s.err
-	c.ContextError = s.contextError
-	c.Attached = s.attachedContexts
-	c.PendingApproval = s.pendingApproval
-	c.ScrollY = s.scroll.Y
+	c.syncFromPanel(s)
 }
 
 func loadConversationInto(s *aiPanel, c *aiConversation) {
@@ -580,20 +601,7 @@ func loadConversationInto(s *aiPanel, c *aiConversation) {
 	s.convID = c.ID
 	s.convTitle = c.Title
 	s.convCreated = c.CreatedAt
-	s.turns = c.Turns
-	s.chatHistory = c.ChatHistory
-	s.plan = c.Plan
-	s.planExpanded = c.PlanExpanded
-	s.explanation = c.Explanation
-	s.command = c.Command
-	s.commands = c.Commands
-	s.loading = c.Loading
-	s.cancel = c.Cancel
-	s.reqSeq = c.ReqSeq
-	s.err = c.Err
-	s.contextError = c.ContextError
-	s.attachedContexts = c.Attached
-	s.pendingApproval = c.PendingApproval
+	s.syncFromConv(c)
 	s.scroll.Y = c.ScrollY
 	s.showHistory = false
 	s.showMentions = false
@@ -1322,17 +1330,7 @@ func (a *app) startAgentRunAt(displayQuery, promptText string, attached []string
 		fn(c)
 		c.UpdatedAt = time.Now()
 		if sess.convID == targetConvID {
-			sess.turns = c.Turns
-			sess.chatHistory = c.ChatHistory
-			sess.plan = c.Plan
-			sess.planExpanded = c.PlanExpanded
-			sess.loading = c.Loading
-			sess.cancel = c.Cancel
-			sess.err = c.Err
-			sess.explanation = c.Explanation
-			sess.command = c.Command
-			sess.commands = c.Commands
-			sess.pendingApproval = c.PendingApproval
+			sess.syncFromConv(c)
 			if sess.scroll.MaxY <= 0 || sess.scroll.Y >= sess.scroll.MaxY-24 {
 				sess.autoScroll = true
 			}

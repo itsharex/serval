@@ -483,27 +483,33 @@ func probeSyncRemote(ctx context.Context, fileURL, user, password string) error 
 	return err
 }
 
+func (d *syncDraft) buildS3FileURL() (string, error) {
+	bucket := strings.TrimSpace(d.s3Bucket)
+	if bucket == "" {
+		return "", errors.New("请填写存储桶 (Bucket)")
+	}
+	cleanSub := strings.Trim(strings.TrimSpace(d.syncSubDir), "/")
+	key := "vault.json"
+	if cleanSub != "" {
+		key = cleanSub + "/vault.json"
+	}
+	return syncer.S3Target{
+		Endpoint: strings.TrimSpace(d.s3Endpoint),
+		Region:   strings.TrimSpace(d.s3Region),
+		Bucket:   bucket,
+		Key:      key,
+	}.FormatURL(), nil
+}
+
 // buildSyncURLFromDraft 根据草稿面板字段构建规范的同步地址及账号、密码。
 func (p *settingsPanel) buildDraftConfig() (fileURL string, user string, password string, err error) {
 	subDir := strings.TrimSpace(p.syncSubDir)
 	kind := strings.TrimSpace(p.syncKind)
 	if kind == "S3 兼容存储" || syncer.IsS3URL(p.syncURL) {
-		bucket := strings.TrimSpace(p.s3Bucket)
-		if bucket == "" {
-			return "", "", "", errors.New("请填写存储桶 (Bucket)")
+		fileURL, err = p.buildS3FileURL()
+		if err != nil {
+			return "", "", "", err
 		}
-		cleanSub := strings.Trim(subDir, "/")
-		key := "vault.json"
-		if cleanSub != "" {
-			key = cleanSub + "/vault.json"
-		}
-		target := syncer.S3Target{
-			Endpoint: strings.TrimSpace(p.s3Endpoint),
-			Region:   strings.TrimSpace(p.s3Region),
-			Bucket:   bucket,
-			Key:      key,
-		}
-		fileURL = target.FormatURL()
 		user = strings.TrimSpace(p.s3AccessID)
 		password = p.s3Secret
 		return fileURL, user, password, nil
@@ -724,12 +730,14 @@ func formatSyncTime(t time.Time) string {
 func (a *app) openRestore() {
 	a.settingsPanel = settingsPanel{}
 	a.restore = restorePanel{
-		open:         true,
-		fresh:        true,
-		syncKind:     "WebDAV",
-		syncVendor:   "自定义",
-		lastS3Vendor: "AWS S3",
-		s3Region:     "us-east-1",
+		open:  true,
+		fresh: true,
+		syncDraft: syncDraft{
+			syncKind:     "WebDAV",
+			syncVendor:   "自定义",
+			lastS3Vendor: "AWS S3",
+			s3Region:     "us-east-1",
+		},
 	}
 }
 

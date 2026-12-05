@@ -1,7 +1,6 @@
 package ai
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -631,9 +630,6 @@ func (a *reasoningDetailsAccumulator) Bytes() json.RawMessage {
 }
 
 func parseSSEStream(r io.Reader, onProgress func(StreamProgress)) (*StreamResult, error) {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 64<<10), 4<<20)
-
 	var thinkingBuf strings.Builder
 	var nativeReasoningBuf strings.Builder
 	var reasoningDetailsAcc reasoningDetailsAccumulator
@@ -657,7 +653,7 @@ func parseSSEStream(r io.Reader, onProgress func(StreamProgress)) (*StreamResult
 	var usage Usage
 	var sawAny bool
 	var sawFinishReason bool
-	var lastEmit time.Time
+	throttler := emitThrottler{interval: 30 * time.Millisecond}
 	argBufs := map[int]*strings.Builder{}
 	flushArgBufs := func() {
 		for idx, sb := range argBufs {
@@ -668,14 +664,9 @@ func parseSSEStream(r io.Reader, onProgress func(StreamProgress)) (*StreamResult
 	}
 
 	emit := func(force bool) {
-		if onProgress == nil {
+		if onProgress == nil || !throttler.shouldEmit(force) {
 			return
 		}
-		now := time.Now()
-		if !force && !lastEmit.IsZero() && now.Sub(lastEmit) < 30*time.Millisecond {
-			return
-		}
-		lastEmit = now
 		flushArgBufs()
 		sec := calcThinkingSeconds(thinkStart, thinkEnd, thinkingBuf.Len() > 0)
 		th, ct := splitThinkTagsIfNeeded(thinkingBuf.String(), contentBuf.String())
@@ -688,24 +679,13 @@ func parseSSEStream(r io.Reader, onProgress func(StreamProgress)) (*StreamResult
 		})
 	}
 
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, ":") {
-			continue
-		}
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if data == "[DONE]" {
-			break
-		}
+	scanErr := scanSSE(r, func(_, data string) (bool, error) {
 		var chunk streamChunk
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
-			continue
+			return false, nil
 		}
 		if chunk.Error != nil && chunk.Error.Message != "" {
-			return nil, fmt.Errorf("AI 服务返回错误: %s", chunk.Error.Message)
+			return false, fmt.Errorf("AI 服务返回错误: %s", chunk.Error.Message)
 		}
 		sawAny = true
 		if chunk.Usage != nil {
@@ -713,7 +693,7 @@ func parseSSEStream(r io.Reader, onProgress func(StreamProgress)) (*StreamResult
 		}
 		if len(chunk.Choices) == 0 {
 			emit(false)
-			continue
+			return false, nil
 		}
 		if strings.TrimSpace(chunk.Choices[0].FinishReason) != "" {
 			sawFinishReason = true
@@ -802,16 +782,17 @@ func parseSSEStream(r io.Reader, onProgress func(StreamProgress)) (*StreamResult
 			}
 		}
 		emit(len(d.ToolCalls) > 0)
-	}
+		return false, nil
+	})
 	flushArgBufs()
 	if sawAny {
 		emit(true)
 	}
-	if err := scanner.Err(); err != nil {
+	if scanErr != nil {
 		thPartial, ctPartial := splitThinkTagsIfNeeded(thinkingBuf.String(), contentBuf.String())
 		tcsPartial := collectToolCalls(toolOrder, toolMap)
-		if !(sawFinishReason && isStreamResetError(err) && (thPartial != "" || strings.TrimSpace(ctPartial) != "" || len(tcsPartial) > 0)) {
-			return nil, err
+		if !(sawFinishReason && isStreamResetError(scanErr) && (thPartial != "" || strings.TrimSpace(ctPartial) != "" || len(tcsPartial) > 0)) {
+			return nil, scanErr
 		}
 	}
 	if !sawAny {
@@ -1538,9 +1519,6 @@ func parseNonStreamResponses(body []byte) (*StreamResult, error) {
 }
 
 func parseResponsesSSEStream(r io.Reader, onProgress func(StreamProgress)) (*StreamResult, error) {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 64<<10), 4<<20)
-
 	var thinkingBuf, contentBuf strings.Builder
 	var thinkStart, thinkEnd time.Time
 	var toolOrder []int
@@ -1549,7 +1527,7 @@ func parseResponsesSSEStream(r io.Reader, onProgress func(StreamProgress)) (*Str
 	var usage Usage
 	var sawAny bool
 	var sawCompleted bool
-	var currentEvent string
+	throttler := emitThrottler{interval: 30 * time.Millisecond}
 
 	ensureSlot := func(idx int, itemID string) *ToolCall {
 		if slot, ok := toolMap[idx]; ok {
@@ -1570,8 +1548,8 @@ func parseResponsesSSEStream(r io.Reader, onProgress func(StreamProgress)) (*Str
 		return slot
 	}
 
-	emit := func() {
-		if onProgress == nil {
+	emit := func(force bool) {
+		if onProgress == nil || !throttler.shouldEmit(force) {
 			return
 		}
 		sec := calcThinkingSeconds(thinkStart, thinkEnd, thinkingBuf.Len() > 0)
@@ -1585,22 +1563,7 @@ func parseResponsesSSEStream(r io.Reader, onProgress func(StreamProgress)) (*Str
 		})
 	}
 
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, ":") {
-			continue
-		}
-		if strings.HasPrefix(line, "event:") {
-			currentEvent = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
-			continue
-		}
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if data == "[DONE]" {
-			break
-		}
+	scanErr := scanSSE(r, func(currentEvent, data string) (bool, error) {
 		var ev struct {
 			Type        string               `json:"type"`
 			Delta       string               `json:"delta"`
@@ -1615,20 +1578,19 @@ func parseResponsesSSEStream(r io.Reader, onProgress func(StreamProgress)) (*Str
 			} `json:"error"`
 		}
 		if err := json.Unmarshal([]byte(data), &ev); err != nil {
-			continue
+			return false, nil
 		}
 		evType := ev.Type
 		if evType == "" {
 			evType = currentEvent
 		}
-		currentEvent = ""
 		sawAny = true
 
 		if ev.Error != nil && ev.Error.Message != "" {
-			return nil, fmt.Errorf("AI 服务返回错误: %s", ev.Error.Message)
+			return false, fmt.Errorf("AI 服务返回错误: %s", ev.Error.Message)
 		}
 		if ev.Response != nil && ev.Response.Error != nil && ev.Response.Error.Message != "" {
-			return nil, fmt.Errorf("AI 服务返回错误: %s", ev.Response.Error.Message)
+			return false, fmt.Errorf("AI 服务返回错误: %s", ev.Response.Error.Message)
 		}
 
 		switch evType {
@@ -1638,7 +1600,7 @@ func parseResponsesSSEStream(r io.Reader, onProgress func(StreamProgress)) (*Str
 					thinkEnd = time.Now()
 				}
 				contentBuf.WriteString(ev.Delta)
-				emit()
+				emit(false)
 			}
 		case "response.reasoning_summary_text.delta", "response.reasoning_text.delta", "response.reasoning.delta":
 			if ev.Delta != "" {
@@ -1647,7 +1609,7 @@ func parseResponsesSSEStream(r io.Reader, onProgress func(StreamProgress)) (*Str
 				}
 				thinkingBuf.WriteString(ev.Delta)
 				thinkEnd = time.Now()
-				emit()
+				emit(false)
 			}
 		case "response.output_item.added":
 			if ev.Item != nil && ev.Item.Type == "function_call" {
@@ -1663,7 +1625,7 @@ func parseResponsesSSEStream(r io.Reader, onProgress func(StreamProgress)) (*Str
 				if ev.Item.Arguments != "" && slot.Function.Arguments == "" {
 					slot.Function.Arguments = ev.Item.Arguments
 				}
-				emit()
+				emit(true)
 			}
 		case "response.function_call_arguments.delta":
 			idx := ev.OutputIndex
@@ -1674,7 +1636,7 @@ func parseResponsesSSEStream(r io.Reader, onProgress func(StreamProgress)) (*Str
 			}
 			slot := ensureSlot(idx, ev.ItemID)
 			slot.Function.Arguments += ev.Delta
-			emit()
+			emit(false)
 		case "response.function_call_arguments.done":
 			idx := ev.OutputIndex
 			if ev.ItemID != "" {
@@ -1686,7 +1648,7 @@ func parseResponsesSSEStream(r io.Reader, onProgress func(StreamProgress)) (*Str
 			if ev.Arguments != "" {
 				slot.Function.Arguments = ev.Arguments
 			}
-			emit()
+			emit(true)
 		case "response.output_item.done":
 			if ev.Item != nil && ev.Item.Type == "function_call" {
 				slot := ensureSlot(ev.OutputIndex, ev.Item.ID)
@@ -1699,7 +1661,7 @@ func parseResponsesSSEStream(r io.Reader, onProgress func(StreamProgress)) (*Str
 				if ev.Item.Arguments != "" {
 					slot.Function.Arguments = ev.Item.Arguments
 				}
-				emit()
+				emit(true)
 			} else if ev.Item != nil && ev.Item.Type == "message" && contentBuf.Len() == 0 {
 				for _, part := range ev.Item.Content {
 					if part.Text != "" {
@@ -1707,7 +1669,7 @@ func parseResponsesSSEStream(r io.Reader, onProgress func(StreamProgress)) (*Str
 					}
 				}
 				if contentBuf.Len() > 0 {
-					emit()
+					emit(true)
 				}
 			}
 		case "response.completed", "response.done":
@@ -1730,16 +1692,20 @@ func parseResponsesSSEStream(r io.Reader, onProgress func(StreamProgress)) (*Str
 						toolOrder = append(toolOrder, i)
 					}
 				}
-				emit()
+				emit(true)
 			}
 		}
+		return false, nil
+	})
+	if sawAny {
+		emit(true)
 	}
 
-	if err := scanner.Err(); err != nil {
+	if scanErr != nil {
 		thPartial, ctPartial := splitThinkTagsIfNeeded(thinkingBuf.String(), contentBuf.String())
 		tcsPartial := collectToolCalls(toolOrder, toolMap)
-		if !(sawCompleted && isStreamResetError(err) && (thPartial != "" || strings.TrimSpace(ctPartial) != "" || len(tcsPartial) > 0)) {
-			return nil, err
+		if !(sawCompleted && isStreamResetError(scanErr) && (thPartial != "" || strings.TrimSpace(ctPartial) != "" || len(tcsPartial) > 0)) {
+			return nil, scanErr
 		}
 	}
 	if !sawAny {

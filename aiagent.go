@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -760,109 +759,6 @@ func wrapRemoteCommandWithDir(cmd, liveDir string) string {
 	return "cd " + quoted + " && " + cmd
 }
 
-func readLocalFileHead(f *os.File, limit int64) (data []byte, totalSize int64, truncated bool, err error) {
-	info, err := f.Stat()
-	if err != nil {
-		return nil, 0, false, err
-	}
-	totalSize = info.Size()
-	if totalSize == 0 {
-		return nil, 0, false, nil
-	}
-	toRead := totalSize
-	if toRead > limit {
-		toRead = limit
-		truncated = true
-	}
-	buf := make([]byte, toRead)
-	n, rErr := io.ReadFull(f, buf)
-	if rErr != nil && rErr != io.EOF && rErr != io.ErrUnexpectedEOF {
-		return nil, totalSize, false, rErr
-	}
-	return buf[:n], totalSize, truncated, nil
-}
-
-func readLocalFileTail(f *os.File, limit int64) (data []byte, totalSize int64, truncated bool, err error) {
-	info, err := f.Stat()
-	if err != nil {
-		return nil, 0, false, err
-	}
-	totalSize = info.Size()
-	if totalSize <= 0 {
-		return nil, 0, false, nil
-	}
-	if totalSize > limit {
-		truncated = true
-		if _, err := f.Seek(-limit, io.SeekEnd); err != nil {
-			return nil, totalSize, false, err
-		}
-	}
-	buf := make([]byte, min(totalSize, limit))
-	n, rErr := io.ReadFull(f, buf)
-	if rErr != nil && rErr != io.EOF && rErr != io.ErrUnexpectedEOF {
-		return nil, totalSize, false, rErr
-	}
-	data = buf[:n]
-	if truncated {
-		if idx := bytes.IndexByte(data, '\n'); idx >= 0 && idx+1 < len(data) {
-			data = data[idx+1:]
-		}
-	}
-	return data, totalSize, truncated, nil
-}
-
-func writeLocalFileAtomic(targetPath string, data []byte, expectExists bool, expectSize, expectUnix int64, mode fs.FileMode) error {
-	info, err := os.Lstat(targetPath)
-	switch {
-	case err == nil:
-		if !info.Mode().IsRegular() {
-			return errors.New("目标路径不是普通文件")
-		}
-		if !expectExists || info.Size() != expectSize || info.ModTime().Unix() != expectUnix {
-			return sshconn.ErrRemoteChanged
-		}
-		if mode == 0 {
-			mode = info.Mode().Perm()
-		}
-	case errors.Is(err, os.ErrNotExist):
-		if expectExists {
-			return sshconn.ErrRemoteChanged
-		}
-		if mode == 0 {
-			mode = 0644
-		}
-	default:
-		return err
-	}
-	dir := filepath.Dir(targetPath)
-	tmp, err := os.CreateTemp(dir, ".serval-aiwrite-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if _, err = tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err = tmp.Close(); err != nil {
-		return err
-	}
-	if mode != 0 {
-		_ = os.Chmod(tmpName, mode.Perm())
-	}
-	if err = os.Rename(tmpName, targetPath); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
-}
-
 func (a *app) executeAgentTool(ctx context.Context, convID string, seq uint64, snap aiSessionSnapshot, mode aiPermissionMode, toolRec *aiToolRecord, tc ai.ToolCall) (string, bool) {
 	return a.executeAgentToolStream(ctx, convID, seq, snap, mode, nil, toolRec, tc, nil)
 }
@@ -1076,42 +972,16 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 			Path string `json:"path"`
 		}
 		_ = json.Unmarshal([]byte(tc.Function.Arguments), &params)
-		targetPath := strings.TrimSpace(params.Path)
-		if snap.isLocal {
-			targetPath = resolveLocalAgentPath(targetPath, snap.liveDir)
-			entries, err := os.ReadDir(targetPath)
-			if err != nil {
-				return "读取本地目录失败：" + err.Error(), true
-			}
-			var lines []string
-			for i, e := range entries {
-				if i >= 120 {
-					lines = append(lines, fmt.Sprintf("... 仅展示前 120 项（共 %d 项）", len(entries)))
-					break
-				}
-				kind := "file"
-				if e.IsDir() {
-					kind = "dir "
-				}
-				var size int64
-				if info, iErr := e.Info(); iErr == nil {
-					size = info.Size()
-				}
-				lines = append(lines, fmt.Sprintf("%s  %-10d  %s", kind, size, e.Name()))
-			}
-			return fmt.Sprintf("目录 %s：\n%s", targetPath, strings.Join(lines, "\n")), false
-		}
-
-		files, err := turnState.filesFor(snap.client)
+		afs, err := openAgentFS(snap, turnState)
 		if err != nil {
-			return "打开 SFTP 通道失败：" + err.Error(), true
+			return err.Error(), true
 		}
-		targetPath = resolveRemoteAgentPath(targetPath, snap.liveDir, files)
-		entries, err := files.List(targetPath)
+		targetPath := afs.ResolvePath(strings.TrimSpace(params.Path), snap.liveDir)
+		entries, err := afs.List(targetPath)
 		if err != nil {
-			return "列出远端目录失败：" + err.Error(), true
+			return fmt.Sprintf("列出%s目录失败：%v", afs.Label(), err), true
 		}
-		var lines []string
+		lines := make([]string, 0, min(len(entries), 121))
 		for i, e := range entries {
 			if i >= 120 {
 				lines = append(lines, fmt.Sprintf("... 仅展示前 120 项（共 %d 项）", len(entries)))
@@ -1149,60 +1019,34 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 		if limit > 32<<10 {
 			limit = 32 << 10
 		}
-
+		afs, err := openAgentFS(snap, turnState)
+		if err != nil {
+			return err.Error(), true
+		}
+		p = afs.ResolvePath(p, snap.liveDir)
 		var data []byte
 		var totalSize int64
 		var truncated bool
-		var err error
-		if snap.isLocal {
-			p = resolveLocalAgentPath(p, snap.liveDir)
-			var f *os.File
-			f, err = os.Open(p)
-			if err != nil {
-				return "读取文件失败：" + err.Error(), true
-			}
-			defer f.Close()
-			if params.Tail {
-				data, totalSize, truncated, err = readLocalFileTail(f, limit)
-			} else {
-				data, totalSize, truncated, err = readLocalFileHead(f, limit)
-			}
-			if err != nil {
-				return "读取文件失败：" + err.Error(), true
-			}
+		if params.Tail {
+			data, totalSize, truncated, err = afs.ReadTail(ctx, p, limit)
 		} else {
-			files, fErr := turnState.filesFor(snap.client)
-			if fErr != nil {
-				return "打开 SFTP 通道失败：" + fErr.Error(), true
-			}
-			p = resolveRemoteAgentPath(p, snap.liveDir, files)
-			size, _, _, statErr := files.Stat(p)
-			if statErr == nil {
-				totalSize = size
-			}
-			if params.Tail {
-				data, _, truncated, err = files.ReadTailLimited(ctx, p, limit)
-			} else {
-				data, _, err = files.ReadLimited(ctx, p, limit)
-				if errors.Is(err, sshconn.ErrFileTooLarge) {
-					// 超出 limit 时回退读末尾或前段提示，并尽量把前 256KB 存入 ToolOutputStore 供检索
-					if fullData, _, fullErr := files.ReadLimited(ctx, p, 256<<10); fullErr == nil {
-						if bytes.IndexByte(fullData, 0) >= 0 {
-							return fmt.Sprintf("文件 %s 包含二进制内容，已拒绝读取。", p), true
-						}
-						truncated = true
-						redactedFull := turnState.maybeRedact(string(fullData))
-						hid := turnState.outputStore.Put("sftp_read:"+p, redactedFull)
-						preview, _ := sanitizeToolText(redactedFull, int(limit))
-						return fmt.Sprintf("[文件 %s 共 %d 字节，已截取前 %d 字节；handle_id: %s，可用 tool_output_read 分页/检索]\n%s",
-							p, totalSize, len(preview), hid, preview), false
+			data, totalSize, truncated, err = afs.ReadHead(ctx, p, limit)
+			if errors.Is(err, sshconn.ErrFileTooLarge) {
+				if fullData, _, _, fullErr := afs.ReadHead(ctx, p, 256<<10); fullErr == nil {
+					if bytes.IndexByte(fullData, 0) >= 0 {
+						return fmt.Sprintf("文件 %s 包含二进制内容，已拒绝读取。", p), true
 					}
-					return fmt.Sprintf("文件 %s 体积较大（%d 字节，超过 %d 字节上限），请设置 tail=true 读取末尾日志，或使用 ssh_exec 配合 head/grep 查看。", p, totalSize, limit), true
+					redactedFull := turnState.maybeRedact(string(fullData))
+					hid := turnState.outputStore.Put("sftp_read:"+p, redactedFull)
+					preview, _ := sanitizeToolText(redactedFull, int(limit))
+					return fmt.Sprintf("[文件 %s 共 %d 字节，已截取前 %d 字节；handle_id: %s，可用 tool_output_read 分页/检索]\n%s",
+						p, totalSize, len(preview), hid, preview), false
 				}
+				return fmt.Sprintf("文件 %s 体积较大（%d 字节，超过 %d 字节上限），请设置 tail=true 读取末尾日志，或使用 ssh_exec 配合 head/grep 查看。", p, totalSize, limit), true
 			}
-			if err != nil {
-				return "读取远端文件失败：" + err.Error(), true
-			}
+		}
+		if err != nil {
+			return fmt.Sprintf("读取%s文件失败：%v", afs.Label(), err), true
 		}
 		if bytes.IndexByte(data, 0) >= 0 {
 			return fmt.Sprintf("文件 %s 包含二进制内容，已拒绝读取。", p), true
@@ -1255,45 +1099,24 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 			}
 			fileMode = fs.FileMode(parsed)
 		}
-
+		afs, err := openAgentFS(snap, turnState)
+		if err != nil {
+			return err.Error(), true
+		}
+		p = afs.ResolvePath(p, snap.liveDir)
 		var before string
 		var expectExists bool
 		var expectSize, expectUnix int64
-		var files *sshconn.Files
-
-		if snap.isLocal {
-			p = resolveLocalAgentPath(p, snap.liveDir)
-			if info, err := os.Lstat(p); err == nil {
-				if !info.Mode().IsRegular() {
-					return "目标路径不是普通文件，无法写入", true
-				}
-				expectExists = true
-				expectSize = info.Size()
-				expectUnix = info.ModTime().Unix()
-				if expectSize <= 256<<10 {
-					if raw, rErr := os.ReadFile(p); rErr == nil && bytes.IndexByte(raw, 0) < 0 {
-						before = string(raw)
-					}
-				}
+		if size, mod, fMode, sErr := afs.Stat(p); sErr == nil {
+			if !fMode.IsRegular() {
+				return afs.Label() + "路径不是普通文件，无法写入", true
 			}
-		} else {
-			var fErr error
-			files, fErr = turnState.filesFor(snap.client)
-			if fErr != nil {
-				return "打开 SFTP 通道失败：" + fErr.Error(), true
-			}
-			p = resolveRemoteAgentPath(p, snap.liveDir, files)
-			if size, mod, fMode, sErr := files.Stat(p); sErr == nil {
-				if !fMode.IsRegular() {
-					return "远端路径不是普通文件，无法写入", true
-				}
-				expectExists = true
-				expectSize = size
-				expectUnix = mod.Unix()
-				if size <= 256<<10 {
-					if raw, _, rErr := files.ReadLimited(ctx, p, 256<<10); rErr == nil {
-						before = string(raw)
-					}
+			expectExists = true
+			expectSize = size
+			expectUnix = mod.Unix()
+			if size <= 256<<10 {
+				if raw, _, _, rErr := afs.ReadHead(ctx, p, 256<<10); rErr == nil && bytes.IndexByte(raw, 0) < 0 {
+					before = string(raw)
 				}
 			}
 		}
@@ -1329,14 +1152,8 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 			}
 		}
 
-		if snap.isLocal {
-			if err := writeLocalFileAtomic(p, []byte(params.Content), expectExists, expectSize, expectUnix, fileMode); err != nil {
-				return "写入本地文件失败：" + err.Error(), true
-			}
-		} else {
-			if err := files.WriteOrCreateFile(ctx, p, []byte(params.Content), expectExists, expectSize, expectUnix, fileMode, false); err != nil {
-				return "写入远端文件失败：" + err.Error(), true
-			}
+		if err := afs.WriteAtomic(ctx, p, []byte(params.Content), expectExists, expectSize, expectUnix, fileMode); err != nil {
+			return fmt.Sprintf("写入%s文件失败：%v", afs.Label(), err), true
 		}
 		return fmt.Sprintf("已写入文件 %s（%d 字节）", p, len(params.Content)), false
 
@@ -1367,62 +1184,31 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 		if strings.ContainsRune(params.NewText, '\x00') {
 			return "拒绝写入包含二进制 NUL 字节的内容", true
 		}
-
-		var before string
-		var expectSize, expectUnix int64
-		var files *sshconn.Files
-
-		if snap.isLocal {
-			p = resolveLocalAgentPath(p, snap.liveDir)
-			info, err := os.Lstat(p)
-			if err != nil {
-				return "读取文件失败：" + err.Error(), true
-			}
-			if !info.Mode().IsRegular() {
-				return "目标路径不是普通文件", true
-			}
-			if info.Size() > 256<<10 {
-				return "文件超过 256KB，请改用分段脚本处理", true
-			}
-			raw, err := os.ReadFile(p)
-			if err != nil {
-				return "读取文件失败：" + err.Error(), true
-			}
-			if bytes.IndexByte(raw, 0) >= 0 || !utf8.Valid(raw) {
-				return "目标文件不是 UTF-8 文本文件，拒绝编辑", true
-			}
-			before = string(raw)
-			expectSize = info.Size()
-			expectUnix = info.ModTime().Unix()
-		} else {
-			var fErr error
-			files, fErr = turnState.filesFor(snap.client)
-			if fErr != nil {
-				return "打开 SFTP 通道失败：" + fErr.Error(), true
-			}
-			p = resolveRemoteAgentPath(p, snap.liveDir, files)
-			size, mod, fMode, sErr := files.Stat(p)
-			if sErr != nil {
-				return "读取远端文件失败：" + sErr.Error(), true
-			}
-			if !fMode.IsRegular() {
-				return "远端路径不是普通文件", true
-			}
-			if size > 256<<10 {
-				return "文件超过 256KB，请改用分段脚本处理", true
-			}
-			raw, mod2, rErr := files.ReadLimited(ctx, p, 256<<10)
-			if rErr != nil {
-				return "读取远端文件失败：" + rErr.Error(), true
-			}
-			before = string(raw)
-			expectSize = size
-			if !mod2.IsZero() {
-				expectUnix = mod2.Unix()
-			} else {
-				expectUnix = mod.Unix()
-			}
+		afs, err := openAgentFS(snap, turnState)
+		if err != nil {
+			return err.Error(), true
 		}
+		p = afs.ResolvePath(p, snap.liveDir)
+		size, mod, fMode, sErr := afs.Stat(p)
+		if sErr != nil {
+			return fmt.Sprintf("读取%s文件失败：%v", afs.Label(), sErr), true
+		}
+		if !fMode.IsRegular() {
+			return afs.Label() + "路径不是普通文件", true
+		}
+		if size > 256<<10 {
+			return "文件超过 256KB，请改用分段脚本处理", true
+		}
+		raw, _, _, rErr := afs.ReadHead(ctx, p, 256<<10)
+		if rErr != nil {
+			return fmt.Sprintf("读取%s文件失败：%v", afs.Label(), rErr), true
+		}
+		if bytes.IndexByte(raw, 0) >= 0 || !utf8.Valid(raw) {
+			return "目标文件不是 UTF-8 文本文件，拒绝编辑", true
+		}
+		before := string(raw)
+		expectSize := size
+		expectUnix := mod.Unix()
 
 		matches := strings.Count(before, params.OldText)
 		if matches == 0 {
@@ -1462,14 +1248,8 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 			_ = a.runMainSync(ctx, func() { toolRec.Status = toolRunning })
 		}
 
-		if snap.isLocal {
-			if err := writeLocalFileAtomic(p, []byte(after), true, expectSize, expectUnix, 0); err != nil {
-				return "保存本地文件失败：" + err.Error(), true
-			}
-		} else {
-			if err := files.WriteFile(ctx, p, []byte(after), expectSize, expectUnix, false); err != nil {
-				return "保存远端文件失败：" + err.Error(), true
-			}
+		if err := afs.WriteAtomic(ctx, p, []byte(after), true, expectSize, expectUnix, 0); err != nil {
+			return fmt.Sprintf("保存%s文件失败：%v", afs.Label(), err), true
 		}
 		return fmt.Sprintf("已更新文件 %s（替换 %d 处）", p, func() int {
 			if params.ReplaceAll {

@@ -259,10 +259,8 @@ type settingsPanel struct {
 	revealChangePw bool
 	restoreSession bool
 
-	// 同步页的草稿。密码只在保存或离开同步页/关闭设置时写入系统安全存储，空着表示保留已有密码。
-	syncKind         string // "WebDAV" 或 "S3 兼容存储"
-	syncVendor       string // 厂商预设
-	syncSubDir       string // 远程根目录，如 serval
+	// 同步页与恢复页共享的云同步草稿配置
+	syncDraft
 	syncOn           bool
 	probeBusy        bool
 	probeOK          bool
@@ -271,7 +269,6 @@ type settingsPanel struct {
 	allowMerge       bool
 	showSyncPassword bool
 	showS3Secret     bool
-	showSyncGuide    bool
 
 	// AI 助手页草稿
 	editingProfileID string
@@ -293,13 +290,8 @@ type settingsPanel struct {
 	webdavPassword string
 
 	// S3 专用字段
-	s3Region       string
-	s3Bucket       string
-	s3AccessID     string
-	s3Secret       string
-	s3Endpoint     string
-	lastS3Vendor   string
-	lastS3Endpoint string
+	s3AccessID string
+	s3Secret   string
 
 	// 兼容老字段
 	syncURL      string
@@ -316,24 +308,29 @@ type settingsPanel struct {
 	backupVault        *vault.Vault
 }
 
-// restorePanel 是空设备“从同步恢复”的面板。
-type restorePanel struct {
-	open, fresh    bool
-	syncKind       string
-	syncVendor     string
+// syncDraft 是设置页与恢复页共享的云端同步配置草稿。
+type syncDraft struct {
+	syncKind       string // "WebDAV" 或 "S3 兼容存储"
+	syncVendor     string // 厂商预设
 	lastS3Vendor   string
 	lastS3Endpoint string
 	s3Region       string
 	s3Bucket       string
 	s3Endpoint     string
-	syncSubDir     string
-	url            string
-	user           string
-	password       string
-	showPassword   bool
+	syncSubDir     string // 远程根目录，如 serval
 	showSyncGuide  bool
-	busy           bool
-	err            string
+}
+
+// restorePanel 是空设备“从同步恢复”的面板。
+type restorePanel struct {
+	open, fresh bool
+	syncDraft
+	url          string
+	user         string
+	password     string
+	showPassword bool
+	busy         bool
+	err          string
 }
 
 // openSettings 打开设置面板。
@@ -347,8 +344,10 @@ func (a *app) openSettings() {
 		syncURL:        a.local.SyncURL,
 		syncUser:       a.local.SyncUser,
 		syncOn:         a.local.SyncOn,
-		syncSubDir:     a.local.SyncSubDir,
-		syncVendor:     a.local.SyncVendor,
+		syncDraft: syncDraft{
+			syncSubDir: a.local.SyncSubDir,
+			syncVendor: a.local.SyncVendor,
+		},
 	}
 	if p.syncSubDir == "" {
 		p.syncSubDir = "serval"

@@ -77,3 +77,64 @@ func (a *app) updateSettings(withToast bool, fn func(*settings) bool) {
 		}
 	}
 }
+
+type listSheetConfig struct {
+	title      string
+	addKey     string
+	addLabel   string
+	onAdd      func()
+	empty      bool
+	emptyTitle string
+	emptyBody  string
+	emptyPadV  float32
+	topContent func()
+	scrollKey  string
+	maxHCap    float32
+	renderRows func()
+	errText    string
+	closeKey   string
+	closeLabel string
+	onClose    func()
+}
+
+// listSheet 渲染通用管理列表页：标题 + 主新建按钮 + 空态/滚动列表 + 错误提示 + 完成按钮。
+func listSheet(c *ui.Context, cfg listSheetConfig) {
+	t := c.Theme()
+	_, windowHeight := c.Size()
+	capH := cfg.maxHCap
+	if capH <= 0 {
+		capH = 340
+	}
+	emptyPad := cfg.emptyPadV
+	if emptyPad <= 0 {
+		emptyPad = 20
+	}
+	maxListH := max(min(windowHeight-240, capH), 120)
+	ui.Column(c).Gap(14).Children(func() {
+		ui.Row(c).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, cfg.title).FontSize(design.TextHeading).FontWeight(600).Grow(1)
+			ui.PrimaryButton(c.Key(cfg.addKey), cfg.addLabel).OnClick(cfg.onAdd)
+		})
+		if cfg.empty {
+			ui.Column(c).Gap(6).Padding(emptyPad, 0).Children(func() {
+				ui.Text(c, cfg.emptyTitle).FontWeight(600)
+				ui.Text(c, cfg.emptyBody).FontSize(design.TextSmall).TextColor(t.TextMuted)
+			})
+		} else {
+			if cfg.topContent != nil {
+				cfg.topContent()
+			}
+			if cfg.renderRows != nil {
+				ui.Scroll(c.Key(cfg.scrollKey)).MaxHeight(maxListH).Children(func() {
+					ui.Column(c).Gap(2).Padding(0, 4, 0, 0).Children(cfg.renderRows)
+				})
+			}
+		}
+		if cfg.errText != "" {
+			ui.Text(c, cfg.errText).TextColor(t.Danger)
+		}
+		ui.Row(c).Justify(ui.End).Children(func() {
+			ui.Button(c.Key(cfg.closeKey), cfg.closeLabel).OnClick(cfg.onClose)
+		})
+	})
+}
