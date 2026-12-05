@@ -376,8 +376,23 @@ func TestShellRoundTripAndResize(t *testing.T) {
 	if err := shell.Resize(132, 43); err != nil {
 		t.Fatal(err)
 	}
-	fmt.Fprintf(shell, "stty size\n")
-	out.waitFor(t, "43 132")
+	// window-change 异步到达且 macOS sh-3.2 在 SIGWINCH 瞬间可能吞掉行尾换行，轮询重试直到尺寸生效。
+	time.Sleep(50 * time.Millisecond)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		fmt.Fprintf(shell, "\nstty size\n")
+		time.Sleep(250 * time.Millisecond)
+		out.mu.Lock()
+		matched := strings.Contains(out.buf.String(), "43 132")
+		snap := out.buf.String()
+		out.mu.Unlock()
+		if matched {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("等待 \"43 132\" 超时，当前输出: %q", snap)
+		}
+	}
 }
 
 func TestShellEOFOnExitAndDoubleClose(t *testing.T) {

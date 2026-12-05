@@ -277,8 +277,8 @@ func (v *Vault) Merge(remote []byte) (bool, error) {
 		if exists && local.Rev >= r.Rev {
 			continue
 		}
-		if c, ok := parseRev(r.Rev); !exists && !r.Deleted && ok && c.ms < watermark {
-			continue // 这条记录的墓碑已经被清理过，说明它早就删除了
+		if c, ok := parseRev(r.Rev); !exists && !r.Deleted && ok && c.ms < v.f.PrunedBefore {
+			continue // 本端已清理过该 ID 的墓碑，说明它早就删除了
 		}
 		rec := &Record{ID: r.ID, Kind: r.Kind, Rev: r.Rev, Deleted: r.Deleted}
 		if !r.Deleted {
