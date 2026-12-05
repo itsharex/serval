@@ -2,6 +2,24 @@
 
 All notable changes to Serval will be documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.7.0] - 2026-12-05
+
+### Added · 新增
+
+- **AI Agent 全面升级（交互、能力、生态）/ AI Agent Excellence Upgrade**：
+  - 终端行内快捷 AI（`⌘⇧I` / `Ctrl+Alt+I`）、编辑器「AI 审查」与监控高负载「AI 排查」联动；审批卡片支持快捷键（`Esc` / `E` / `⌘Enter`）、拒绝补充反馈、Unified Diff 行号高亮放大审阅及文件修改一键回滚。Added terminal inline AI (`⌘⇧I`), editor/monitor integrations, approval shortcuts, Diff line-number highlights, and one-click file rollback.
+  - 后台异步长任务（`exec_start` / `exec_poll` / `exec_stop`）、只读文件检索查找（`sftp_grep` / `sftp_find`）、端口转发工具（`forward_list` / `forward_create`）、多机协同金丝雀执行与 `/diff-hosts` 对比、主机级 AI 访问策略（只读 / 禁用 / 仅本地模型）与运维备注、多模态图片附件、自定义斜杠剧本、模型「对话 / 流式 / 工具」三项能力探测与纯聊天降级。Added background jobs, SFTP grep/find, port-forward tools, multi-host canary & `/diff-hosts`, per-host AI policies & notes, multimodal image attachments, custom playbooks, and 3-part capability probing with chat-only fallback.
+  - 操作审计日志弹窗（可选 `0600` 权限写入 `ai-audit.jsonl`）与纯 Go `127.0.0.1` 双向 MCP Server/Client（外部写/执行调用强制降级走原生确认卡片）。Added AI audit log modal (optional `0600` `ai-audit.jsonl`) and loopback bidirectional MCP Server/Client with native approval gating.
+
+### Security · 安全
+
+- **生产排障安全边界（P0）/ Production Safety Boundaries**：固定分屏窗格 `paneID` 与 `⌘E` 同窗格来源绑定、唯一出站关口统一脱敏与外发预览、运行中实时权限同步 / 审批编辑命令 AST 重检 / 人工接管终端、跨服务商切换自动隔离旧会话历史、最小主机上下文开关以及断连写操作「结果未知」隔离重试。Added pinned split-pane targeting, unified outbound redaction + preview, live permission sync & edited-command re-check, human takeover, cross-provider history isolation, minimal topology mode, and unknown-outcome disconnect protection.
+- **四层防 OOM 与只读资源炸弹护栏 / 4-Layer OOM & Resource-Bomb Guardrails**：远端 `ssh_exec` 自动包裹 `timeout -k 3`、`ionice -c 3`、`nice -n 19` 及经典文本扫描工具 `ulimit -v` 内存上限；`ExecContextStream` 输出洪水主动早停；无边界 `grep -r`/`cat *.log`/`find /`/`journalctl`/`docker logs`/`redis-cli KEYS`/`lsof`/`du`/`sort` 软拦截并引导 AI 自我改写；`strace`/`gdb`/`jmap`/`jstack -F`/无 `-c` `tcpdump` 标为高危；高内存/高磁盘监控动态刹车确认。Added remote sandbox (`timeout`/`ionice`/`nice`/`ulimit -v`), SSH flood early-stop, soft-guard LLM self-correction, STW debugger blocking, and high-load dynamic brake.
+
+### Changed · 变更
+
+- **核心引擎解耦与成熟库替换 / Core Engine Decoupling & Library Refactor**：将服务器监控、会话日志与主机信任下沉至 `core/engine`；用 `mvdan.cc/sh/v3`、Goldmark、go-diff 等宽松协议库替换 Shell AST / Markdown / Diff / 串口手写实现，并补齐基准与模糊测试。Moved monitor/log/known-hosts to `core/engine` and adopted `mvdan.cc/sh/v3`, Goldmark, and `go-diff` with fuzz & benchmark coverage.
+
 ## [0.6.12] - 2026-12-02
 
 ### Added · 新增
