@@ -514,6 +514,7 @@ type aiTurnExecState struct {
 	mu             sync.Mutex
 	sftp           *sshconn.Files
 	sftpClient     *sshconn.Client
+	staleSFTPs     []*sshconn.Files
 	outputStore    *ai.ToolOutputStore
 	sessionAllowed map[string]bool
 	redact         bool
@@ -528,8 +529,9 @@ func (st *aiTurnExecState) filesFor(client *sshconn.Client) (*sshconn.Files, err
 	if st.sftp != nil && st.sftpClient == client {
 		return st.sftp, nil
 	}
+	// 延后到 turn 结束再关闭旧通道，避免并行只读工具仍在使用旧通道时被中途 Close。
 	if st.sftp != nil {
-		_ = st.sftp.Close()
+		st.staleSFTPs = append(st.staleSFTPs, st.sftp)
 		st.sftp = nil
 		st.sftpClient = nil
 	}
@@ -550,6 +552,10 @@ func (st *aiTurnExecState) close() {
 		st.sftp = nil
 		st.sftpClient = nil
 	}
+	for _, old := range st.staleSFTPs {
+		_ = old.Close()
+	}
+	st.staleSFTPs = nil
 }
 
 func (st *aiTurnExecState) isAllowedProg(prog string) bool {
@@ -751,7 +757,7 @@ func wrapRemoteCommandWithDir(cmd, liveDir string) string {
 		return cmd
 	}
 	quoted := "'" + strings.ReplaceAll(dir, "'", `'\''`) + "'"
-	return "cd " + quoted + " 2>/dev/null; " + cmd
+	return "cd " + quoted + " && " + cmd
 }
 
 func readLocalFileHead(f *os.File, limit int64) (data []byte, totalSize int64, truncated bool, err error) {
@@ -1051,6 +1057,10 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 			res, err = snap.client.ExecContextStream(execCtx, remoteCmd, 256<<10, emitChunk)
 		}
 		if err != nil {
+			partial := formatExecResultWithStore(res, turnState)
+			if strings.TrimSpace(res.Stdout) != "" || strings.TrimSpace(res.Stderr) != "" {
+				return "命令执行失败：" + err.Error() + "\n[已采集的部分输出]\n" + partial, true
+			}
 			return "命令执行失败：" + err.Error(), true
 		}
 		return formatExecResultWithStore(res, turnState), res.ExitCode != 0
@@ -1177,6 +1187,9 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 				if errors.Is(err, sshconn.ErrFileTooLarge) {
 					// 超出 limit 时回退读末尾或前段提示，并尽量把前 256KB 存入 ToolOutputStore 供检索
 					if fullData, _, fullErr := files.ReadLimited(ctx, p, 256<<10); fullErr == nil {
+						if bytes.IndexByte(fullData, 0) >= 0 {
+							return fmt.Sprintf("文件 %s 包含二进制内容，已拒绝读取。", p), true
+						}
 						truncated = true
 						redactedFull := turnState.maybeRedact(string(fullData))
 						hid := turnState.outputStore.Put("sftp_read:"+p, redactedFull)
@@ -1285,9 +1298,14 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 			}
 		}
 
-		diffText := ai.UnifiedDiff(p, before, params.Content, 3)
-		if diffText == "" {
-			return "文件内容未发生变化，无需写入。", false
+		var diffText string
+		if expectExists && before == "" {
+			diffText = fmt.Sprintf("--- a/%s\n+++ b/%s\n@@ 原文件超过 256KB（%d 字节），将直接覆盖写入 %d 字节 @@", p, p, expectSize, len(params.Content))
+		} else {
+			diffText = ai.UnifiedDiff(p, before, params.Content, 3)
+			if diffText == "" {
+				return "文件内容未发生变化，无需写入。", false
+			}
 		}
 		sensitive := ai.IsSensitiveWritePath(p)
 		needConfirm := sensitive || mode == aiModeConfirm || snap.production || expectExists

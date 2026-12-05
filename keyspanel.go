@@ -594,29 +594,20 @@ func (a *app) keyDetailPage(c *ui.Context, colors design.Colors) {
 }
 
 func (a *app) keyDeleteDialog(c *ui.Context) {
-	p := &a.keyPanel
-	if p.deleting == nil {
-		return
-	}
-	k := *p.deleting
-	message := locales.KeyDeleteBody()
-	if used := a.usedBy(k.ID); len(used) > 0 {
-		names := make([]string, len(used))
-		for i, h := range used {
-			names[i] = h.Name
-		}
-		message += locales.KeyDeleteInUse(strings.Join(names, locales.NameSeparator()))
-	}
-	open := true
-	choice := ui.AlertDialogWith(c, &open, locales.KeyDeleteTitle(k.Name), message,
-		ui.AlertButton{Label: locales.Delete(), Destructive: true},
-		ui.AlertButton{Label: locales.Cancel()},
+	confirmDeleteDialog(c, &a.keyPanel.deleting,
+		func(k keys.Key) string { return locales.KeyDeleteTitle(k.Name) },
+		func(k keys.Key) string {
+			msg := locales.KeyDeleteBody()
+			if used := a.usedBy(k.ID); len(used) > 0 {
+				names := make([]string, len(used))
+				for i, h := range used {
+					names[i] = h.Name
+				}
+				msg += locales.KeyDeleteInUse(strings.Join(names, locales.NameSeparator()))
+			}
+			return msg
+		},
+		locales.Delete(), locales.Cancel(),
+		a.deleteKey,
 	)
-	if choice == -1 && open {
-		return
-	}
-	p.deleting = nil
-	if choice == 0 {
-		a.deleteKey(k)
-	}
 }

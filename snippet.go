@@ -507,24 +507,12 @@ func (a *app) snippetFillPage(c *ui.Context) {
 }
 
 func (a *app) snippetDeleteDialog(c *ui.Context) {
-	p := &a.snippetPanel
-	if p.deleting == nil {
-		return
-	}
-	s := *p.deleting
-	open := true
-	choice := ui.AlertDialogWith(c, &open, "删除片段 "+s.Name+"？",
-		"删除后无法恢复。其他设备同步后也会删掉。",
-		ui.AlertButton{Label: "删除", Destructive: true},
-		ui.AlertButton{Label: "取消"},
+	confirmDeleteDialog(c, &a.snippetPanel.deleting,
+		func(s snippet) string { return "删除片段 " + s.Name + "？" },
+		func(snippet) string { return "删除后无法恢复。其他设备同步后也会删掉。" },
+		"删除", "取消",
+		a.deleteSnippet,
 	)
-	if choice == -1 && open {
-		return
-	}
-	p.deleting = nil
-	if choice == 0 {
-		a.deleteSnippet(s)
-	}
 }
 
 func (a *app) snippetConfirmDialog(c *ui.Context) {

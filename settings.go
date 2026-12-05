@@ -420,103 +420,93 @@ func (a *app) openSettings() {
 
 // setAppearance 切换外观并写入保险库，让所有已打开的终端立即跟着更新。
 func (a *app) setAppearance(mode string) {
-	if a.settings.Appearance == mode {
-		return
-	}
-	next := a.settings
-	next.Appearance = mode
-	if err := a.saveSettings(next); err != nil {
-		a.settingsPanel.err = err.Error()
-		a.toast(ui.Toast{Title: locales.SetSaveFailed(), Description: err.Error(), Type: "error"})
-	}
+	a.updateSettings(true, func(s *settings) bool {
+		if s.Appearance == mode {
+			return false
+		}
+		s.Appearance = mode
+		return true
+	})
 }
 
 func (a *app) setTerminalFontSize(size float32) {
-	if a.settings.TerminalFontSize == size {
-		return
-	}
-	next := a.settings
-	next.TerminalFontSize = size
-	if err := a.saveSettings(next); err != nil {
-		a.settingsPanel.err = err.Error()
-	}
+	a.updateSettings(false, func(s *settings) bool {
+		if s.TerminalFontSize == size {
+			return false
+		}
+		s.TerminalFontSize = size
+		return true
+	})
 }
 
 func (a *app) setTerminalLineHeight(lh float32) {
-	if a.settings.TerminalLineHeight == lh {
-		return
-	}
-	next := a.settings
-	next.TerminalLineHeight = lh
-	if err := a.saveSettings(next); err != nil {
-		a.settingsPanel.err = err.Error()
-	}
+	a.updateSettings(false, func(s *settings) bool {
+		if s.TerminalLineHeight == lh {
+			return false
+		}
+		s.TerminalLineHeight = lh
+		return true
+	})
 }
 
 func (a *app) setTerminalCursor(cursor string) {
-	if a.settings.TerminalCursor == cursor {
-		return
-	}
-	next := a.settings
-	next.TerminalCursor = cursor
-	if err := a.saveSettings(next); err != nil {
-		a.settingsPanel.err = err.Error()
-	}
+	a.updateSettings(false, func(s *settings) bool {
+		if s.TerminalCursor == cursor {
+			return false
+		}
+		s.TerminalCursor = cursor
+		return true
+	})
 }
 
 func (a *app) setTerminalScrollbackMB(mb int) {
-	if a.settings.TerminalScrollbackMB == mb {
-		return
-	}
-	next := a.settings
-	next.TerminalScrollbackMB = mb
-	if err := a.saveSettings(next); err != nil {
-		a.settingsPanel.err = err.Error()
-	}
+	a.updateSettings(false, func(s *settings) bool {
+		if s.TerminalScrollbackMB == mb {
+			return false
+		}
+		s.TerminalScrollbackMB = mb
+		return true
+	})
 }
 
 func (a *app) setTerminalThemeDark(theme string) {
-	if a.settings.TerminalThemeDark == theme {
-		return
-	}
-	next := a.settings
-	next.TerminalThemeDark = theme
-	if err := a.saveSettings(next); err != nil {
-		a.settingsPanel.err = err.Error()
-	}
+	a.updateSettings(false, func(s *settings) bool {
+		if s.TerminalThemeDark == theme {
+			return false
+		}
+		s.TerminalThemeDark = theme
+		return true
+	})
 }
 
 func (a *app) setTerminalThemeLight(theme string) {
-	if a.settings.TerminalThemeLight == theme {
-		return
-	}
-	next := a.settings
-	next.TerminalThemeLight = theme
-	if err := a.saveSettings(next); err != nil {
-		a.settingsPanel.err = err.Error()
-	}
+	a.updateSettings(false, func(s *settings) bool {
+		if s.TerminalThemeLight == theme {
+			return false
+		}
+		s.TerminalThemeLight = theme
+		return true
+	})
 }
 
 func (a *app) setTerminalCopyOnSelect(enabled bool) {
-	if a.settings.TerminalCopyOnSelect == enabled {
-		return
-	}
-	next := a.settings
-	next.TerminalCopyOnSelect = enabled
-	if err := a.saveSettings(next); err != nil {
-		a.settingsPanel.err = err.Error()
-	}
+	a.updateSettings(false, func(s *settings) bool {
+		if s.TerminalCopyOnSelect == enabled {
+			return false
+		}
+		s.TerminalCopyOnSelect = enabled
+		return true
+	})
 }
 
 func (a *app) setTerminalRightClick(mode string) {
-	if a.settings.TerminalRightClick == mode {
-		return
-	}
-	next := a.settings
-	next.TerminalRightClick = mode
-	if err := a.saveSettings(next); err != nil {
-		a.settingsPanel.err = err.Error()
-	}
+	a.updateSettings(false, func(s *settings) bool {
+		if s.TerminalRightClick == mode {
+			return false
+		}
+		s.TerminalRightClick = mode
+		return true
+	})
 }
 
 // recordRecentHost 在本机设置里记下最近打开的主机。

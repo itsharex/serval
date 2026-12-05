@@ -2219,7 +2219,7 @@ func TestAIAgentStopPreservesContextAndVaultQuota(t *testing.T) {
 }
 
 func TestAIAgentRemoteCWDAndSecretRedaction(t *testing.T) {
-	if got := wrapRemoteCommandWithDir("ls -la", "/var/www/app's"); got != `cd '/var/www/app'\''s' 2>/dev/null; ls -la` {
+	if got := wrapRemoteCommandWithDir("ls -la", "/var/www/app's"); got != `cd '/var/www/app'\''s' && ls -la` {
 		t.Fatalf("unexpected wrapped remote cmd: %q", got)
 	}
 	h := newHarness(t)

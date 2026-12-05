@@ -279,37 +279,10 @@ func (a *app) proxyEditPage(c *ui.Context, colors design.Colors) {
 			ui.TextInput(c, &p.user).OnSubmit(a.saveProxy)
 		})
 		if strings.TrimSpace(p.user) != "" {
-			placeholder := ""
-			switch {
-			case p.passwordSaved && p.clearPassword:
-				placeholder = locales.ProxyClearPasswordPending()
-			case p.passwordSaved:
-				placeholder = locales.ProxyPasswordUnchanged()
-			}
-			ui.Row(c).Gap(8).AlignItems(ui.End).Children(func() {
-				ui.Column(c).Grow(1).MinWidth(0).Children(func() {
-					ui.Field(c, locales.Password(), func() {
-						in := passwordInput(c, colors, "proxyPassword", "代理密码", &p.password, &p.showPassword, func(el ui.Element) {
-							el.Placeholder(placeholder).OnSubmit(a.saveProxy)
-						})
-						if in.Changed() && p.password != "" {
-							p.clearPassword = false
-						}
-					})
-				})
-				if p.passwordSaved {
-					text := locales.ProxyClearPassword()
-					if p.clearPassword {
-						text = locales.ProxyUndoClear()
-					}
-					ui.Button(c.Key("proxyPasswordClear"), text).OnClick(func() {
-						p.clearPassword = !p.clearPassword
-						if p.clearPassword {
-							p.password = ""
-						}
-					})
-				}
-			})
+			secretClearField(c, colors, "proxyPassword", "proxyPasswordClear", "代理密码", locales.Password(),
+				"", locales.ProxyClearPasswordPending(), locales.ProxyPasswordUnchanged(),
+				locales.ProxyClearPassword(), locales.ProxyUndoClear(), "",
+				&p.password, &p.showPassword, &p.clearPassword, p.passwordSaved, a.saveProxy)
 		}
 		if p.err != "" {
 			ui.Text(c.Key("proxyError"), p.err).TextColor(t.Danger)
@@ -322,25 +295,16 @@ func (a *app) proxyEditPage(c *ui.Context, colors design.Colors) {
 }
 
 func (a *app) proxyDeleteDialog(c *ui.Context) {
-	p := &a.proxyPanel
-	if p.deleting == nil {
-		return
-	}
-	px := *p.deleting
-	message := locales.ProxyDeleteBody()
-	if used := a.proxyUsers(px.ID); len(used) > 0 {
-		message += locales.ProxyDeleteInUse(hostNames(used))
-	}
-	open := true
-	choice := ui.AlertDialogWith(c, &open, locales.ProxyDeleteTitle(px.Name), message,
-		ui.AlertButton{Label: locales.Delete(), Destructive: true},
-		ui.AlertButton{Label: locales.Cancel()},
+	confirmDeleteDialog(c, &a.proxyPanel.deleting,
+		func(px hosts.Proxy) string { return locales.ProxyDeleteTitle(px.Name) },
+		func(px hosts.Proxy) string {
+			msg := locales.ProxyDeleteBody()
+			if used := a.proxyUsers(px.ID); len(used) > 0 {
+				msg += locales.ProxyDeleteInUse(hostNames(used))
+			}
+			return msg
+		},
+		locales.Delete(), locales.Cancel(),
+		a.deleteProxy,
 	)
-	if choice == -1 && open {
-		return
-	}
-	p.deleting = nil
-	if choice == 0 {
-		a.deleteProxy(px)
-	}
 }

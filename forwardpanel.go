@@ -673,21 +673,12 @@ func (a *app) forwardEditPage(c *ui.Context) {
 }
 
 func (a *app) forwardDeleteDialog(c *ui.Context) {
-	p := &a.forwardPanel
-	if p.deleting == nil {
-		return
-	}
-	f := *p.deleting
-	open := true
-	choice := ui.AlertDialogWith(c, &open, "删除转发 "+f.Name+"？", "删除后这条转发会停掉，规则也从保险库里去掉。",
-		ui.AlertButton{Label: "删除", Destructive: true},
-		ui.AlertButton{Label: "取消"},
+	confirmDeleteDialog(c, &a.forwardPanel.deleting,
+		func(f hosts.Forward) string { return "删除转发 " + f.Name + "？" },
+		func(hosts.Forward) string {
+			return "删除后这条转发会停掉，规则也从保险库里去掉。"
+		},
+		"删除", "取消",
+		a.deleteForward,
 	)
-	if choice == -1 && open {
-		return
-	}
-	p.deleting = nil
-	if choice == 0 {
-		a.deleteForward(f)
-	}
 }

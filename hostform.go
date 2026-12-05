@@ -401,7 +401,7 @@ func (a *app) buildHostFromForm(requireUniqueName bool) (hosts.Host, hosts.Host,
 		previous, _ = a.hostByID(f.copyOf)
 	}
 	switch {
-	case auth == hosts.AuthKey || f.clearPassword:
+	case proto != hosts.ProtocolSSH || auth == hosts.AuthKey || f.clearPassword:
 		h.Password = ""
 	case f.password != "":
 		h.Password = f.password
@@ -409,7 +409,7 @@ func (a *app) buildHostFromForm(requireUniqueName bool) (hosts.Host, hosts.Host,
 		h.Password = previous.Password
 	}
 	switch {
-	case f.clearTOTP:
+	case proto != hosts.ProtocolSSH || f.clearTOTP:
 		h.TOTPSecret, h.TOTPDigits, h.TOTPPeriod, h.TOTPAlgorithm = "", 0, 0, ""
 	case strings.TrimSpace(f.totp) != "":
 		parsed, err := totp.Parse(f.totp)
@@ -729,26 +729,18 @@ func (a *app) hostMenu(c *ui.Context, h hosts.Host) func(m *ui.Menu) {
 
 // deleteDialog 确认删除。和主机指纹确认一样用系统风格的警告框，默认按钮是“取消”。
 func (a *app) deleteDialog(c *ui.Context) {
-	if a.deleting == nil {
-		return
-	}
-	h := *a.deleting
-	message := locales.HostDeleteBody()
-	if names := a.dependents(h); len(names) > 0 {
-		message += locales.HostDeleteJumps(strings.Join(names, locales.NameSeparator()))
-	}
-	open := true
-	choice := ui.AlertDialogWith(c, &open, locales.HostDeleteTitle(h.Name), message,
-		ui.AlertButton{Label: locales.Delete(), Destructive: true},
-		ui.AlertButton{Label: locales.Cancel()},
+	confirmDeleteDialog(c, &a.deleting,
+		func(h hosts.Host) string { return locales.HostDeleteTitle(h.Name) },
+		func(h hosts.Host) string {
+			message := locales.HostDeleteBody()
+			if names := a.dependents(h); len(names) > 0 {
+				message += locales.HostDeleteJumps(strings.Join(names, locales.NameSeparator()))
+			}
+			return message
+		},
+		locales.Delete(), locales.Cancel(),
+		func(h hosts.Host) { a.deleteHost(h) },
 	)
-	if choice == -1 && open {
-		return
-	}
-	a.deleting = nil
-	if choice == 0 {
-		a.deleteHost(h)
-	}
 }
 
 func formChipButton(c *ui.Context, colors design.Colors, key, label, text string, selected bool, onClick func()) {
@@ -1160,72 +1152,18 @@ func (a *app) keyField(c *ui.Context, f *hostForm) {
 
 // totpField 是验证码密钥。输入用密码框遮住（可点眼睛临时查看），保存后不再回显，和登录密码一样。
 func (a *app) totpField(c *ui.Context, colors design.Colors, f *hostForm) {
-	placeholder := "粘贴 otpauth:// 链接或密钥"
-	switch {
-	case f.totpSaved && f.clearTOTP:
-		placeholder = "保存后清除已保存的验证码密钥"
-	case f.totpSaved:
-		placeholder = "已保存，留空保持不变"
-	}
-	ui.Row(c).Gap(8).AlignItems(ui.End).Children(func() {
-		ui.Column(c).Grow(1).MinWidth(0).Children(func() {
-			ui.Field(c, "验证码", func() {
-				in := passwordInput(c, colors, "addTOTP", "验证码", &f.totp, &f.showTOTP, func(el ui.Element) {
-					el.Placeholder(placeholder).OnSubmit(a.saveForm)
-				})
-				if in.Changed() && f.totp != "" {
-					f.clearTOTP = false
-				}
-			}).Description("多步验证问到验证码时自动填写。")
-		})
-		if f.totpSaved {
-			text := "清除验证码"
-			if f.clearTOTP {
-				text = "撤销清除验证码"
-			}
-			ui.Button(c.Key("addTOTPClear"), text).OnClick(func() {
-				f.clearTOTP = !f.clearTOTP
-				if f.clearTOTP {
-					f.totp = ""
-				}
-			})
-		}
-	})
+	secretClearField(c, colors, "addTOTP", "addTOTPClear", "验证码", "验证码",
+		"粘贴 otpauth:// 链接或密钥", "保存后清除已保存的验证码密钥", "已保存，留空保持不变",
+		"清除验证码", "撤销清除验证码", "多步验证问到验证码时自动填写。",
+		&f.totp, &f.showTOTP, &f.clearTOTP, f.totpSaved, a.saveForm)
 }
 
 // passwordField 是密码输入框。已保存密码时，留空表示保持不变，并可以清除。
 func (a *app) passwordField(c *ui.Context, colors design.Colors, f *hostForm) {
-	placeholder := locales.HostPasswordPrompt()
-	switch {
-	case f.passwordSaved && f.clearPassword:
-		placeholder = locales.HostClearPasswordPending()
-	case f.passwordSaved:
-		placeholder = locales.HostPasswordUnchanged()
-	}
-	ui.Row(c).Gap(8).AlignItems(ui.End).Children(func() {
-		ui.Column(c).Grow(1).MinWidth(0).Children(func() {
-			ui.Field(c, locales.Password(), func() {
-				in := passwordInput(c, colors, "addPassword", locales.Password(), &f.password, &f.showPassword, func(el ui.Element) {
-					el.Placeholder(placeholder).OnSubmit(a.saveForm)
-				})
-				if in.Changed() && f.password != "" {
-					f.clearPassword = false
-				}
-			})
-		})
-		if f.passwordSaved {
-			text := locales.Clear()
-			if f.clearPassword {
-				text = locales.HostUndoClear()
-			}
-			ui.Button(c.Key("addPasswordClear"), text).OnClick(func() {
-				f.clearPassword = !f.clearPassword
-				if f.clearPassword {
-					f.password = ""
-				}
-			})
-		}
-	})
+	secretClearField(c, colors, "addPassword", "addPasswordClear", locales.Password(), locales.Password(),
+		locales.HostPasswordPrompt(), locales.HostClearPasswordPending(), locales.HostPasswordUnchanged(),
+		locales.Clear(), locales.HostUndoClear(), "",
+		&f.password, &f.showPassword, &f.clearPassword, f.passwordSaved, a.saveForm)
 }
 
 // distroField 是操作系统或发行版下拉选择框。

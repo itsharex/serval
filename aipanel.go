@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"container/list"
 	"context"
 	"fmt"
 	"maps"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"serval/core/ai"
 	"serval/core/vault"
@@ -406,6 +408,25 @@ func (a *app) aiSessionForTab(tabID int) *aiPanel {
 	return s
 }
 
+func markPendingToolsStopped(turns []aiTurn) {
+	for i := range turns {
+		turns[i].running = false
+		for j := range turns[i].steps {
+			for k := range turns[i].steps[j].Tools {
+				tl := turns[i].steps[j].Tools[k]
+				if tl.Status == toolRunning {
+					tl.Status = toolError
+					if strings.TrimSpace(tl.Output) == "" {
+						tl.Output = "（已中止执行）"
+					}
+				} else if tl.Status == toolWaitingApproval {
+					tl.Status = toolDenied
+				}
+			}
+		}
+	}
+}
+
 func stopAIConversation(c *aiConversation) {
 	if c == nil {
 		return
@@ -426,9 +447,7 @@ func stopAIConversation(c *aiConversation) {
 		c.PendingApproval = nil
 	}
 	c.Loading = false
-	for i := range c.Turns {
-		c.Turns[i].running = false
-	}
+	markPendingToolsStopped(c.Turns)
 }
 
 func stopActiveAIConversation(s *aiPanel) {
@@ -451,9 +470,7 @@ func stopActiveAIConversation(s *aiPanel) {
 		s.pendingApproval = nil
 	}
 	s.loading = false
-	for i := range s.turns {
-		s.turns[i].running = false
-	}
+	markPendingToolsStopped(s.turns)
 }
 
 func stopAISession(s *aiPanel) {
@@ -1500,10 +1517,14 @@ func (a *app) startAgentRunAt(displayQuery, promptText string, attached []string
 		a.post(func() {
 			canceled := ctx.Err() == context.Canceled
 			cancel()
+			if !a.vaultOpen() {
+				return
+			}
 			if canceled {
 				// 即使中途停止，也将已完成的工具调用与部分上下文保留并落盘，方便用户追问继续。
+				// 校验 ReqSeq，避免旧请求取消回调覆写新发起重试的对话历史（stopAIConversation 会将 ReqSeq 递增 1）。
 				sess := a.aiSessionForTab(targetTabID)
-				if c := sess.convByID(targetConvID); c != nil {
+				if c := sess.convByID(targetConvID); c != nil && !c.Loading && (c.ReqSeq == seq || c.ReqSeq == seq+1) {
 					if res != nil && len(res.Messages) > 1 {
 						c.ChatHistory = ai.SanitizeMessageSequence(res.Messages[1:])
 					} else {
@@ -2520,7 +2541,11 @@ func (a *app) renderToolCard(c *ui.Context, colors design.Colors, turnIdx, sIdx,
 			if strings.TrimSpace(tool.Output) != "" {
 				out := tool.Output
 				if len(out) > 2400 {
-					out = out[:2400] + "\n...[展开预览已截断]"
+					cut := 2400
+					for cut > 0 && !utf8.RuneStart(out[cut]) {
+						cut--
+					}
+					out = out[:cut] + "\n...[展开预览已截断]"
 				}
 				ui.Box(c).Padding(6, 8).Radius(6).Background(colors.Card).Border(1, colors.Hairline).Children(func() {
 					ui.Text(c, out).FontSize(design.TextSmall - 0.5).Font(design.FontTerminal).TextColor(t.TextMuted).Selectable()
@@ -2612,54 +2637,87 @@ func (a *app) renderMarkdown(c *ui.Context, colors design.Colors, turnIdx, sIdx 
 	})
 }
 
+type lruEntry[V any] struct {
+	key string
+	val V
+}
+
+type lruCache[V any] struct {
+	mu    sync.Mutex
+	cap   int
+	items map[string]*list.Element
+	order *list.List
+}
+
+func newLRUCache[V any](capacity int) *lruCache[V] {
+	return &lruCache[V]{
+		cap:   capacity,
+		items: make(map[string]*list.Element, capacity),
+		order: list.New(),
+	}
+}
+
+func (c *lruCache[V]) get(key string) (V, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if elem, ok := c.items[key]; ok {
+		c.order.MoveToFront(elem)
+		return elem.Value.(*lruEntry[V]).val, true
+	}
+	var zero V
+	return zero, false
+}
+
+func (c *lruCache[V]) put(key string, val V) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if elem, ok := c.items[key]; ok {
+		c.order.MoveToFront(elem)
+		elem.Value.(*lruEntry[V]).val = val
+		return
+	}
+	if c.order.Len() >= c.cap {
+		if back := c.order.Back(); back != nil {
+			c.order.Remove(back)
+			delete(c.items, back.Value.(*lruEntry[V]).key)
+		}
+	}
+	elem := c.order.PushFront(&lruEntry[V]{key: key, val: val})
+	c.items[key] = elem
+}
+
+func (c *lruCache[V]) clear() {
+	c.mu.Lock()
+	c.items = make(map[string]*list.Element, c.cap)
+	c.order.Init()
+	c.mu.Unlock()
+}
+
 var (
-	mdCacheMu     sync.Mutex
-	mdBlockCache  = map[string][]ai.MarkdownBlock{}
-	mdInlineCache = map[string][]ai.InlineSpan{}
+	mdBlockCache  = newLRUCache[[]ai.MarkdownBlock](512)
+	mdInlineCache = newLRUCache[[]ai.InlineSpan](2048)
 )
 
 func clearMarkdownCache() {
-	mdCacheMu.Lock()
-	clear(mdBlockCache)
-	clear(mdInlineCache)
-	mdCacheMu.Unlock()
+	mdBlockCache.clear()
+	mdInlineCache.clear()
 }
 
 func cachedParseMarkdown(content string) []ai.MarkdownBlock {
-	mdCacheMu.Lock()
-	if blocks, ok := mdBlockCache[content]; ok {
-		mdCacheMu.Unlock()
+	if blocks, ok := mdBlockCache.get(content); ok {
 		return blocks
 	}
-	mdCacheMu.Unlock()
-
 	blocks := ai.ParseMarkdown(content)
-
-	mdCacheMu.Lock()
-	if len(mdBlockCache) >= 256 {
-		clear(mdBlockCache)
-	}
-	mdBlockCache[content] = blocks
-	mdCacheMu.Unlock()
+	mdBlockCache.put(content, blocks)
 	return blocks
 }
 
 func cachedParseInlineMarkdown(s string) []ai.InlineSpan {
-	mdCacheMu.Lock()
-	if spans, ok := mdInlineCache[s]; ok {
-		mdCacheMu.Unlock()
+	if spans, ok := mdInlineCache.get(s); ok {
 		return spans
 	}
-	mdCacheMu.Unlock()
-
 	spans := ai.ParseInlineMarkdown(s)
-
-	mdCacheMu.Lock()
-	if len(mdInlineCache) >= 256 {
-		clear(mdInlineCache)
-	}
-	mdInlineCache[s] = spans
-	mdCacheMu.Unlock()
+	mdInlineCache.put(s, spans)
 	return spans
 }
 
@@ -2811,19 +2869,6 @@ func renderMarkdownTable(c *ui.Context, colors design.Colors, headers []string, 
 			})
 		}
 	})
-}
-
-func cleanInlineMarkdown(s string) string {
-	s = replaceHTMLBreaks(s)
-	spans := ai.ParseInlineMarkdown(s)
-	if len(spans) == 0 {
-		return s
-	}
-	var b strings.Builder
-	for _, sp := range spans {
-		b.WriteString(sp.Text)
-	}
-	return b.String()
 }
 
 // replaceHTMLBreaks 将 GFM 表格与段落中的 <br> 换行标记转为真实换行，并折叠连续空行标签。
