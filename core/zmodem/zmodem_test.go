@@ -539,3 +539,16 @@ func TestAbandonWritesNothing(t *testing.T) {
 type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+func BenchmarkDetectorScan(b *testing.B) {
+	chunk := bytes.Repeat([]byte("drwxr-xr-x 1 user staff 4096 Dec 5 12:00 src\r\n"), 64)
+	var d Detector
+	b.SetBytes(int64(len(chunk)))
+	b.ResetTimer()
+	for range b.N {
+		k, _, _ := d.Scan(chunk)
+		if k != 0 {
+			b.Fatal("unexpected hit")
+		}
+	}
+}

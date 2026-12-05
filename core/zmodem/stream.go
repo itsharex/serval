@@ -84,19 +84,29 @@ type reader struct {
 	stream  Stream
 	timeout time.Duration // 等一段数据的最长时间，0 表示不限
 	buf     []byte
+	pos     int
+	pktBuf  []byte
 	cans    int // 连续收到的 CAN（ZDLE）个数
 }
 
 func newReader(ctx context.Context, s Stream, prefix []byte) *reader {
-	return &reader{ctx: ctx, stream: s, timeout: idleTimeout, buf: append([]byte(nil), prefix...)}
+	return &reader{
+		ctx:     ctx,
+		stream:  s,
+		timeout: idleTimeout,
+		buf:     append([]byte(nil), prefix...),
+		pktBuf:  make([]byte, 0, 1024),
+	}
 }
 
 // leftover 返回已经读到、还没解码的数据。
-func (r *reader) leftover() []byte { return r.buf }
+func (r *reader) leftover() []byte { return r.buf[r.pos:] }
 
 // rawByte 读下一个原始字节。
 func (r *reader) rawByte() (byte, error) {
-	for len(r.buf) == 0 {
+	for r.pos >= len(r.buf) {
+		r.buf = r.buf[:0]
+		r.pos = 0
 		ctx, cancel := r.ctx, context.CancelFunc(func() {})
 		if r.timeout > 0 { // 0 表示不限时，由调用方自己计时
 			ctx, cancel = context.WithTimeout(r.ctx, r.timeout)
@@ -107,7 +117,7 @@ func (r *reader) rawByte() (byte, error) {
 		if len(data) > 0 {
 			r.buf = append(r.buf, data...)
 		}
-		if err != nil && len(r.buf) == 0 {
+		if err != nil && r.pos >= len(r.buf) {
 			switch {
 			case timedOut:
 				return 0, ErrTimeout
@@ -117,8 +127,8 @@ func (r *reader) rawByte() (byte, error) {
 			return 0, err
 		}
 	}
-	c := r.buf[0]
-	r.buf = r.buf[1:]
+	c := r.buf[r.pos]
+	r.pos++
 	return c, nil
 }
 
@@ -280,7 +290,8 @@ func (r *reader) binHeaderBody(use32 bool) (header, error) {
 	if use32 {
 		n = 9
 	}
-	raw := make([]byte, n)
+	var rawBuf [9]byte
+	raw := rawBuf[:n]
 	for i := range raw {
 		b, err := r.zdleByte()
 		if err != nil {
@@ -306,7 +317,7 @@ const maxSubpacket = 8192
 
 // readSubpacket 读一个数据包，返回数据和结束标记。CRC 不对时返回 errBadCRC。
 func (r *reader) readSubpacket(use32 bool) ([]byte, byte, error) {
-	var data []byte
+	data := r.pktBuf[:0]
 	for {
 		b, err := r.zdleByte()
 		if err != nil {
@@ -317,6 +328,7 @@ func (r *reader) readSubpacket(use32 bool) ([]byte, byte, error) {
 			if err := r.checkCRC(data, fe.end, use32); err != nil {
 				return nil, 0, err
 			}
+			r.pktBuf = data
 			return data, fe.end, nil
 		}
 		if len(data) >= maxSubpacket {
@@ -331,7 +343,8 @@ func (r *reader) checkCRC(data []byte, end byte, use32 bool) error {
 	if use32 {
 		n = 4
 	}
-	got := make([]byte, n)
+	var gotBuf [4]byte
+	got := gotBuf[:n]
 	for i := range got {
 		b, err := r.zdleByte()
 		if err != nil {

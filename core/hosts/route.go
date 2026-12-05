@@ -32,7 +32,11 @@ func ParseJumpSpec(spec string) (user, host string, port int, err error) {
 			if !strings.HasSuffix(spec, "]") {
 				return "", "", 0, fmt.Errorf("跳板机地址 %q 格式不对", spec)
 			}
-			h, p = strings.Trim(spec, "[]"), ""
+			inner := spec[1 : len(spec)-1]
+			if strings.ContainsAny(inner, "[]") {
+				return "", "", 0, fmt.Errorf("跳板机地址 %q 格式不对", spec)
+			}
+			h, p = inner, ""
 		}
 		host = h
 		if p != "" {

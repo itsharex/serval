@@ -120,6 +120,9 @@ func decryptOpenSSHBlock(cipherName, kdfName, kdfOpts string, encrypted []byte, 
 	if passphrase == "" || kdfName != "bcrypt" {
 		return nil
 	}
+	if cipherName != "aes256-ctr" && cipherName != "aes256-cbc" {
+		return nil
+	}
 	var opts struct {
 		Salt   string
 		Rounds uint32
@@ -132,6 +135,7 @@ func decryptOpenSSHBlock(cipherName, kdfName, kdfOpts string, encrypted []byte, 
 		return nil
 	}
 	k := bcryptPBKDF([]byte(passphrase), []byte(opts.Salt), int(opts.Rounds), 32+16)
+	defer clear(k)
 	c, err := aes.NewCipher(k[:32])
 	if err != nil {
 		return nil
@@ -143,11 +147,10 @@ func decryptOpenSSHBlock(cipherName, kdfName, kdfOpts string, encrypted []byte, 
 		cipher.NewCTR(c, iv).XORKeyStream(out, out)
 	case "aes256-cbc":
 		if len(out)%c.BlockSize() != 0 {
+			clear(out)
 			return nil
 		}
 		cipher.NewCBCDecrypter(c, iv).CryptBlocks(out, out)
-	default:
-		return nil
 	}
 	return out
 }

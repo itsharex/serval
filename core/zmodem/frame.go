@@ -87,10 +87,10 @@ func (h header) pos() int64 { return int64(binary.LittleEndian.Uint32(h.p[:])) }
 // flags 返回 ZF0。
 func (h header) flags() byte { return h.p[3] }
 
-// crc16 是 XMODEM 用的 CRC-16（多项式 0x1021，初值 0）。
-func crc16(crc uint16, data ...byte) uint16 {
-	for _, b := range data {
-		crc ^= uint16(b) << 8
+var crc16Table = func() [256]uint16 {
+	var t [256]uint16
+	for i := range 256 {
+		crc := uint16(i) << 8
 		for range 8 {
 			if crc&0x8000 != 0 {
 				crc = crc<<1 ^ 0x1021
@@ -98,6 +98,15 @@ func crc16(crc uint16, data ...byte) uint16 {
 				crc <<= 1
 			}
 		}
+		t[i] = crc
+	}
+	return t
+}()
+
+// crc16 是 XMODEM 用的 CRC-16（多项式 0x1021，初值 0），使用 256 项查表加速。
+func crc16(crc uint16, data ...byte) uint16 {
+	for _, b := range data {
+		crc = (crc << 8) ^ crc16Table[byte(crc>>8)^b]
 	}
 	return crc
 }

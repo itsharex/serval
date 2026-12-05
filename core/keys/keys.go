@@ -144,6 +144,7 @@ func Generate(kind, name, comment, passphrase string) (Key, error) {
 	if err != nil {
 		return Key{}, err
 	}
+	comment = sanitizeComment(comment)
 	k := describe(Key{Name: strings.TrimSpace(name), PrivateKey: string(pem.EncodeToMemory(block)), Passphrase: passphrase}, signer.PublicKey())
 	if comment != "" {
 		k.PublicKey += " " + comment

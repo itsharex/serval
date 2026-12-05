@@ -31,65 +31,55 @@ type DistroOption struct {
 	Label string
 }
 
+type distroEntry struct {
+	key     string
+	label   string
+	aliases []string
+	matches []string
+}
+
+var distroCatalog = []distroEntry{
+	{key: DistroUbuntu, label: "Ubuntu", aliases: []string{"ubuntu"}, matches: []string{"ubuntu"}},
+	{key: DistroDebian, label: "Debian", aliases: []string{"debian"}, matches: []string{"debian"}},
+	{key: DistroCentOS, label: "CentOS", aliases: []string{"centos"}, matches: []string{"centos"}},
+	{key: DistroRedHat, label: "Red Hat (RHEL)", aliases: []string{"rhel", "redhat", "red hat"}, matches: []string{"red hat", "rhel"}},
+	{key: DistroRocky, label: "Rocky Linux", aliases: []string{"rocky", "rocky linux"}, matches: []string{"rocky"}},
+	{key: DistroAlma, label: "AlmaLinux", aliases: []string{"alma", "almalinux", "alma linux"}, matches: []string{"alma"}},
+	{key: DistroFedora, label: "Fedora", aliases: []string{"fedora"}, matches: []string{"fedora"}},
+	{key: DistroArch, label: "Arch Linux", aliases: []string{"arch", "archlinux", "arch linux", "manjaro"}, matches: []string{"arch linux", "archlinux", "manjaro"}},
+	{key: DistroAlpine, label: "Alpine Linux", aliases: []string{"alpine", "alpinelinux"}, matches: []string{"alpine"}},
+	{key: DistroOpenSUSE, label: "openSUSE", aliases: []string{"opensuse", "suse", "opensuse-leap", "opensuse-tumbleweed"}, matches: []string{"suse"}},
+	{key: DistroMacOS, label: "macOS", aliases: []string{"macos", "darwin", "mac", "os x", "apple"}},
+	{key: DistroFreeBSD, label: "FreeBSD", aliases: []string{"freebsd"}},
+	{key: DistroOpenBSD, label: "OpenBSD", aliases: []string{"openbsd"}},
+	{key: DistroWindows, label: "Windows", aliases: []string{"windows", "win", "cygwin", "mingw", "msys"}},
+	{key: DistroLinux, label: "通用 Linux", aliases: []string{"linux", "gnu/linux"}},
+}
+
 // SupportedDistros 返回界面支持手动选择的发行版列表。
 func SupportedDistros() []DistroOption {
-	return []DistroOption{
-		{Key: DistroAuto, Label: "自动识别"},
-		{Key: DistroUbuntu, Label: "Ubuntu"},
-		{Key: DistroDebian, Label: "Debian"},
-		{Key: DistroCentOS, Label: "CentOS"},
-		{Key: DistroRedHat, Label: "Red Hat (RHEL)"},
-		{Key: DistroRocky, Label: "Rocky Linux"},
-		{Key: DistroAlma, Label: "AlmaLinux"},
-		{Key: DistroFedora, Label: "Fedora"},
-		{Key: DistroArch, Label: "Arch Linux"},
-		{Key: DistroAlpine, Label: "Alpine Linux"},
-		{Key: DistroOpenSUSE, Label: "openSUSE"},
-		{Key: DistroMacOS, Label: "macOS"},
-		{Key: DistroFreeBSD, Label: "FreeBSD"},
-		{Key: DistroOpenBSD, Label: "OpenBSD"},
-		{Key: DistroWindows, Label: "Windows"},
-		{Key: DistroLinux, Label: "通用 Linux"},
+	out := make([]DistroOption, 0, len(distroCatalog)+1)
+	out = append(out, DistroOption{Key: DistroAuto, Label: "自动识别"})
+	for _, d := range distroCatalog {
+		out = append(out, DistroOption{Key: d.key, Label: d.label})
 	}
+	return out
 }
 
 // NormalizeDistro 将输入字符串标准化为受支持的 Distro 标识；无法识别时返回空串。
 func NormalizeDistro(s string) string {
 	s = strings.ToLower(strings.TrimSpace(s))
-	switch s {
-	case "ubuntu":
-		return DistroUbuntu
-	case "debian":
-		return DistroDebian
-	case "centos":
-		return DistroCentOS
-	case "rhel", "redhat", "red hat":
-		return DistroRedHat
-	case "rocky", "rocky linux":
-		return DistroRocky
-	case "alma", "almalinux", "alma linux":
-		return DistroAlma
-	case "fedora":
-		return DistroFedora
-	case "arch", "archlinux", "arch linux", "manjaro":
-		return DistroArch
-	case "alpine", "alpinelinux":
-		return DistroAlpine
-	case "opensuse", "suse", "opensuse-leap", "opensuse-tumbleweed":
-		return DistroOpenSUSE
-	case "macos", "darwin", "mac", "os x", "apple":
-		return DistroMacOS
-	case "freebsd":
-		return DistroFreeBSD
-	case "openbsd":
-		return DistroOpenBSD
-	case "windows", "win", "cygwin", "mingw", "msys":
-		return DistroWindows
-	case "linux", "gnu/linux":
-		return DistroLinux
-	default:
+	if s == "" {
 		return ""
 	}
+	for _, d := range distroCatalog {
+		for _, a := range d.aliases {
+			if s == a {
+				return d.key
+			}
+		}
+	}
+	return ""
 }
 
 // DetectDistro 解析远端命令探针结果（通常来自 /etc/os-release 或 uname -s）。
@@ -107,27 +97,18 @@ func DetectDistro(osReleaseContent, unameOutput string) string {
 			}
 		}
 		name := strings.ToLower(fields["name"] + " " + fields["pretty_name"])
-		switch {
-		case strings.Contains(name, "ubuntu"):
-			return DistroUbuntu
-		case strings.Contains(name, "debian"):
-			return DistroDebian
-		case strings.Contains(name, "centos"):
-			return DistroCentOS
-		case strings.Contains(name, "red hat") || strings.Contains(name, "rhel"):
-			return DistroRedHat
-		case strings.Contains(name, "rocky"):
-			return DistroRocky
-		case strings.Contains(name, "alma"):
-			return DistroAlma
-		case strings.Contains(name, "fedora"):
-			return DistroFedora
-		case strings.Contains(name, "arch"):
-			return DistroArch
-		case strings.Contains(name, "alpine"):
-			return DistroAlpine
-		case strings.Contains(name, "suse"):
-			return DistroOpenSUSE
+		for _, d := range distroCatalog {
+			for _, m := range d.matches {
+				if strings.Contains(name, m) {
+					return d.key
+				}
+			}
+		}
+		// 避免 "aarch64" 误命中 "arch"，仅当出现独立词 "arch" 时才判定为 Arch Linux。
+		for _, tok := range strings.Fields(name) {
+			if tok == "arch" {
+				return DistroArch
+			}
 		}
 	}
 

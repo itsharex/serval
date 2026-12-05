@@ -174,13 +174,20 @@ func (ss *sendSession) poll() (header, bool, error) {
 
 // sendFile 发送一个文件：ZFILE 协商，然后按对端要求的位置发数据，直到对端用 ZRINIT 确认收完。
 func (ss *sendSession) sendFile(f File, filesLeft int, bytesLeft int64) error {
+	if f.Size >= 1<<32 {
+		return fmt.Errorf("文件过大（ZMODEM 协议上限 4 GiB）: %s", f.Name)
+	}
 	src, err := f.Open()
 	if err != nil {
 		return err
 	}
 	defer src.Close()
 
-	info := fmt.Sprintf("%s\x00%d %o %o 0 %d %d\x00", f.Name, max(f.Size, 0), f.ModTime.Unix(),
+	var modUnix int64
+	if !f.ModTime.IsZero() && f.ModTime.Unix() > 0 {
+		modUnix = f.ModTime.Unix()
+	}
+	info := fmt.Sprintf("%s\x00%d %o %o 0 %d %d\x00", f.Name, max(f.Size, 0), modUnix,
 		0o100000|uint32(f.Mode.Perm()), filesLeft, bytesLeft)
 	var sentAt time.Time
 	sendZFILE := func() error {
@@ -303,10 +310,31 @@ restart:
 			break
 		}
 		if end == zcrcw {
-			if err := ss.awaitAck(); err != nil {
+			h, ok, err := ss.awaitAck()
+			if err != nil {
 				return false, err
 			}
+			if !ok {
+				switch h.kind {
+				case zrpos:
+					if retries++; retries > maxRetries {
+						return false, ErrTimeout
+					}
+					pos = h.pos()
+					goto restart
+				case zskip:
+					if ss.Skipped != nil {
+						ss.Skipped(f.FileInfo)
+					}
+					return true, nil
+				}
+			}
 			sinceAck = 0
+			// ZCRCW 结束了当前 ZDATA 帧，继续传输前必须重发新 ZDATA(pos) 帧头。
+			ss.enc.binHeader(posHeader(zdata, pos), ss.use32)
+			if err := ss.write(); err != nil {
+				return false, err
+			}
 		}
 	}
 
@@ -343,20 +371,22 @@ restart:
 	}
 }
 
-// awaitAck 等对端对 ZCRCW 数据包的 ZACK。
-func (ss *sendSession) awaitAck() error {
+// awaitAck 等对端对 ZCRCW 数据包的 ZACK，同时也响应重传请求（ZRPOS）或跳过（ZSKIP）。
+func (ss *sendSession) awaitAck() (header, bool, error) {
 	for {
 		h, err := ss.next()
 		if err != nil {
-			return err
+			return header{}, false, err
 		}
 		switch h.kind {
 		case zack:
-			return nil
+			return h, true, nil
+		case zrpos, zskip:
+			return h, false, nil
 		case zabort, zferr:
-			return ErrRejected
+			return header{}, false, ErrRejected
 		case zfin:
-			return errPeerCancelled
+			return header{}, false, errPeerCancelled
 		}
 	}
 }
@@ -369,20 +399,26 @@ func (ss *sendSession) finish() error {
 			return err
 		}
 		timer := time.NewTimer(5 * time.Second)
-		select {
-		case res := <-ss.headers:
-			timer.Stop()
-			if res.err != nil {
-				return res.err
+	waitLoop:
+		for {
+			select {
+			case res := <-ss.headers:
+				if res.err != nil {
+					timer.Stop()
+					return res.err
+				}
+				if res.h.kind == zfin {
+					timer.Stop()
+					ss.enc.buf = append(ss.enc.buf, 'O', 'O')
+					return ss.write()
+				}
+				// 忽略队列里残留的旧帧头（如迟到的 ZACK/ZRINIT），继续等待 ZFIN。
+			case <-timer.C:
+				break waitLoop
+			case <-ss.ctx.Done():
+				timer.Stop()
+				return ErrCancelled
 			}
-			if res.h.kind == zfin {
-				ss.enc.buf = append(ss.enc.buf, 'O', 'O')
-				return ss.write()
-			}
-		case <-timer.C:
-		case <-ss.ctx.Done():
-			timer.Stop()
-			return ErrCancelled
 		}
 	}
 	// 文件都已经确认收到了，对端只是没回 ZFIN：不算失败。

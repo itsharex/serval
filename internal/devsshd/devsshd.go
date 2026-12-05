@@ -563,6 +563,7 @@ func (s *Server) startExec(channel ssh.Channel, command, agentSock string, done 
 	cmd := exec.Command(shell, "-c", command)
 	cmd.Dir = s.opts.Dir
 	cmd.Env = shellEnv("xterm-256color", agentSock)
+	cmd.Stdin = channel
 	cmd.Stdout = channel
 	cmd.Stderr = channel.Stderr()
 	if err := cmd.Start(); err != nil {

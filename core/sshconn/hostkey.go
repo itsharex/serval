@@ -113,23 +113,37 @@ func (p *HostKeyPolicy) callback(addr string, onWaiting func(bool)) (ssh.HostKey
 	return callback, knownAlgorithms(check, addr), nil
 }
 
+var (
+	probeKeyOnce sync.Once
+	probePubKey  ssh.PublicKey
+)
+
+func getProbePublicKey() ssh.PublicKey {
+	probeKeyOnce.Do(func() {
+		_, private, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			return
+		}
+		if signer, err := ssh.NewSignerFromKey(private); err == nil {
+			probePubKey = signer.PublicKey()
+		}
+	})
+	return probePubKey
+}
+
 // knownAlgorithms 查出已保存的该主机密钥类型，优先协商这些算法。
 //
 // 否则服务器可能选用另一种同样合法的密钥（比如记录的是 RSA，协商到 ed25519），
-// 被误判为“密钥已变化”。这里用一把临时生成的密钥探测：它不可能匹配任何记录，
+// 被误判为“密钥已变化”。这里用一把固定缓存的探测公钥探测：它不可能匹配任何记录，
 // knownhosts 会在错误中列出该主机的全部已知密钥。
 func knownAlgorithms(check ssh.HostKeyCallback, addr string) []string {
-	_, private, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return nil
-	}
-	signer, err := ssh.NewSignerFromKey(private)
-	if err != nil {
+	pub := getProbePublicKey()
+	if pub == nil {
 		return nil
 	}
 	remote := &net.TCPAddr{IP: net.IPv4zero}
 	var keyErr *knownhosts.KeyError
-	if !errors.As(check(addr, remote, signer.PublicKey()), &keyErr) {
+	if !errors.As(check(addr, remote, pub), &keyErr) {
 		return nil
 	}
 	var algorithms []string
@@ -145,25 +159,47 @@ func knownAlgorithms(check ssh.HostKeyCallback, addr string) []string {
 }
 
 // withTrusted 在文件校验之外再查 Trusted 里的记录，结果合成 knownhosts 的错误格式：
-// 有记录但都不匹配时 Want 非空（密钥已变化），完全没有记录时 Want 为空（未知主机）。
+// 必须先过 fileCheck 检查吊销（@revoked）与既有记录，绝不被 Trusted 绕过吊销或掩盖密钥变更。
 func (p *HostKeyPolicy) withTrusted(fileCheck ssh.HostKeyCallback) ssh.HostKeyCallback {
 	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
 		saved, err := p.Trusted.Lookup(knownhosts.Normalize(hostname))
 		if err != nil {
 			return fmt.Errorf("读取已信任的主机密钥失败: %w", err)
 		}
+		fileErr := fileCheck(hostname, remote, key)
+		var revokedErr *knownhosts.RevokedError
+		if errors.As(fileErr, &revokedErr) {
+			return fileErr
+		}
+		var keyErr *knownhosts.KeyError
+		if !errors.As(fileErr, &keyErr) && fileErr != nil {
+			return fileErr
+		}
+
+		inTrusted := false
 		for _, k := range saved {
 			if bytes.Equal(k.Marshal(), key.Marshal()) {
-				return nil
+				inTrusted = true
+				break
 			}
 		}
-		fileErr := fileCheck(hostname, remote, key)
-		var keyErr *knownhosts.KeyError
-		if !errors.As(fileErr, &keyErr) {
-			if fileErr == nil {
-				return nil // ~/.ssh/known_hosts 里已有记录
+		if inTrusted {
+			// 若 known_hosts 里对该主机有记录且不匹配当前公钥，拒绝绕过冲突。
+			if keyErr != nil && len(keyErr.Want) > 0 {
+				return &knownhosts.KeyError{Want: keyErr.Want}
 			}
-			return fileErr
+			return nil
+		}
+		if fileErr == nil {
+			// known_hosts 命中但 Trusted 里已经记录了另一把不同的密钥，同样视为密钥变化。
+			if len(saved) > 0 {
+				combined := &knownhosts.KeyError{}
+				for _, k := range saved {
+					combined.Want = append(combined.Want, knownhosts.KnownKey{Key: k, Filename: "Serval"})
+				}
+				return combined
+			}
+			return nil
 		}
 		combined := &knownhosts.KeyError{Want: keyErr.Want}
 		for _, k := range saved {

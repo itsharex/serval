@@ -164,12 +164,12 @@ const (
 
 // Target 返回 user@host 形式的文字，端口不是 22 时带上端口。
 func (h Host) Target() string {
-	target := h.Address
-	if h.User != "" {
-		target = h.User + "@" + target
-	}
+	hostPart := h.Address
 	if h.Port != 0 && h.Port != 22 {
-		target += ":" + strconv.Itoa(h.Port)
+		hostPart = net.JoinHostPort(h.Address, strconv.Itoa(h.Port))
 	}
-	return target
+	if h.User != "" {
+		return h.User + "@" + hostPart
+	}
+	return hostPart
 }

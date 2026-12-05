@@ -85,9 +85,7 @@ func (t *Tunnel) Close() error {
 		if ln != nil {
 			err = ln.Close()
 		}
-		// 只关用户侧连接就够了：relay 两个方向的复制都会失败退出，
-		// 目标侧连接由 relay 的 defer 关闭。不关的话，用户停止转发后
-		// 这些连接还在悄悄转流量，端口和 goroutine 也一直占着。
+		// 同时关闭 user 与 far 两侧连接，防止空闲长连接或半开通道导致 relay goroutine 与端口泄漏。
 		for _, c := range conns {
 			c.Close()
 		}
@@ -95,14 +93,14 @@ func (t *Tunnel) Close() error {
 	return err
 }
 
-// trackConn 登记一条活动连接，Close 时一并断开；返回的函数在连接处理结束时注销。
-// 隧道已经关闭时，新接受的连接直接断掉。
-func (t *Tunnel) trackConn(c net.Conn) func() {
+// trackConn 登记一条活动连接，Close 时一并断开；返回注销函数及是否登记成功。
+// 隧道已经关闭时，新连接直接断掉并返回 false。
+func (t *Tunnel) trackConn(c net.Conn) (func(), bool) {
 	t.mu.Lock()
 	if t.closed {
 		t.mu.Unlock()
 		c.Close()
-		return func() {}
+		return func() {}, false
 	}
 	if t.conns == nil {
 		t.conns = make(map[net.Conn]struct{})
@@ -113,7 +111,7 @@ func (t *Tunnel) trackConn(c net.Conn) func() {
 		t.mu.Lock()
 		delete(t.conns, c)
 		t.mu.Unlock()
-	}
+	}, true
 }
 
 func (t *Tunnel) isClosed() bool {
@@ -268,7 +266,10 @@ func (t *Tunnel) accept(ln net.Listener, handle func(net.Conn)) {
 			return
 		}
 		go func() {
-			untrack := t.trackConn(conn)
+			untrack, ok := t.trackConn(conn)
+			if !ok {
+				return
+			}
 			defer untrack()
 			handle(conn)
 		}()
@@ -280,6 +281,11 @@ func (t *Tunnel) accept(ln net.Listener, handle func(net.Conn)) {
 func relay(t *Tunnel, user, far net.Conn) {
 	defer user.Close()
 	defer far.Close()
+	untrackFar, ok := t.trackConn(far)
+	if !ok {
+		return
+	}
+	defer untrackFar()
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
@@ -329,10 +335,12 @@ func (t *Tunnel) serveSOCKS(conn net.Conn, client *ssh.Client) {
 		t.note("有一次转发没能连上目标")
 		return
 	}
+	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	if err := socks5Reply(conn, 0); err != nil {
 		remote.Close()
 		return
 	}
+	_ = conn.SetWriteDeadline(time.Time{})
 	relay(t, conn, remote)
 }
 

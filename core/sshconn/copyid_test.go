@@ -113,4 +113,19 @@ func TestDeployPublicKey(t *testing.T) {
 	if len(lines) != 2 || lines[0] != key1 || lines[1] != key2 {
 		t.Fatalf("unexpected authorized_keys lines: %q", lines)
 	}
+
+	// 5. 注释中含反斜杠+单引号+分号的公钥不应触发任何命令注入，且相同公钥体换注释应幂等跳过。
+	pwnFlag := filepath.Join(home, "pwned")
+	parts := strings.Fields(key1)
+	evilKey := parts[0] + " " + parts[1] + ` a\';touch ` + pwnFlag + `;#`
+	res4, err := DeployPublicKey(ctx, client, evilKey)
+	if err != nil {
+		t.Fatalf("deploy with backslash-quote comment failed: %v", err)
+	}
+	if !res4.AlreadyPresent {
+		t.Fatal("same key body with different comment should be treated as already present")
+	}
+	if _, statErr := os.Stat(pwnFlag); statErr == nil {
+		t.Fatal("detected command injection during DeployPublicKey")
+	}
 }

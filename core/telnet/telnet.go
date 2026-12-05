@@ -137,15 +137,27 @@ func (c *Conn) SetSize(cols, rows int) error {
 }
 
 func (c *Conn) sendNAWS(cols, rows int) error {
-	buf := []byte{
-		cmdIAC, cmdSB, optNAWS,
-		byte(cols >> 8), byte(cols & 0xff),
-		byte(rows >> 8), byte(rows & 0xff),
-		cmdIAC, cmdSE,
+	var buf [13]byte
+	n := 0
+	buf[n], buf[n+1], buf[n+2] = cmdIAC, cmdSB, optNAWS
+	n += 3
+	appendEsc := func(b byte) {
+		buf[n] = b
+		n++
+		if b == cmdIAC {
+			buf[n] = cmdIAC
+			n++
+		}
 	}
+	appendEsc(byte(cols >> 8))
+	appendEsc(byte(cols & 0xff))
+	appendEsc(byte(rows >> 8))
+	appendEsc(byte(rows & 0xff))
+	buf[n], buf[n+1] = cmdIAC, cmdSE
+	n += 2
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	_, err := c.raw.Write(buf)
+	_, err := c.raw.Write(buf[:n])
 	return err
 }
 
@@ -160,12 +172,14 @@ func (c *Conn) send(bytes []byte) error {
 func (c *Conn) readLoop() {
 	buf := make([]byte, 4096)
 	var (
-		inIAC   bool
-		inSB    bool
-		sbOpt   byte
-		sbBuf   bytes.Buffer
-		cmdType byte
+		inIAC    bool
+		inSB     bool
+		hasSBOpt bool
+		sbOpt    byte
+		sbBuf    bytes.Buffer
+		cmdType  byte
 	)
+	const maxSBBuf = 4096
 
 	cleanData := make([]byte, 0, 4096)
 
@@ -182,21 +196,25 @@ func (c *Conn) readLoop() {
 							// 子协商结束，处理子协商请求
 							c.handleSB(sbOpt, sbBuf.Bytes())
 							inSB = false
+							hasSBOpt = false
 							inIAC = false
 							sbOpt = 0
 							sbBuf.Reset()
 						} else if b == cmdIAC {
 							// 真正的 0xFF
-							sbBuf.WriteByte(cmdIAC)
+							if sbBuf.Len() < maxSBBuf {
+								sbBuf.WriteByte(cmdIAC)
+							}
 							inIAC = false
 						} else {
 							inIAC = false
 						}
 					} else if b == cmdIAC {
 						inIAC = true
-					} else if sbOpt == 0 {
+					} else if !hasSBOpt {
 						sbOpt = b
-					} else {
+						hasSBOpt = true
+					} else if sbBuf.Len() < maxSBBuf {
 						sbBuf.WriteByte(b)
 					}
 					continue
@@ -218,6 +236,7 @@ func (c *Conn) readLoop() {
 							cmdType = b
 						case cmdSB:
 							inSB = true
+							hasSBOpt = false
 							inIAC = false
 							sbOpt = 0
 							sbBuf.Reset()

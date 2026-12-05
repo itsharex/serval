@@ -110,8 +110,7 @@ func (e *HopError) Unwrap() error { return e.Err }
 type Client struct {
 	conn *ssh.Client
 	// chain 是经过的跳板机连接，按连接顺序排列；关闭时倒序关闭。
-	chain  []*ssh.Client
-	agents []net.Conn
+	chain []*ssh.Client
 	// forwardAgent 表示目标主机要求转发 ssh-agent，打开 shell 时再向服务器申请。
 	forwardAgent bool
 }
@@ -163,7 +162,7 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 			}
 			if err == nil {
 				if agentConn != nil {
-					c.agents = append(c.agents, agentConn)
+					_ = agentConn.Close()
 				}
 				if i < len(cfg.Jumps) {
 					c.chain = append(c.chain, client)
@@ -233,13 +232,16 @@ func handshake(ctx context.Context, raw net.Conn, cfg Config, timeout time.Durat
 		return nil, nil, err
 	}
 
-	var timedOut atomic.Bool
+	var timedOut, canceled atomic.Bool
 	timer := time.AfterFunc(timeout, func() {
 		timedOut.Store(true)
 		raw.Close()
 	})
 	defer timer.Stop()
-	stopWatch := context.AfterFunc(ctx, func() { raw.Close() })
+	stopWatch := context.AfterFunc(ctx, func() {
+		canceled.Store(true)
+		raw.Close()
+	})
 	defer stopWatch()
 
 	onWaiting = func(waiting bool) {
@@ -260,10 +262,15 @@ func handshake(ctx context.Context, raw net.Conn, cfg Config, timeout time.Durat
 		HostKeyCallback:   callback,
 		HostKeyAlgorithms: algorithms,
 	})
+	stopWatch()
+	timer.Stop()
 	if err != nil {
 		switch {
-		case ctx.Err() != nil:
-			return fail(ctx.Err())
+		case ctx.Err() != nil || canceled.Load():
+			if ctx.Err() != nil {
+				return fail(ctx.Err())
+			}
+			return fail(context.Canceled)
 		case timedOut.Load():
 			return fail(fmt.Errorf("连接 %s 超时：服务器在 %s 内没有完成握手", addr, timeout))
 		// x/crypto 没有为认证失败导出错误类型，只能匹配文字。匹配不到时
@@ -272,6 +279,17 @@ func handshake(ctx context.Context, raw net.Conn, cfg Config, timeout time.Durat
 			return fail(ErrAuthFailed)
 		}
 		return fail(fmt.Errorf("SSH 握手失败: %w", err))
+	}
+	if canceled.Load() {
+		sshConn.Close()
+		if ctx.Err() != nil {
+			return fail(ctx.Err())
+		}
+		return fail(context.Canceled)
+	}
+	if timedOut.Load() {
+		sshConn.Close()
+		return fail(fmt.Errorf("连接 %s 超时：服务器在 %s 内没有完成握手", addr, timeout))
 	}
 	return ssh.NewClient(sshConn, chans, reqs), agentConn, nil
 }
@@ -301,7 +319,13 @@ func (c *Client) Ping(ctx context.Context) (time.Duration, error) {
 // Close 关闭连接及其上的所有通道，再倒序关闭经过的跳板机。可以重复调用；
 // 关闭后再 Ping 会返回错误而不是崩溃。
 func (c *Client) Close() error {
-	err := c.conn.Close()
+	if c == nil {
+		return nil
+	}
+	var err error
+	if c.conn != nil {
+		err = c.conn.Close()
+	}
 	c.closeChain()
 	return err
 }
@@ -317,9 +341,6 @@ func (c *Client) closeAll() {
 func (c *Client) closeChain() {
 	for i := len(c.chain) - 1; i >= 0; i-- {
 		c.chain[i].Close()
-	}
-	for _, a := range c.agents {
-		a.Close()
 	}
 }
 
@@ -559,7 +580,8 @@ func (c *Client) ExecContextStream(ctx context.Context, cmd string, maxBytes int
 	select {
 	case waitErr = <-done:
 	case <-ctx.Done():
-		_ = sess.Signal(ssh.SIGTERM)
+		// 先关闭会话通道再异步发送 SIGTERM，避免 TCP 黑洞时 wantReply 阻塞取消流程。
+		go func() { _ = sess.Signal(ssh.SIGTERM) }()
 		_ = sess.Close()
 		select {
 		case <-done:

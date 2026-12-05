@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -34,9 +37,13 @@ type Files struct {
 	client *sftp.Client
 }
 
-// OpenFiles 在现有连接上打开 SFTP 通道。
+// OpenFiles 在现有连接上打开 SFTP 通道，启用并发读写流水线以最大化高延迟链路吞吐。
 func (c *Client) OpenFiles() (*Files, error) {
-	client, err := sftp.NewClient(c.conn)
+	client, err := sftp.NewClient(c.conn,
+		sftp.UseConcurrentReads(true),
+		sftp.UseConcurrentWrites(true),
+		sftp.MaxConcurrentRequestsPerFile(64),
+	)
 	if err != nil {
 		return nil, fmt.Errorf("打开 SFTP 失败: %w", err)
 	}
@@ -52,24 +59,43 @@ func (f *Files) List(dir string) ([]Entry, error) {
 	if err != nil {
 		return nil, fmt.Errorf("读取目录 %s 失败: %w", dir, err)
 	}
-	entries := make([]Entry, 0, len(infos))
-	for _, info := range infos {
+	entries := make([]Entry, len(infos))
+	var symlinkIdxs []int
+	for i, info := range infos {
 		full := path.Join(dir, info.Name())
-		isDir := info.IsDir()
-		// ReadDir 不跟随符号链接；指向目录的链接也要能进入，失效的链接按文件显示。
-		if info.Mode()&fs.ModeSymlink != 0 {
-			if target, err := f.client.Stat(full); err == nil {
-				isDir = target.IsDir()
-			}
-		}
-		entries = append(entries, Entry{
+		entries[i] = Entry{
 			Name:    info.Name(),
 			Path:    full,
-			IsDir:   isDir,
+			IsDir:   info.IsDir(),
 			Size:    info.Size(),
 			Mode:    info.Mode(),
 			ModTime: info.ModTime(),
-		})
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			symlinkIdxs = append(symlinkIdxs, i)
+		}
+	}
+	// ReadDir 不跟随符号链接；有界并发 Stat 解析目录符号链接，消除 N+1 串行 RTT。
+	if len(symlinkIdxs) > 0 {
+		workers := min(8, len(symlinkIdxs))
+		ch := make(chan int, len(symlinkIdxs))
+		for _, idx := range symlinkIdxs {
+			ch <- idx
+		}
+		close(ch)
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for range workers {
+			go func() {
+				defer wg.Done()
+				for idx := range ch {
+					if target, err := f.client.Stat(entries[idx].Path); err == nil {
+						entries[idx].IsDir = target.IsDir()
+					}
+				}
+			}()
+		}
+		wg.Wait()
 	}
 	slices.SortFunc(entries, func(a, b Entry) int {
 		if a.IsDir != b.IsDir {
@@ -83,31 +109,86 @@ func (f *Files) List(dir string) ([]Entry, error) {
 	return entries, nil
 }
 
-// copyWithProgress 用固定的 64 KiB 缓冲区复制，内存占用不随文件大小增长；每写一块报告一次进度。
-func copyWithProgress(ctx context.Context, dst io.Writer, src io.Reader, total int64, progress func(transferred, total int64), readWhat, writeWhat string) error {
-	buf := make([]byte, 64*1024)
-	var transferred int64
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		n, readErr := src.Read(buf)
-		if n > 0 {
-			if _, err := dst.Write(buf[:n]); err != nil {
-				return fmt.Errorf("写入%s失败: %w", writeWhat, err)
-			}
-			transferred += int64(n)
-			if progress != nil {
-				progress(transferred, total)
-			}
-		}
-		if readErr == io.EOF {
-			return nil
-		}
-		if readErr != nil {
-			return fmt.Errorf("读取%s失败: %w", readWhat, readErr)
+type progressReader struct {
+	ctx         context.Context
+	r           io.Reader
+	total       int64
+	transferred int64
+	progress    func(transferred, total int64)
+}
+
+func (p *progressReader) Read(b []byte) (int, error) {
+	if err := p.ctx.Err(); err != nil {
+		return 0, err
+	}
+	n, err := p.r.Read(b)
+	if n > 0 {
+		p.transferred += int64(n)
+		if p.progress != nil {
+			p.progress(p.transferred, p.total)
 		}
 	}
+	if err == nil {
+		if ctxErr := p.ctx.Err(); ctxErr != nil {
+			return n, ctxErr
+		}
+	}
+	return n, err
+}
+
+type progressWriter struct {
+	ctx         context.Context
+	w           io.Writer
+	total       int64
+	transferred int64
+	progress    func(transferred, total int64)
+}
+
+func (p *progressWriter) Write(b []byte) (int, error) {
+	if err := p.ctx.Err(); err != nil {
+		return 0, err
+	}
+	n, err := p.w.Write(b)
+	if n > 0 {
+		p.transferred += int64(n)
+		if p.progress != nil {
+			p.progress(p.transferred, p.total)
+		}
+	}
+	if err == nil {
+		if ctxErr := p.ctx.Err(); ctxErr != nil {
+			return n, ctxErr
+		}
+	}
+	return n, err
+}
+
+// copyWithProgress 走 io.Copy 触发 sftp.File 的 WriteTo/ReadFrom 并发流水线，并在 ctx 取消时关闭 cancelCloser 中断阻塞 I/O。
+func copyWithProgress(ctx context.Context, dst io.Writer, src io.Reader, cancelCloser io.Closer, total int64, progress func(transferred, total int64), readWhat, writeWhat string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	stop := context.AfterFunc(ctx, func() {
+		if cancelCloser != nil {
+			_ = cancelCloser.Close()
+		}
+	})
+	defer stop()
+
+	// 包装非 sftp.File 一侧（或无 ReaderFrom/WriterTo 侧），保留 sftp 侧的 ReadFrom/WriteTo 并发流水线。
+	if _, isSFTP := src.(*sftp.File); isSFTP {
+		dst = &progressWriter{ctx: ctx, w: dst, total: total, progress: progress}
+	} else {
+		src = &progressReader{ctx: ctx, r: src, total: total, progress: progress}
+	}
+	_, err := io.Copy(dst, src)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	if err != nil {
+		return fmt.Errorf("传输%s到%s失败: %w", readWhat, writeWhat, err)
+	}
+	return nil
 }
 
 // Download 把远程文件流式下载到 localPath，目标已有同名文件时覆盖
@@ -146,7 +227,7 @@ func (f *Files) download(ctx context.Context, remotePath, localPath string, prog
 			os.Remove(tmp.Name())
 		}
 	}()
-	if err = copyWithProgress(ctx, tmp, src, stat.Size(), progress, "远程文件", "本地文件"); err != nil {
+	if err = copyWithProgress(ctx, tmp, src, src, stat.Size(), progress, "远程文件", "本地文件"); err != nil {
 		return err
 	}
 	if err = tmp.Close(); err != nil {
@@ -191,13 +272,27 @@ func (f *Files) UploadOwned(ctx context.Context, localPath, remotePath string, o
 	if err != nil {
 		return nil, fmt.Errorf("获取本地文件信息失败: %w", err)
 	}
+	return f.uploadReader(ctx, src, stat.Size(), remotePath, 0, owner, progress)
+}
+
+func randomHexSuffix() string {
+	var b [6]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+func (f *Files) uploadReader(ctx context.Context, src io.Reader, total int64, remotePath string, mode fs.FileMode, owner *FileOwner, progress func(transferred, total int64)) (chownErr, err error) {
 	var prevPerm fs.FileMode
 	var hasPrevPerm bool
-	if existing, lstatErr := f.client.Lstat(remotePath); lstatErr == nil && existing.Mode().IsRegular() {
-		prevPerm = existing.Mode().Perm()
-		hasPrevPerm = true
+	var targetExists bool
+	if existing, lstatErr := f.client.Lstat(remotePath); lstatErr == nil {
+		targetExists = true
+		if existing.Mode().IsRegular() {
+			prevPerm = existing.Mode().Perm()
+			hasPrevPerm = true
+		}
 	}
-	part := remotePath + ".serval-part"
+	part := remotePath + ".serval-part-" + randomHexSuffix()
 	dst, err := f.client.Create(part)
 	if err != nil {
 		return nil, fmt.Errorf("创建远程文件失败: %w", err)
@@ -208,7 +303,15 @@ func (f *Files) UploadOwned(ctx context.Context, localPath, remotePath string, o
 			f.client.Remove(part)
 		}
 	}()
-	if err = copyWithProgress(ctx, dst, src, stat.Size(), progress, "本地文件", "远程文件"); err != nil {
+	// 在写入敏感内容前先收紧权限，消除默认 umask 暴露窗口。
+	if mode != 0 {
+		if chErr := f.client.Chmod(part, mode.Perm()); chErr != nil {
+			return nil, fmt.Errorf("设置文件权限失败: %w", chErr)
+		}
+	} else if hasPrevPerm {
+		_ = f.client.Chmod(part, prevPerm)
+	}
+	if err = copyWithProgress(ctx, dst, src, dst, total, progress, "本地文件", "远程文件"); err != nil {
 		return nil, err
 	}
 	if err = dst.Close(); err != nil {
@@ -217,15 +320,23 @@ func (f *Files) UploadOwned(ctx context.Context, localPath, remotePath string, o
 	if owner != nil {
 		chownErr = f.client.Chown(part, owner.UID, owner.GID)
 	}
-	if hasPrevPerm {
-		_ = f.client.Chmod(part, prevPerm)
-	}
 	if err = f.client.PosixRename(part, remotePath); err != nil {
-		// 不支持 posix-rename 扩展的服务器：先删除旧文件再改名。
-		f.client.Remove(remotePath)
-		if err = f.client.Rename(part, remotePath); err != nil {
+		if !targetExists {
+			if rerr := f.client.Rename(part, remotePath); rerr != nil {
+				return chownErr, fmt.Errorf("保存远程文件失败: %w", rerr)
+			}
+			return chownErr, nil
+		}
+		// 服务器不支持 posix-rename 覆盖时，先将旧文件移到备份名，失败则恢复旧文件，绝不直接 Remove 导致新旧双失。
+		bak := remotePath + ".serval-bak-" + randomHexSuffix()
+		if berr := f.client.Rename(remotePath, bak); berr != nil {
 			return chownErr, fmt.Errorf("保存远程文件失败: %w", err)
 		}
+		if rerr := f.client.Rename(part, remotePath); rerr != nil {
+			_ = f.client.Rename(bak, remotePath)
+			return chownErr, fmt.Errorf("保存远程文件失败: %w", rerr)
+		}
+		_ = f.client.Remove(bak)
 	}
 	return chownErr, nil
 }
@@ -265,8 +376,12 @@ func (f *Files) MkdirAllOwned(remotePath string, owner *FileOwner) (chownErr, er
 	var missing []string
 	cur := cleaned
 	for cur != "/" && cur != "." && cur != "" {
-		if _, statErr := f.client.Lstat(cur); statErr == nil {
+		_, statErr := f.client.Lstat(cur)
+		if statErr == nil {
 			break
+		}
+		if !errors.Is(statErr, os.ErrNotExist) {
+			return nil, fmt.Errorf("检查远程目录 %s 失败: %w", cur, statErr)
 		}
 		missing = append(missing, cur)
 		parent := path.Dir(cur)
@@ -510,6 +625,11 @@ func (f *Files) ReadTailLimited(ctx context.Context, remotePath string, limit in
 	if truncated {
 		if nl := bytes.IndexByte(data, '\n'); nl >= 0 && nl+1 < len(data) {
 			data = data[nl+1:]
+		} else {
+			// 若尾部截断落在多字节 UTF-8 字符中间，跳过残缺首字节再校验。
+			for len(data) > 0 && !utf8.RuneStart(data[0]) {
+				data = data[1:]
+			}
 		}
 	}
 	if !utf8.Valid(data) {
@@ -521,36 +641,7 @@ func (f *Files) ReadTailLimited(ctx context.Context, remotePath string, limit in
 // WriteFile 把 data 写回一个普通文本文件。
 // force 为 false 时，远端大小或修改时间（精确到秒）和打开时不一致就返回 ErrRemoteChanged，不写入。
 func (f *Files) WriteFile(ctx context.Context, remotePath string, data []byte, expectSize, expectUnix int64, force bool) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
-		return ErrNotText
-	}
-	info, err := f.client.Lstat(remotePath)
-	if err != nil {
-		return fmt.Errorf("读取远程文件失败: %w", err)
-	}
-	if !info.Mode().IsRegular() {
-		return errors.New("远程路径已经不是普通文件，没有保存")
-	}
-	if !force && (info.Size() != expectSize || info.ModTime().Unix() != expectUnix) {
-		return ErrRemoteChanged
-	}
-	tmp, err := os.CreateTemp("", "serval-edit-*")
-	if err != nil {
-		return fmt.Errorf("创建临时文件失败: %w", err)
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if _, err = tmp.Write(data); err != nil {
-		tmp.Close()
-		return fmt.Errorf("写入临时文件失败: %w", err)
-	}
-	if err = tmp.Close(); err != nil {
-		return fmt.Errorf("写入临时文件失败: %w", err)
-	}
-	return f.Upload(ctx, tmpName, remotePath, nil)
+	return f.WriteOrCreateFile(ctx, remotePath, data, true, expectSize, expectUnix, 0, force)
 }
 
 // WriteOrCreateFile 原子写入或新建远端普通文本文件，支持可选权限设置与乐观锁校验。
@@ -578,28 +669,8 @@ func (f *Files) WriteOrCreateFile(ctx context.Context, remotePath string, data [
 	default:
 		return fmt.Errorf("检查远程文件失败: %w", err)
 	}
-	tmp, err := os.CreateTemp("", "serval-aiwrite-*")
-	if err != nil {
-		return fmt.Errorf("创建临时文件失败: %w", err)
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if _, err = tmp.Write(data); err != nil {
-		tmp.Close()
-		return fmt.Errorf("写入临时文件失败: %w", err)
-	}
-	if err = tmp.Close(); err != nil {
-		return fmt.Errorf("写入临时文件失败: %w", err)
-	}
-	if err = f.Upload(ctx, tmpName, remotePath, nil); err != nil {
-		return err
-	}
-	if mode != 0 {
-		if chErr := f.Chmod(remotePath, mode.Perm()); chErr != nil {
-			return fmt.Errorf("设置文件权限失败: %w", chErr)
-		}
-	}
-	return nil
+	_, err = f.uploadReader(ctx, bytes.NewReader(data), int64(len(data)), remotePath, mode, nil, nil)
+	return err
 }
 
 // ErrLocalExists 表示要把远程目录下载到的本地路径已经存在。调用方应换位置，而不是覆盖。
@@ -614,7 +685,7 @@ func (f *Files) DownloadTree(ctx context.Context, remoteRoot, localRoot string, 
 	if err = ctx.Err(); err != nil {
 		return 0, err
 	}
-	dirs, treeFiles, skippedPaths, err := f.readTree(remoteRoot)
+	dirs, treeFiles, skippedPaths, err := f.readTree(ctx, remoteRoot)
 	if err != nil {
 		return 0, err
 	}
@@ -682,7 +753,10 @@ type treeFile struct {
 }
 
 // readTree 列出远程目录里的子目录和普通文件。符号链接和特殊文件放进 skipped，不跟随。
-func (f *Files) readTree(remoteRoot string) (dirs []string, files []treeFile, skipped []string, err error) {
+func (f *Files) readTree(ctx context.Context, remoteRoot string) (dirs []string, files []treeFile, skipped []string, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, nil, err
+	}
 	info, err := f.client.Lstat(remoteRoot)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("读取 %s 失败: %w", remoteRoot, err)
@@ -695,6 +769,9 @@ func (f *Files) readTree(remoteRoot string) (dirs []string, files []treeFile, sk
 	}
 	var walk func(rel string) error
 	walk = func(rel string) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		full := remoteRoot
 		if rel != "" {
 			full = path.Join(remoteRoot, rel)

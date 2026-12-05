@@ -140,6 +140,10 @@ func dialHTTPConnect(ctx context.Context, d *net.Dialer, p *Proxy, addr string) 
 	}
 	// SSH 服务器一连上就会发送版本标识，它可能已经和响应头一起被读进了缓冲区，
 	// 不能丢掉，所以后续读取先从缓冲区取。
+	if !stop() && ctx.Err() != nil {
+		conn.Close()
+		return nil, ctx.Err()
+	}
 	return &bufferedConn{Conn: conn, r: br}, nil
 }
 
@@ -148,4 +152,12 @@ type bufferedConn struct {
 	r *bufio.Reader
 }
 
-func (c *bufferedConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+func (c *bufferedConn) Read(p []byte) (int, error) {
+	if c.r != nil {
+		if c.r.Buffered() > 0 {
+			return c.r.Read(p)
+		}
+		c.r = nil
+	}
+	return c.Conn.Read(p)
+}
