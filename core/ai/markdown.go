@@ -43,16 +43,20 @@ type InlineKind uint8
 const (
 	SpanPlain InlineKind = iota
 	SpanBold
+	SpanItalic
+	SpanStrike
 	SpanCode
+	SpanLink
 )
 
-// InlineSpan 表示行内加粗或行内代码片段。
+// InlineSpan 表示行内富文本片段（加粗、斜体、删除线、代码或链接）。
 type InlineSpan struct {
 	Kind InlineKind
 	Text string
+	URL  string
 }
 
-var mdParser = goldmark.New(goldmark.WithExtensions(extension.Table)).Parser()
+var mdParser = goldmark.New(goldmark.WithExtensions(extension.Table, extension.Strikethrough)).Parser()
 
 // ParseMarkdown 基于 goldmark（CommonMark + GFM Table）将模型输出的 Markdown 文本解析为结构化块。
 func ParseMarkdown(input string) []MarkdownBlock {
@@ -204,15 +208,19 @@ func ParseInlineMarkdown(s string) []InlineSpan {
 	doc := mdParser.Parse(text.NewReader(src))
 
 	var spans []InlineSpan
-	push := func(kind InlineKind, txt string) {
+	push := func(kind InlineKind, txt string, linkURL ...string) {
 		if txt == "" {
 			return
+		}
+		u := ""
+		if len(linkURL) > 0 {
+			u = linkURL[0]
 		}
 		if kind == SpanPlain && len(spans) > 0 && spans[len(spans)-1].Kind == SpanPlain {
 			spans[len(spans)-1].Text += txt
 			return
 		}
-		spans = append(spans, InlineSpan{Kind: kind, Text: txt})
+		spans = append(spans, InlineSpan{Kind: kind, Text: txt, URL: u})
 	}
 
 	_ = ast.Walk(doc, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
@@ -228,6 +236,21 @@ func ParseInlineMarkdown(s string) []InlineSpan {
 				push(SpanBold, collectPlainInlineText(n, src))
 				return ast.WalkSkipChildren, nil
 			}
+			if n.Level == 1 {
+				push(SpanItalic, collectPlainInlineText(n, src))
+				return ast.WalkSkipChildren, nil
+			}
+		case *east.Strikethrough:
+			push(SpanStrike, collectPlainInlineText(n, src))
+			return ast.WalkSkipChildren, nil
+		case *ast.Link:
+			txt := collectPlainInlineText(n, src)
+			dest := string(n.Destination)
+			if txt == "" {
+				txt = dest
+			}
+			push(SpanLink, txt, dest)
+			return ast.WalkSkipChildren, nil
 		case *ast.Text:
 			push(SpanPlain, string(n.Segment.Value(src)))
 			if n.SoftLineBreak() {
@@ -236,7 +259,8 @@ func ParseInlineMarkdown(s string) []InlineSpan {
 		case *ast.String:
 			push(SpanPlain, string(n.Value))
 		case *ast.AutoLink:
-			push(SpanPlain, string(n.URL(src)))
+			u := string(n.URL(src))
+			push(SpanLink, u, u)
 			return ast.WalkSkipChildren, nil
 		}
 		return ast.WalkContinue, nil

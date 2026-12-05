@@ -4458,6 +4458,146 @@ func (msgs Messages) AiModeAuto() string {
 	return Catalog.Format(msgs.locale, "aiModeAuto", nil)
 }
 
+// AiDenyWithFeedback says "拒绝并说明"
+// in the language the app shows.
+func AiDenyWithFeedback() string { return In(i18n.Locale()).AiDenyWithFeedback() }
+
+// AiDenyWithFeedback says "拒绝并说明"
+// in the language of msgs.
+func (msgs Messages) AiDenyWithFeedback() string {
+	return Catalog.Format(msgs.locale, "aiDenyWithFeedback", nil)
+}
+
+// AiExpandDiff says "放大审阅"
+// in the language the app shows.
+func AiExpandDiff() string { return In(i18n.Locale()).AiExpandDiff() }
+
+// AiExpandDiff says "放大审阅"
+// in the language of msgs.
+func (msgs Messages) AiExpandDiff() string {
+	return Catalog.Format(msgs.locale, "aiExpandDiff", nil)
+}
+
+// AiRollback says "回滚修改"
+// in the language the app shows.
+func AiRollback() string { return In(i18n.Locale()).AiRollback() }
+
+// AiRollback says "回滚修改"
+// in the language of msgs.
+func (msgs Messages) AiRollback() string {
+	return Catalog.Format(msgs.locale, "aiRollback", nil)
+}
+
+// AiRolledBack says "已回滚修改"
+// in the language the app shows.
+func AiRolledBack() string { return In(i18n.Locale()).AiRolledBack() }
+
+// AiRolledBack says "已回滚修改"
+// in the language of msgs.
+func (msgs Messages) AiRolledBack() string {
+	return Catalog.Format(msgs.locale, "aiRolledBack", nil)
+}
+
+// AiExportReport says "导出排查报告"
+// in the language the app shows.
+func AiExportReport() string { return In(i18n.Locale()).AiExportReport() }
+
+// AiExportReport says "导出排查报告"
+// in the language of msgs.
+func (msgs Messages) AiExportReport() string {
+	return Catalog.Format(msgs.locale, "aiExportReport", nil)
+}
+
+// AiSaveAsSnippet says "存为片段"
+// in the language the app shows.
+func AiSaveAsSnippet() string { return In(i18n.Locale()).AiSaveAsSnippet() }
+
+// AiSaveAsSnippet says "存为片段"
+// in the language of msgs.
+func (msgs Messages) AiSaveAsSnippet() string {
+	return Catalog.Format(msgs.locale, "aiSaveAsSnippet", nil)
+}
+
+// AiCopyOutput says "复制输出"
+// in the language the app shows.
+func AiCopyOutput() string { return In(i18n.Locale()).AiCopyOutput() }
+
+// AiCopyOutput says "复制输出"
+// in the language of msgs.
+func (msgs Messages) AiCopyOutput() string {
+	return Catalog.Format(msgs.locale, "aiCopyOutput", nil)
+}
+
+// AiViewFullOutput says "查看完整输出"
+// in the language the app shows.
+func AiViewFullOutput() string { return In(i18n.Locale()).AiViewFullOutput() }
+
+// AiViewFullOutput says "查看完整输出"
+// in the language of msgs.
+func (msgs Messages) AiViewFullOutput() string {
+	return Catalog.Format(msgs.locale, "aiViewFullOutput", nil)
+}
+
+// AiForkChat says "从此分叉会话"
+// in the language the app shows.
+func AiForkChat() string { return In(i18n.Locale()).AiForkChat() }
+
+// AiForkChat says "从此分叉会话"
+// in the language of msgs.
+func (msgs Messages) AiForkChat() string {
+	return Catalog.Format(msgs.locale, "aiForkChat", nil)
+}
+
+// AiInlineGenerate says "生成"
+// in the language the app shows.
+func AiInlineGenerate() string { return In(i18n.Locale()).AiInlineGenerate() }
+
+// AiInlineGenerate says "生成"
+// in the language of msgs.
+func (msgs Messages) AiInlineGenerate() string {
+	return Catalog.Format(msgs.locale, "aiInlineGenerate", nil)
+}
+
+// AiInlineInsert says "填入终端"
+// in the language the app shows.
+func AiInlineInsert() string { return In(i18n.Locale()).AiInlineInsert() }
+
+// AiInlineInsert says "填入终端"
+// in the language of msgs.
+func (msgs Messages) AiInlineInsert() string {
+	return Catalog.Format(msgs.locale, "aiInlineInsert", nil)
+}
+
+// AiPlanTitle says "执行计划"
+// in the language the app shows.
+func AiPlanTitle() string { return In(i18n.Locale()).AiPlanTitle() }
+
+// AiPlanTitle says "执行计划"
+// in the language of msgs.
+func (msgs Messages) AiPlanTitle() string {
+	return Catalog.Format(msgs.locale, "aiPlanTitle", nil)
+}
+
+// AiRegenerate says "重新生成"
+// in the language the app shows.
+func AiRegenerate() string { return In(i18n.Locale()).AiRegenerate() }
+
+// AiRegenerate says "重新生成"
+// in the language of msgs.
+func (msgs Messages) AiRegenerate() string {
+	return Catalog.Format(msgs.locale, "aiRegenerate", nil)
+}
+
+// AiGoSettings says "前往配置模型"
+// in the language the app shows.
+func AiGoSettings() string { return In(i18n.Locale()).AiGoSettings() }
+
+// AiGoSettings says "前往配置模型"
+// in the language of msgs.
+func (msgs Messages) AiGoSettings() string {
+	return Catalog.Format(msgs.locale, "aiGoSettings", nil)
+}
+
 // MonitorTitle says "服务器监控"
 // in the language the app shows.
 func MonitorTitle() string { return In(i18n.Locale()).MonitorTitle() }

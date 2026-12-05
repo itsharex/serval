@@ -256,6 +256,7 @@ func (a *app) paletteItems(query string) []paletteItem {
 	action("code", "代码片段", a.openSnippets)
 	action("arrow-left-right", locales.PortForward(), a.openForwards)
 	actionWithShortcut("sparkles", "AI Agent：切换右侧面板", shortcutText("I"), a.toggleAI)
+	action("sparkles", "AI 行内命令生成", a.openInlineAI)
 	action("refresh-cw", "立即同步", func() { a.syncNow(true) })
 	action("refresh-cw", "检查更新", func() { a.checkForUpdates(true) })
 	actionWithShortcut("settings", locales.PaletteOpenSettings(), shortcutText(","), a.openSettings)

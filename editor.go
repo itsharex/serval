@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"serval/core/ai"
 	"serval/core/sshconn"
 	"serval/design"
 	"serval/locales"
@@ -476,6 +477,19 @@ func (a *app) editorDialog(c *ui.Context, colors design.Colors) {
 					if ed.dirty {
 						chip(c, "未保存", t.Accent, t.Accent.Alpha(0.14))
 					}
+					ui.Button(c.Key("editorAIReviewBtn"), "AI 审查").Height(24).Padding(0, 8).Shrink(0).OnClick(func() {
+						path := ed.path
+						content := ed.buf.String()
+						ed.open = false
+						a.openAI()
+						if !a.local.DisableAIRedact {
+							content, _ = ai.RedactSecrets(content)
+						}
+						if len(content) > 6000 {
+							content = content[:6000] + "\n...[已截断]"
+						}
+						a.ai.query = fmt.Sprintf("请审查以下配置文件并指出潜在风险或改进建议（路径：%s）：\n\n```\n%s\n```", path, content)
+					})
 				})
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 					tooltipIfTruncated(

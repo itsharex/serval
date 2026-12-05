@@ -156,6 +156,7 @@ func (a *app) shortcuts(c *ui.Context) {
 	}
 	c.OnShortcut(mods, ui.KeyK, a.openPalette)
 	c.OnShortcut(mods, ui.KeyI, a.toggleAI)
+	c.OnShortcut(mods|ui.Shift, ui.KeyI, a.openInlineAI)
 	c.OnShortcut(mods, ui.KeyBackslash, func() { a.sidebarOpen = !a.sidebarOpen })
 	c.OnShortcut(mods, ui.KeyJ, a.toggleFiles)
 	c.OnShortcut(mods, ui.KeyComma, func() {
@@ -894,7 +895,13 @@ func (a *app) tabBar(c *ui.Context, colors design.Colors) {
 		if a.ai.open {
 			aiBtn.Background(c.Theme().Accent.Alpha(0.14))
 		}
-		if a.hasRunningAI() {
+		_, globalWaiting, _ := a.aiGlobalPendingCount()
+		if globalWaiting > 0 {
+			aiBtn.Children(func() {
+				ui.Box(c).Size(7, 7).Radius(4).Background(colors.Danger).
+					Absolute().Top(2).Right(2).PassThrough().AccessHidden(true)
+			})
+		} else if a.hasRunningAI() {
 			aiBtn.Children(func() {
 				loading.Pulse(c, loading.Options{Size: 8, Color: c.Theme().Accent}).
 					Absolute().Top(2).Right(2).PassThrough().AccessHidden(true)
@@ -1062,6 +1069,11 @@ func (a *app) tabItem(c *ui.Context, colors design.Colors, i int, t *tab, tabs [
 				color = theme.Text
 			}
 			ui.Text(c, title).TextColor(color).FontWeight(500).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
+			if tabRun, tabWait := a.aiTabActivity(t.id); tabWait {
+				ui.Box(c).Size(6, 6).Radius(3).Background(colors.Danger).Shrink(0)
+			} else if tabRun {
+				ui.Box(c).Size(6, 6).Radius(3).Background(theme.Accent).Shrink(0)
+			}
 		}).OnClick(func() {
 			if idx := slices.Index(a.tabs, t); idx >= 0 {
 				a.active = idx
@@ -1178,6 +1190,9 @@ func (a *app) workspace(c *ui.Context, colors design.Colors) {
 					})
 				}
 				a.paneView(c, colors, t, t.root)
+				if a.aiInline.open {
+					a.aiInlineOverlay(c, colors)
+				}
 				if !hasFiles && t.floatingQueue && len(t.transfers) > 0 {
 					a.floatingTransferQueue(c, colors, t, aiW, hasAI)
 				}
@@ -2054,6 +2069,25 @@ func (a *app) paneMonitorMetrics(c *ui.Context, colors design.Colors, t *tab, p 
 			})
 		}
 	}).OnClick(func() { p.monitorPopoverOpen = !p.monitorPopoverOpen })
+
+	var diskPercent float32
+	if s.DiskTotalBytes > 0 {
+		diskPercent = float32(s.DiskUsedBytes) * 100.0 / float32(s.DiskTotalBytes)
+	}
+	if (s.HasCPU && s.CPUPercent >= 85) || memPercent >= 85 || diskPercent >= 90 {
+		aiDiagBtn := ui.ButtonBase(c.Key(fmt.Sprintf("monitorAIDiag:%d", p.id))).Label("AI 排查高负载").
+			Tooltip("检测到资源高负载，点击用 AI 排查根因").Height(20).Padding(0, 6).Radius(design.RadiusChip).
+			Background(colors.DangerSoft).Shrink(0).OnClick(func() {
+			a.openAI()
+			a.attachAIContext("monitor")
+			a.attachAIContext("host")
+			a.startAgentRun("排查高负载根因", "当前服务器监控指标出现高负载告警，请结合监控指标与实时进程/磁盘占用排查根因并给出优化建议。", a.ai.attachedContexts, "")
+			a.ai.attachedContexts = nil
+		})
+		aiDiagBtn.Children(func() {
+			ui.Text(c, "AI 排查").FontSize(design.TextSmall - 1).FontWeight(600).TextColor(colors.Danger).NoWrap()
+		})
+	}
 
 	ui.Popover(c, anchor, &p.monitorPopoverOpen, func() {
 		ui.Column(c).Width(240).Padding(12).Gap(8).Children(func() {

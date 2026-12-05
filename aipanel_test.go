@@ -2674,3 +2674,220 @@ func TestAISecurityVaultBlockSensitiveReadAndFreshCopyExplain(t *testing.T) {
 		t.Fatalf("expected sensitive .env read to be blocked in observer mode, got isErr=%v out=%q", r2.isErr, r2.out)
 	}
 }
+
+
+func TestAIPhase2ApprovalFeedbackDiffAndFileRollback(t *testing.T) {
+	var seenFeedback bool
+	step := 0
+	tmpFile := filepath.Join(t.TempDir(), "app.conf")
+	_ = os.WriteFile(tmpFile, []byte("port=8080\nmode=dev\n"), 0644)
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []ai.Message `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		for _, m := range req.Messages {
+			if m.Role == "tool" && strings.Contains(m.Content, "请只改端口") {
+				seenFeedback = true
+			}
+		}
+		step++
+		w.Header().Set("Content-Type", "application/json")
+		switch step {
+		case 1:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{
+					"message": map[string]any{
+						"role": "assistant",
+						"tool_calls": []map[string]any{{
+							"id":   "s1",
+							"type": "function",
+							"function": map[string]string{
+								"name":      "ssh_exec",
+								"arguments": `{"command":"echo restart","reason":"重启服务"}`,
+							},
+						}},
+					},
+				}},
+			})
+		case 2:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{
+					"message": map[string]any{
+						"role": "assistant",
+						"tool_calls": []map[string]any{{
+							"id":   "s2",
+							"type": "function",
+							"function": map[string]string{
+								"name":      "sftp_write",
+								"arguments": fmt.Sprintf(`{"path":%q,"content":"port=9090\nmode=dev\n","reason":"更新端口"}`, tmpFile),
+							},
+						}},
+					},
+				}},
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{
+					"message": map[string]any{"role": "assistant", "content": "已按反馈完成修改"},
+				}},
+			})
+		}
+	}))
+	defer ts.Close()
+
+	h := newHarness(t)
+	h.a.settings.AIBaseURL = ts.URL
+	h.a.settings.AIModel = "gpt-4o"
+	h.a.setAIKey("test-sk")
+	h.a.openLocalTerminal()
+	h.a.openAI()
+	h.a.ai.mode = aiModeConfirm
+	h.a.ai.query = "调整配置"
+	h.a.runAIGenerate()
+
+	// 1. 拒绝并附带说明
+	h.pump("等待执行审批卡片", func() bool {
+		return h.a.ai.pendingApproval != nil && h.tt.HasText("拒绝并说明")
+	})
+	h.click("拒绝并说明")
+	h.tt.Frame()
+	h.a.ai.pendingApproval.denyFeedback = "请只改端口"
+	h.click("提交拒绝")
+
+	// 2. 第二步弹出 sftp_write Diff 审批卡片并展示 +1 / -1
+	h.pump("等待 Diff 审批卡片", func() bool {
+		return h.a.ai.pendingApproval != nil && h.a.ai.pendingApproval.diff != "" && h.tt.HasText("允许写入")
+	})
+	if !h.tt.HasText("+1 / -1") {
+		t.Fatalf("期望 Diff 审批卡片显示 +1 / -1 统计，实际=%q", h.tt.Texts())
+	}
+	h.click("允许写入")
+
+	h.pump("等待整轮完成", func() bool {
+		return !h.a.ai.loading && len(h.a.ai.turns) == 1 && !h.a.ai.turns[0].running
+	})
+	if !seenFeedback {
+		t.Fatalf("期望模型收到拒绝补充反馈")
+	}
+	gotAfterWrite, _ := os.ReadFile(tmpFile)
+	if !strings.Contains(string(gotAfterWrite), "port=9090") {
+		t.Fatalf("期望写入生效，实际=%q", string(gotAfterWrite))
+	}
+
+	// 3. 点击工具卡片「回滚修改」恢复原文件
+	h.click("回滚修改")
+	h.tt.Frame()
+	h.click("确认回滚")
+	h.pump("等待回滚完成", func() bool {
+		return h.tt.HasText("已回滚修改")
+	})
+	gotAfterRollback, _ := os.ReadFile(tmpFile)
+	if string(gotAfterRollback) != "port=8080\nmode=dev\n" {
+		t.Fatalf("期望回滚恢复原文件内容，实际=%q", string(gotAfterRollback))
+	}
+}
+
+func TestAIPhase2ToolGroupingQueuePinForkExportAndInline(t *testing.T) {
+	var reqCount atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := reqCount.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "/chat/completions") {
+			var req struct {
+				Messages []ai.Message `json:"messages"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			// 行内命令生成请求
+			if len(req.Messages) > 0 && strings.Contains(req.Messages[0].Content, "终端行内命令生成器") {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"choices": []map[string]any{{
+						"message": map[string]string{"content": `{"command":"df -h","explanation":"查看磁盘空间"}`},
+					}},
+				})
+				return
+			}
+			// 第一轮第 1 步并发 3 个只读工具触发归组折叠
+			if n == 1 {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"choices": []map[string]any{{
+						"message": map[string]any{
+							"role": "assistant",
+							"tool_calls": []map[string]any{
+								{"id": "g1", "type": "function", "function": map[string]string{"name": "host_info", "arguments": "{}"}},
+								{"id": "g2", "type": "function", "function": map[string]string{"name": "terminal_read", "arguments": "{}"}},
+								{"id": "g3", "type": "function", "function": map[string]string{"name": "sftp_list", "arguments": "{}"}},
+							},
+						},
+					}},
+				})
+				return
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{
+				"message": map[string]any{"role": "assistant", "content": fmt.Sprintf("第 %d 次响应完成", n)},
+			}},
+		})
+	}))
+	defer ts.Close()
+
+	h := newHarness(t)
+	exportPath := filepath.Join(t.TempDir(), "report.md")
+	h.a.chooseSavePath = func(string) (string, error) { return exportPath, nil }
+	h.a.settings.AIBaseURL = ts.URL
+	h.a.settings.AIModel = "gpt-4o"
+	h.a.setAIKey("test-sk")
+	h.a.openLocalTerminal()
+	h.a.openAI()
+
+	// 1. 发起第 1 轮并在运行中排队第 2 轮
+	h.a.ai.query = "检查当前状态"
+	h.a.runAIGenerate()
+	h.a.ai.query = "接着总结"
+	h.a.submitAIInput()
+
+	h.pump("等待队列两轮全部完成", func() bool {
+		return !h.a.ai.loading && len(h.a.ai.turns) == 2 && !h.a.ai.turns[1].running && len(h.a.ai.queuedPrompts) == 0
+	})
+	if !h.tt.HasText("已完成 3 项只读探测") {
+		t.Fatalf("期望连续 3 个只读工具自动归组折叠，texts=%q", h.tt.Texts())
+	}
+
+	// 2. 导出排查报告 Markdown
+	h.a.exportAIConversationMarkdown()
+	h.pump("等待报告导出写盘", func() bool {
+		_, err := os.Stat(exportPath)
+		return err == nil
+	})
+	mdBytes, _ := os.ReadFile(exportPath)
+	if !strings.Contains(string(mdBytes), "检查当前状态") {
+		t.Fatalf("导出报告缺少对话内容: %s", string(mdBytes))
+	}
+
+	// 3. 置顶与分叉会话
+	origID := h.a.ai.convID
+	h.a.togglePinAIConversation(origID)
+	if !h.a.ai.convPinned {
+		t.Fatalf("期望会话置顶成功")
+	}
+	h.a.forkAIConversationAt(0)
+	if h.a.ai.convID == origID || len(h.a.ai.turns) != 1 {
+		t.Fatalf("期望分叉生成新会话且仅含第 1 轮，convID=%q turns=%d", h.a.ai.convID, len(h.a.ai.turns))
+	}
+
+	// 4. 终端行内快捷 AI 浮条
+	h.a.openInlineAI()
+	h.tt.Frame()
+	h.a.aiInline.query = "看磁盘"
+	h.a.runInlineAI()
+	h.pump("等待行内命令生成", func() bool {
+		return !h.a.aiInline.loading && h.a.aiInline.command == "df -h"
+	})
+	h.click("填入终端")
+	h.tt.Frame()
+	if h.a.aiInline.open {
+		t.Fatalf("填入终端后应关闭行内浮条")
+	}
+}

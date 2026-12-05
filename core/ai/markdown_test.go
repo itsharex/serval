@@ -52,15 +52,22 @@ func TestParseMarkdown(t *testing.T) {
 		t.Fatalf("unexpected inline spans: %+v", spans)
 	}
 
-	// CommonMark 行内嵌套反引号与链接边界用例
-	nested := ParseInlineMarkdown("使用 `` echo `uname` `` 或查看 [文档](https://example.com)")
-	var sawNestedCode bool
+	// CommonMark 行内嵌套反引号与链接/斜体/删除线边界用例
+	nested := ParseInlineMarkdown("使用 `` echo `uname` `` 或 *斜体* ~~旧配置~~ 查看 [文档](https://example.com)")
+	var sawNestedCode, sawItalic, sawStrike, sawLink bool
 	for _, sp := range nested {
-		if sp.Kind == SpanCode && sp.Text == "echo `uname`" {
+		switch {
+		case sp.Kind == SpanCode && sp.Text == "echo `uname`":
 			sawNestedCode = true
+		case sp.Kind == SpanItalic && sp.Text == "斜体":
+			sawItalic = true
+		case sp.Kind == SpanStrike && sp.Text == "旧配置":
+			sawStrike = true
+		case sp.Kind == SpanLink && sp.Text == "文档" && sp.URL == "https://example.com":
+			sawLink = true
 		}
 	}
-	if !sawNestedCode {
-		t.Fatalf("expected CommonMark nested backtick code span, got %+v", nested)
+	if !sawNestedCode || !sawItalic || !sawStrike || !sawLink {
+		t.Fatalf("expected nested code, italic, strike, link; got %+v", nested)
 	}
 }

@@ -5,8 +5,10 @@ import (
 	"container/list"
 	"context"
 	"fmt"
+	"io/fs"
 	"maps"
 	"math"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +16,8 @@ import (
 	"unicode/utf8"
 
 	"serval/core/ai"
+	"serval/core/hosts"
+	"serval/core/sshconn"
 	"serval/core/vault"
 	"serval/design"
 	"serval/locales"
@@ -33,6 +37,16 @@ const (
 	toolDenied
 )
 
+type aiFileRollback struct {
+	Path       string
+	Existed    bool
+	Before     string
+	IsLocal    bool
+	TabID      int
+	Mode       fs.FileMode
+	RolledBack bool
+}
+
 type aiToolRecord struct {
 	ID            string
 	Name          string
@@ -42,6 +56,7 @@ type aiToolRecord struct {
 	Status        aiToolStatus
 	Expanded      bool
 	RedactedCount int
+	Rollback      *aiFileRollback
 	StartedAt     time.Time
 }
 
@@ -106,6 +121,8 @@ type aiApproval struct {
 	production      bool
 	riskReasons     []string
 	suspiciousChars bool
+	showDenyInput   bool
+	denyFeedback    string
 	answer          chan aiApprovalDecision
 	scroll          ui.ScrollState
 }
@@ -129,6 +146,7 @@ type aiPlanStep struct {
 type aiConversation struct {
 	ID                  string
 	Title               string
+	Pinned              bool
 	CreatedAt           time.Time
 	UpdatedAt           time.Time
 	Turns               []aiTurn
@@ -144,6 +162,8 @@ type aiConversation struct {
 	Err                 string
 	ContextError        string
 	Attached            []string
+	QueuedPrompts       []string
+	InputHistory        []string
 	PendingApproval     *aiApproval
 	OutputStore         *ai.ToolOutputStore
 	SessionAllowedProgs map[string]bool
@@ -185,6 +205,7 @@ type aiChatRecord struct {
 	ID          string        `json:"id"`
 	Scope       string        `json:"scope"`
 	Title       string        `json:"title"`
+	Pinned      bool          `json:"pinned,omitempty"`
 	CreatedAt   time.Time     `json:"createdAt"`
 	UpdatedAt   time.Time     `json:"updatedAt"`
 	Turns       []aiSavedTurn `json:"turns,omitempty"`
@@ -214,15 +235,20 @@ type aiPanel struct {
 	targetOS     string
 
 	// 会话管理：每个终端可保存多条历史对话并自由新开或切换
-	convID      string
-	convTitle   string
-	convCreated time.Time
-	convs       []*aiConversation
-	showHistory bool
-	convSeq     int
+	convID        string
+	convTitle     string
+	convPinned    bool
+	convCreated   time.Time
+	convs         []*aiConversation
+	showHistory   bool
+	historySearch string
+	convSeq       int
 
-	// @ 上下文引用与 / 快捷命令浮层状态
-	attachedContexts []string // "terminal", "host", "sftp", "clipboard"
+	// @ 上下文引用、/ 快捷命令、队列与输入历史
+	attachedContexts []string // "terminal", "host", "sftp", "clipboard", "snippets", "monitor"
+	queuedPrompts    []string
+	inputHistory     []string
+	inputHistIdx     int
 	showMentions     bool
 	showSlash        bool
 	popupIdx         int
@@ -237,6 +263,18 @@ type aiPanel struct {
 	// 结构化执行计划（Plan / Todo）
 	plan         []aiPlanStep
 	planExpanded bool
+
+	// 工具组折叠、完整输出弹窗、Diff 放大弹窗与回滚确认
+	expandedToolGroups map[string]bool
+	fullOutputOpen     bool
+	fullOutputTitle    string
+	fullOutputText     string
+	fullOutputScroll   ui.ScrollState
+	diffModalOpen      bool
+	diffModalTitle     string
+	diffModalText      string
+	diffModalScroll    ui.ScrollState
+	rollbackTool       *aiToolRecord
 
 	// 滚动状态
 	scroll     ui.ScrollState
@@ -260,13 +298,14 @@ func (s *aiPanel) convByID(id string) *aiConversation {
 }
 
 type aiSlashCommand struct {
-	Cmd     string
-	Title   string
-	Desc    string
-	Prompt  string
-	Attach  []string
-	IsClear bool
-	IsNew   bool
+	Cmd       string
+	Title     string
+	Desc      string
+	Prompt    string
+	Attach    []string
+	IsClear   bool
+	IsNew     bool
+	IsCompact bool
 }
 
 var aiSlashCommands = []aiSlashCommand{
@@ -299,6 +338,12 @@ var aiSlashCommands = []aiSlashCommand{
 		Attach: []string{"host"},
 	},
 	{
+		Cmd:       "/compact",
+		Title:     "压缩上下文历史",
+		Desc:      "浓缩较早轮次对话为摘要，释放上下文窗口空间",
+		IsCompact: true,
+	},
+	{
 		Cmd:   "/new",
 		Title: "新开会话",
 		Desc:  "保存当前对话到历史并开启新会话",
@@ -323,6 +368,8 @@ var aiMentionOptions = []aiMentionOption{
 	{ID: "host", Label: "主机信息", Desc: "附加当前主机名、系统、登录用户与工作目录"},
 	{ID: "sftp", Label: "SFTP目录", Desc: "附加当前 SFTP 浏览目录与远端路径"},
 	{ID: "clipboard", Label: "最近复制", Desc: "附加最近一次复制的终端文本"},
+	{ID: "snippets", Label: "代码片段", Desc: "附加已保存的运维代码片段供参考"},
+	{ID: "monitor", Label: "监控指标", Desc: "附加当前实时 CPU、内存、磁盘与负载"},
 }
 
 func (a *app) activeTargetOS() string {
@@ -513,6 +560,7 @@ func (a *app) stopAllAISessions() {
 	a.aiSessions = nil
 	a.aiActiveTabID = 0
 	a.ai = aiPanel{}
+	a.closeInlineAI()
 }
 
 func convTitleFromTurns(turns []aiTurn) string {
@@ -531,6 +579,7 @@ func convTitleFromTurns(turns []aiTurn) string {
 }
 
 func (c *aiConversation) syncFromPanel(s *aiPanel) {
+	c.Pinned = s.convPinned
 	c.Turns = s.turns
 	c.ChatHistory = s.chatHistory
 	c.Plan = s.plan
@@ -544,11 +593,14 @@ func (c *aiConversation) syncFromPanel(s *aiPanel) {
 	c.Err = s.err
 	c.ContextError = s.contextError
 	c.Attached = s.attachedContexts
+	c.QueuedPrompts = s.queuedPrompts
+	c.InputHistory = s.inputHistory
 	c.PendingApproval = s.pendingApproval
 	c.ScrollY = s.scroll.Y
 }
 
 func (s *aiPanel) syncFromConv(c *aiConversation) {
+	s.convPinned = c.Pinned
 	s.turns = c.Turns
 	s.chatHistory = c.ChatHistory
 	s.plan = c.Plan
@@ -562,6 +614,8 @@ func (s *aiPanel) syncFromConv(c *aiConversation) {
 	s.err = c.Err
 	s.contextError = c.ContextError
 	s.attachedContexts = c.Attached
+	s.queuedPrompts = c.QueuedPrompts
+	s.inputHistory = c.InputHistory
 	s.pendingApproval = c.PendingApproval
 }
 
@@ -605,6 +659,7 @@ func loadConversationInto(s *aiPanel, c *aiConversation) {
 	}
 	s.convID = c.ID
 	s.convTitle = c.Title
+	s.convPinned = c.Pinned
 	s.convCreated = c.CreatedAt
 	s.syncFromConv(c)
 	s.scroll.Y = c.ScrollY
@@ -613,6 +668,7 @@ func loadConversationInto(s *aiPanel, c *aiConversation) {
 	s.showSlash = false
 	s.confirmDanger = false
 	s.pendingCmd = ""
+	s.inputHistIdx = len(s.inputHistory)
 }
 
 func resetActiveConversationDraft(s *aiPanel, targetOS string) {
@@ -717,6 +773,12 @@ func sortAIConversations(convs []*aiConversation) {
 		if y == nil {
 			return -1
 		}
+		if x.Pinned != y.Pinned {
+			if x.Pinned {
+				return -1
+			}
+			return 1
+		}
 		if c := y.UpdatedAt.Compare(x.UpdatedAt); c != 0 {
 			return c
 		}
@@ -798,6 +860,7 @@ func conversationToRecord(scope string, c *aiConversation) aiChatRecord {
 		ID:          c.ID,
 		Scope:       scope,
 		Title:       c.Title,
+		Pinned:      c.Pinned,
 		CreatedAt:   c.CreatedAt,
 		UpdatedAt:   c.UpdatedAt,
 		Turns:       turns,
@@ -849,6 +912,7 @@ func recordToConversation(rec aiChatRecord) *aiConversation {
 	return &aiConversation{
 		ID:           rec.ID,
 		Title:        rec.Title,
+		Pinned:       rec.Pinned,
 		CreatedAt:    rec.CreatedAt,
 		UpdatedAt:    rec.UpdatedAt,
 		Turns:        turns,
@@ -953,6 +1017,7 @@ func (a *app) deletePersistedAIConversation(id string) {
 }
 
 // prunePersistedAIChats 限制独立 AI 分片中会话历史的数量上限（单作用域最多 15 条、全局最多 60 条），避免分片体积无限膨胀。
+// 已置顶的会话豁免自动淘汰。
 func (a *app) prunePersistedAIChats() {
 	const (
 		maxPerScope = 15
@@ -966,6 +1031,9 @@ func (a *app) prunePersistedAIChats() {
 	dropIDs := make(map[string]bool)
 	kept := 0
 	for _, rec := range a.aiChats {
+		if rec.Pinned {
+			continue
+		}
 		scopeCount[rec.Scope]++
 		if scopeCount[rec.Scope] > maxPerScope || kept >= maxTotal {
 			dropIDs[rec.ID] = true
@@ -1174,6 +1242,31 @@ func (a *app) buildAttachedContextBlock(snap aiSessionSnapshot, attached []strin
 				}
 				parts = append(parts, "[附加最近复制内容]\n"+clip)
 			}
+		case "snippets":
+			tags = append(tags, "@代码片段")
+			if len(a.snippets) > 0 {
+				var sb strings.Builder
+				sb.WriteString("[附加已保存代码片段]\n")
+				limit := min(len(a.snippets), 20)
+				for i := 0; i < limit; i++ {
+					sn := a.snippets[i]
+					body := sn.Body
+					if !a.local.DisableAIRedact {
+						body, _ = ai.RedactSecrets(body)
+					}
+					sb.WriteString(fmt.Sprintf("- %s:\n%s\n", sn.Name, body))
+				}
+				parts = append(parts, strings.TrimSpace(sb.String()))
+			}
+		case "monitor":
+			tags = append(tags, "@监控指标")
+			st := snap.monitorStats
+			if st.HasCPU || st.MemTotalBytes > 0 || st.DiskTotalBytes > 0 {
+				parts = append(parts, fmt.Sprintf("[附加实时监控指标]\nCPU=%.1f%% 内存=%s/%s 根分区=%s/%s Load1=%.2f 网络Rx=%s Tx=%s",
+					st.CPUPercent, formatBytes(st.MemUsedBytes), formatBytes(st.MemTotalBytes),
+					formatBytes(st.DiskUsedBytes), formatBytes(st.DiskTotalBytes),
+					st.Load1, formatRate(st.NetRxBytesPerSec), formatRate(st.NetTxBytesPerSec)))
+			}
 		}
 	}
 	if extraErr != "" && !seen["terminal"] {
@@ -1211,6 +1304,13 @@ func (a *app) runAIGenerate() {
 	if query == "" {
 		return
 	}
+	if len(a.ai.inputHistory) == 0 || a.ai.inputHistory[len(a.ai.inputHistory)-1] != query {
+		a.ai.inputHistory = append(a.ai.inputHistory, query)
+		if len(a.ai.inputHistory) > 50 {
+			a.ai.inputHistory = a.ai.inputHistory[len(a.ai.inputHistory)-50:]
+		}
+	}
+	a.ai.inputHistIdx = len(a.ai.inputHistory)
 	a.startAgentRun(query, query, a.ai.attachedContexts, "")
 	a.ai.query = ""
 	a.ai.attachedContexts = nil
@@ -1580,6 +1680,19 @@ func (a *app) startAgentRunAt(displayQuery, promptText string, attached []string
 				}
 				finishConversationTurn(c, turnIdx, userContent, res)
 				a.persistAIConversation(targetTabID, c)
+				if sess := a.aiSessionForTab(targetTabID); sess != nil {
+					var nextPrompt string
+					if len(c.QueuedPrompts) > 0 {
+						nextPrompt = c.QueuedPrompts[0]
+						c.QueuedPrompts = c.QueuedPrompts[1:]
+						if sess.convID == targetConvID {
+							sess.queuedPrompts = c.QueuedPrompts
+						}
+					}
+					if nextPrompt != "" && targetTabID == a.aiActiveTabID && sess.convID == targetConvID {
+						a.startAgentRun(nextPrompt, nextPrompt, nil, "")
+					}
+				}
 			})
 		})
 	}()
@@ -1719,11 +1832,24 @@ func (a *app) insertCommandToTerminal(cmd string) {
 
 func (a *app) submitAIInput() {
 	a.syncAITab()
+	q := strings.TrimSpace(a.ai.query)
 	if a.ai.loading {
-		a.toast(ui.Toast{Title: "AI 正在回复中，请等待完成或点击「停止」"})
+		if q == "" {
+			a.toast(ui.Toast{Title: "AI 正在回复中，请等待完成或点击「停止」"})
+			return
+		}
+		if len(a.ai.queuedPrompts) >= 5 {
+			a.toast(ui.Toast{Title: "待发送队列已满（最多 5 条）"})
+			return
+		}
+		a.ai.queuedPrompts = append(a.ai.queuedPrompts, q)
+		if c := a.ai.convByID(a.ai.convID); c != nil {
+			c.QueuedPrompts = a.ai.queuedPrompts
+		}
+		a.ai.query = ""
+		a.toast(ui.Toast{Title: "已加入待发送队列，当前轮次完成后自动发送"})
 		return
 	}
-	q := strings.TrimSpace(a.ai.query)
 	if strings.HasPrefix(q, "/") {
 		for _, sc := range aiSlashCommands {
 			if strings.EqualFold(q, sc.Cmd) {
@@ -1750,11 +1876,337 @@ func (a *app) runSlashCommand(sc aiSlashCommand) {
 		a.clearAIChat()
 		return
 	}
+	if sc.IsCompact {
+		a.compactCurrentAIConversation()
+		return
+	}
 	for _, att := range sc.Attach {
 		a.attachAIContext(att)
 	}
 	a.startAgentRun(sc.Cmd+" · "+sc.Title, sc.Prompt, a.ai.attachedContexts, "")
 	a.ai.attachedContexts = nil
+}
+
+func (a *app) aiTabActivity(tabID int) (running, waiting bool) {
+	checkPanel := func(s *aiPanel) {
+		if s == nil {
+			return
+		}
+		if s.loading {
+			running = true
+		}
+		if s.pendingApproval != nil {
+			waiting = true
+		}
+		for _, c := range s.convs {
+			if c == nil {
+				continue
+			}
+			if c.Loading {
+				running = true
+			}
+			if c.PendingApproval != nil {
+				waiting = true
+			}
+		}
+	}
+	if tabID == a.aiActiveTabID {
+		checkPanel(&a.ai)
+		return
+	}
+	if s, ok := a.aiSessions[tabID]; ok {
+		checkPanel(s)
+	}
+	return
+}
+
+func (a *app) aiGlobalPendingCount() (running, waiting, firstWaitingTabID int) {
+	checkPanel := func(tid int, s *aiPanel) {
+		r, w := false, false
+		if s == nil {
+			return
+		}
+		if s.loading {
+			r = true
+		}
+		if s.pendingApproval != nil {
+			w = true
+		}
+		for _, c := range s.convs {
+			if c == nil {
+				continue
+			}
+			if c.Loading {
+				r = true
+			}
+			if c.PendingApproval != nil {
+				w = true
+			}
+		}
+		if r {
+			running++
+		}
+		if w {
+			waiting++
+			if firstWaitingTabID == 0 {
+				firstWaitingTabID = tid
+			}
+		}
+	}
+	checkPanel(a.aiActiveTabID, &a.ai)
+	for tid, s := range a.aiSessions {
+		if tid != a.aiActiveTabID {
+			checkPanel(tid, s)
+		}
+	}
+	return
+}
+
+func (a *app) aiContextUsageInfo() (used, window, pct int) {
+	cfg := a.activeAIConfig()
+	window = ai.ModelContextWindow(cfg.Model)
+	if window <= 0 {
+		window = 64000
+	}
+	used = ai.EstimateMessagesTokens(a.ai.chatHistory)
+	if used > 0 {
+		pct = min(100, max(1, used*100/window))
+	}
+	return
+}
+
+func (a *app) togglePinAIConversation(id string) {
+	a.syncAITab()
+	c := a.ai.convByID(id)
+	if c == nil {
+		return
+	}
+	if !c.Pinned {
+		pinnedCount := 0
+		for _, item := range a.ai.convs {
+			if item != nil && item.Pinned {
+				pinnedCount++
+			}
+		}
+		if pinnedCount >= 5 {
+			a.toast(ui.Toast{Title: "单个终端最多置顶 5 条会话"})
+			return
+		}
+	}
+	c.Pinned = !c.Pinned
+	if a.ai.convID == id {
+		a.ai.convPinned = c.Pinned
+	}
+	sortAIConversations(a.ai.convs)
+	a.persistAIConversation(a.currentAITabID(), c)
+}
+
+func (a *app) forkAIConversationAt(turnIdx int) {
+	a.syncAITab()
+	if turnIdx < 0 || turnIdx >= len(a.ai.turns) {
+		return
+	}
+	saveActiveConversation(&a.ai)
+	turnsCopy := slices.Clone(a.ai.turns[:turnIdx+1])
+	for i := range turnsCopy {
+		turnsCopy[i].running = false
+	}
+	var histCopy []ai.Message
+	if turnIdx+1 < len(a.ai.turns) {
+		end := a.ai.turns[turnIdx+1].historyStart
+		if end > 0 && end <= len(a.ai.chatHistory) {
+			histCopy = slices.Clone(a.ai.chatHistory[:end])
+		}
+	} else {
+		histCopy = slices.Clone(a.ai.chatHistory)
+	}
+	histCopy = ai.SanitizeMessageSequence(histCopy)
+	now := time.Now()
+	forked := &aiConversation{
+		ID:          vault.NewID(),
+		Title:       "分支 · " + convTitleFromTurns(turnsCopy),
+		CreatedAt:   now,
+		UpdatedAt:   now,
+		Turns:       turnsCopy,
+		ChatHistory: histCopy,
+		Plan:        slices.Clone(a.ai.plan),
+		OutputStore: ai.NewToolOutputStore(),
+	}
+	a.ai.convs = append([]*aiConversation{forked}, a.ai.convs...)
+	sortAIConversations(a.ai.convs)
+	loadConversationInto(&a.ai, forked)
+	a.persistAIConversation(a.currentAITabID(), forked)
+	a.toast(ui.Toast{Title: "已从该轮分叉为新会话"})
+}
+
+func (a *app) compactCurrentAIConversation() {
+	a.syncAITab()
+	if a.ai.loading || len(a.ai.chatHistory) < 4 {
+		a.toast(ui.Toast{Title: "当前对话上下文较短，暂无需压缩"})
+		return
+	}
+	targetTabID := a.currentAITabID()
+	targetConvID := a.ai.convID
+	client := a.aiClient()
+	cfg := a.activeAIConfig()
+	win := ai.ModelContextWindow(cfg.Model)
+	hist := slices.Clone(a.ai.chatHistory)
+	beforeTokens := ai.EstimateMessagesTokens(hist)
+	parentCtx := a.vaultCtx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(parentCtx, 45*time.Second)
+		defer cancel()
+		compacted, ok := ai.CompactMessages(ctx, client, hist, win/2)
+		afterTokens := ai.EstimateMessagesTokens(compacted)
+		a.post(func() {
+			sess := a.aiSessionForTab(targetTabID)
+			c := sess.convByID(targetConvID)
+			if !ok || c == nil {
+				a.toast(ui.Toast{Title: "上下文压缩未触发或已保持精简"})
+				return
+			}
+			c.ChatHistory = compacted
+			if sess.convID == targetConvID {
+				sess.chatHistory = compacted
+			}
+			a.persistAIConversation(targetTabID, c)
+			a.toast(ui.Toast{Title: fmt.Sprintf("已压缩上下文：%d → %d 估算 Token", beforeTokens, afterTokens)})
+		})
+	}()
+}
+
+func (a *app) exportAIConversationMarkdown() {
+	a.syncAITab()
+	if len(a.ai.turns) == 0 {
+		a.toast(ui.Toast{Title: "当前会话暂无可导出内容"})
+		return
+	}
+	var sb strings.Builder
+	title := a.ai.convTitle
+	if title == "" {
+		title = convTitleFromTurns(a.ai.turns)
+	}
+	sb.WriteString("# " + title + "\n\n")
+	if cur := a.current(); cur != nil {
+		sb.WriteString("- 目标环境：" + tabLabel(cur) + "\n")
+	}
+	sb.WriteString("- 导出时间：" + time.Now().Format("2006-01-02 15:04:05") + "\n\n")
+	if len(a.ai.plan) > 0 {
+		sb.WriteString("## 执行计划\n\n")
+		for i, st := range a.ai.plan {
+			mark := " "
+			if st.Status == planCompleted {
+				mark = "x"
+			}
+			sb.WriteString(fmt.Sprintf("%d. [%s] %s", i+1, mark, st.Title))
+			if st.Note != "" {
+				sb.WriteString(" — " + st.Note)
+			}
+			sb.WriteString("\n")
+		}
+		sb.WriteString("\n")
+	}
+	for idx, tr := range a.ai.turns {
+		sb.WriteString(fmt.Sprintf("## 第 %d 轮\n\n**用户：** %s\n\n", idx+1, tr.query))
+		for _, st := range tr.steps {
+			for _, tl := range st.Tools {
+				sb.WriteString(fmt.Sprintf("- 工具 `%s`：`%s`\n", tl.Name, tl.Summary))
+			}
+			if strings.TrimSpace(st.Content) != "" {
+				sb.WriteString("\n" + st.Content + "\n\n")
+			}
+		}
+	}
+	content := sb.String()
+	if !a.local.DisableAIRedact {
+		content, _ = ai.RedactSecrets(content)
+	}
+	if a.chooseSavePath == nil {
+		a.toast(ui.Toast{Title: "当前环境不支持文件保存框", Type: "error"})
+		return
+	}
+	choose := a.chooseSavePath
+	defaultName := "serval-ai-report-" + time.Now().Format("20060102-150405") + ".md"
+	go func() {
+		savePath, err := choose(defaultName)
+		if err != nil || savePath == "" {
+			return
+		}
+		wErr := os.WriteFile(savePath, []byte(content), 0600)
+		a.post(func() {
+			if wErr != nil {
+				a.toast(ui.Toast{Title: "导出失败", Description: wErr.Error(), Type: "error"})
+				return
+			}
+			a.toast(ui.Toast{Title: "排查报告已导出", Description: savePath})
+		})
+	}()
+}
+
+func (a *app) executeAIRollback(tool *aiToolRecord) {
+	if tool == nil || tool.Rollback == nil || tool.Rollback.RolledBack {
+		return
+	}
+	rb := tool.Rollback
+	parentCtx := a.vaultCtx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	var client *sshconn.Client
+	if !rb.IsLocal {
+		if t := a.tabByID(rb.TabID); t != nil {
+			client = t.client
+		}
+		if client == nil {
+			a.toast(ui.Toast{Title: "原 SSH 会话已断开，无法自动回滚", Type: "error"})
+			return
+		}
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(parentCtx, 15*time.Second)
+		defer cancel()
+		var err error
+		if rb.IsLocal {
+			if rb.Existed {
+				size, mod, _, sErr := localAgentFS{}.Stat(rb.Path)
+				if sErr != nil {
+					err = sErr
+				} else {
+					err = writeLocalFileAtomic(rb.Path, []byte(rb.Before), true, size, mod.Unix(), rb.Mode)
+				}
+			} else {
+				err = os.Remove(rb.Path)
+			}
+		} else {
+			files, fErr := client.OpenFiles()
+			if fErr != nil {
+				err = fErr
+			} else {
+				defer files.Close()
+				if rb.Existed {
+					size, mod, _, sErr := files.Stat(rb.Path)
+					if sErr != nil {
+						err = sErr
+					} else {
+						err = files.WriteOrCreateFile(ctx, rb.Path, []byte(rb.Before), true, size, mod.Unix(), rb.Mode, false)
+					}
+				} else {
+					err = files.Remove(rb.Path)
+				}
+			}
+		}
+		a.post(func() {
+			if err != nil {
+				a.toast(ui.Toast{Title: "回滚文件失败", Description: err.Error(), Type: "error"})
+				return
+			}
+			rb.RolledBack = true
+			a.toast(ui.Toast{Title: "已回滚修改：" + rb.Path})
+		})
+	}()
 }
 
 // aiDrawer 在右侧渲染可拖拽调节宽度的 AI Agent 停靠面板。
@@ -1844,6 +2296,74 @@ func (a *app) aiDrawer(c *ui.Context, colors design.Colors, width, maxW float32)
 			p.confirmDanger = false
 			p.pendingCmd = ""
 		}
+	}
+
+	if p.rollbackTool != nil && p.rollbackTool.Rollback != nil {
+		rb := p.rollbackTool.Rollback
+		open := true
+		desc := fmt.Sprintf("将恢复文件到本次 AI 修改前的状态：\n\n%s", rb.Path)
+		if !rb.Existed {
+			desc = fmt.Sprintf("该文件由 AI 新建，确认回滚将删除：\n\n%s", rb.Path)
+		}
+		choice := ui.AlertDialogWith(c, &open, "回滚文件修改", desc,
+			ui.AlertButton{Label: "确认回滚", Destructive: true},
+			ui.AlertButton{Label: locales.Cancel()},
+		)
+		if choice == 0 {
+			tl := p.rollbackTool
+			p.rollbackTool = nil
+			a.executeAIRollback(tl)
+		} else if choice != -1 || !open {
+			p.rollbackTool = nil
+		}
+	}
+
+	if p.fullOutputOpen {
+		sheet(c, colors, &p.fullOutputOpen, nil, 680, 16, func() {
+			ui.Column(c).Gap(10).Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+					ui.Text(c, p.fullOutputTitle).FontSize(design.TextHeading).FontWeight(600).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+					ui.Button(c.Key("aiFullOutCopy"), "复制全部").Height(26).Padding(0, 10).OnClick(func() {
+						c.WriteClipboard(p.fullOutputText)
+						a.toast(ui.Toast{Title: "完整输出已复制到剪贴板"})
+					})
+					iconButton(c.Key("aiFullOutClose"), colors, "x", "关闭", func() {
+						p.fullOutputOpen = false
+					})
+				})
+				ui.Box(c).Height(380).Radius(8).Background(colors.Card).Border(1, colors.CardBorder).Clip().Children(func() {
+					ui.Scroll(c.Key("aiFullOutScroll")).Fill().TrackScroll(&p.fullOutputScroll).Children(func() {
+						ui.Box(c).Padding(10).Children(func() {
+							ui.Text(c, p.fullOutputText).FontSize(design.TextSmall).Font(design.FontTerminal).Selectable()
+						})
+					})
+				})
+			})
+		})
+	}
+
+	if p.diffModalOpen {
+		sheet(c, colors, &p.diffModalOpen, nil, 740, 16, func() {
+			ui.Column(c).Gap(10).Children(func() {
+				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+					ui.Text(c, "变更 Diff 审阅 · "+p.diffModalTitle).FontSize(design.TextHeading).FontWeight(600).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+					ui.Button(c.Key("aiDiffModalCopy"), "复制 Diff").Height(26).Padding(0, 10).OnClick(func() {
+						c.WriteClipboard(p.diffModalText)
+						a.toast(ui.Toast{Title: "Diff 已复制到剪贴板"})
+					})
+					iconButton(c.Key("aiDiffModalClose"), colors, "x", "关闭", func() {
+						p.diffModalOpen = false
+					})
+				})
+				ui.Box(c).Height(420).Radius(8).Background(colors.Card).Border(1, colors.CardBorder).Clip().Children(func() {
+					ui.Scroll(c.Key("aiDiffModalScroll")).Fill().TrackScroll(&p.diffModalScroll).Children(func() {
+						ui.Box(c).Padding(8).Children(func() {
+							renderUnifiedDiffLines(c, colors, p.diffModalText)
+						})
+					})
+				})
+			})
+		})
 	}
 }
 
@@ -1996,14 +2516,56 @@ func (a *app) aiDrawerHeader(c *ui.Context, colors design.Colors) {
 				ui.Text(c, "执行中").FontSize(design.TextSmall - 1).FontWeight(500).TextColor(t.Accent).NoWrap()
 			})
 		}
+		if usedTok, winTok, pct := a.aiContextUsageInfo(); usedTok > 0 {
+			ctxCol := t.TextMuted
+			ctxBg := colors.Chip
+			if pct >= 75 {
+				ctxCol = colors.Danger
+				ctxBg = colors.DangerSoft
+			}
+			ctxBtn := ui.ButtonBase(c.Key("aiContextMeterBtn")).Label("上下文占用").
+				Tooltip(fmt.Sprintf("估算上下文 %d / %d Token（%d%%），点击立即压缩", usedTok, winTok, pct)).
+				Padding(2, 6).Radius(design.RadiusChip).Background(ctxBg).Shrink(0).
+				OnClick(a.compactCurrentAIConversation)
+			ctxBtn.Children(func() {
+				ui.Text(c, fmt.Sprintf("%d%%", pct)).FontSize(design.TextSmall - 1).TextColor(ctxCol).FontFeatures("tnum").NoWrap()
+			})
+		}
 		ui.Spacer(c)
 
+		if len(a.ai.turns) > 0 && !a.ai.showHistory {
+			iconButton(c.Key("aiExportBtn"), colors, "external-link", "导出排查报告", a.exportAIConversationMarkdown)
+		}
+		_, globalWaiting, waitTabID := a.aiGlobalPendingCount()
 		histBtn := iconButton(c.Key("aiHistoryBtn"), colors, "history", locales.AiHistoryTitle(), func() {
 			saveActiveConversation(&a.ai)
 			a.ai.showHistory = !a.ai.showHistory
 		})
 		if a.ai.showHistory {
 			histBtn.Background(colors.Hover)
+		}
+		if globalWaiting > 0 {
+			waitBtn := ui.ButtonBase(c.Key("aiWaitBadgeBtn")).Label("有会话等待审批").
+				Tooltip("有后台会话等待确认操作，点击跳转").
+				Padding(2, 6).Radius(design.RadiusChip).Background(colors.DangerSoft).Shrink(0).
+				OnClick(func() {
+					if waitTabID > 0 {
+						if idx := slices.IndexFunc(a.tabs, func(tb *tab) bool { return tb.id == waitTabID }); idx >= 0 {
+							a.active = idx
+							a.syncAITab()
+							a.ai.open = true
+						}
+					}
+					for _, conv := range a.ai.convs {
+						if conv != nil && conv.PendingApproval != nil {
+							a.selectAIConversation(conv.ID)
+							break
+						}
+					}
+				})
+			waitBtn.Children(func() {
+				ui.Text(c, fmt.Sprintf("待批 %d", globalWaiting)).FontSize(design.TextSmall - 1).FontWeight(600).TextColor(colors.Danger).NoWrap()
+			})
 		}
 		if len(a.ai.turns) > 0 || a.ai.showHistory {
 			iconButton(c.Key("aiNewChatBtn"), colors, "plus", locales.AiNewChat(), a.newAIConversation)
@@ -2026,6 +2588,10 @@ func (a *app) aiHistoryView(c *ui.Context, colors design.Colors) {
 				p.showHistory = false
 			})
 		})
+		if len(p.convs) > 0 {
+			ui.TextInput(c.Key("aiHistorySearchInput"), &p.historySearch).
+				Placeholder("搜索历史会话标题或内容…").Shrink(0)
+		}
 		ui.Scroll(c.Key("aiHistoryScroll")).Grow(1).MinHeight(0).Children(func() {
 			if len(p.convs) == 0 {
 				ui.Box(c).Padding(14).Radius(design.RadiusRow).Background(colors.Hover).Children(func() {
@@ -2034,11 +2600,17 @@ func (a *app) aiHistoryView(c *ui.Context, colors design.Colors) {
 				})
 				return
 			}
+			needle := strings.ToLower(strings.TrimSpace(p.historySearch))
 			ui.Column(c).Gap(6).Children(func() {
+				shown := 0
 				for _, conv := range p.convs {
 					if conv == nil {
 						continue
 					}
+					if needle != "" && !aiConvMatchesSearch(conv, needle) {
+						continue
+					}
+					shown++
 					item := conv
 					isCur := item.ID == p.convID
 					row := ui.Row(c).Gap(6).Padding(8, 10).Radius(design.RadiusRow).AlignItems(ui.Center)
@@ -2089,13 +2661,20 @@ func (a *app) aiHistoryView(c *ui.Context, colors design.Colors) {
 						})
 						openBtn.Children(func() {
 							ui.Column(c).Gap(2).Children(func() {
-								ui.Text(c, item.Title).FontSize(design.TextBody).FontWeight(600).
-									TextColor(t.Text).SingleLine().Ellipsis("…")
+								ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+									if item.Pinned {
+										ui.Icon(c, design.Icon("pin")).FontSize(11).TextColor(t.Accent).Shrink(0)
+									}
+									ui.Text(c, item.Title).FontSize(design.TextBody).FontWeight(600).
+										TextColor(t.Text).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+								})
 								meta := fmt.Sprintf("%d 轮 · %s", len(item.Turns), item.UpdatedAt.Format("15:04"))
 								if isCur {
 									meta += " · 当前"
 								}
-								if item.Loading {
+								if item.PendingApproval != nil {
+									meta += " · 等待审批"
+								} else if item.Loading {
 									meta += " · 进行中"
 								}
 								ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
@@ -2106,6 +2685,16 @@ func (a *app) aiHistoryView(c *ui.Context, colors design.Colors) {
 								})
 							})
 						})
+						pinTip := "置顶该会话"
+						if item.Pinned {
+							pinTip = "取消置顶"
+						}
+						pinBtn := iconButton(c.Key("aiPinConv:"+item.ID), colors, "pin", pinTip+" "+item.ID, func() {
+							a.togglePinAIConversation(item.ID)
+						}).Tooltip(pinTip)
+						if item.Pinned {
+							pinBtn.Background(t.Accent.Alpha(0.14))
+						}
 						iconButton(c.Key("aiRenameConv:"+item.ID), colors, "pencil", "重命名会话 "+item.ID, func() {
 							p.renamingConvID = item.ID
 							p.renameConvDraft = item.Title
@@ -2115,9 +2704,29 @@ func (a *app) aiHistoryView(c *ui.Context, colors design.Colors) {
 						}).Tooltip("删除该会话")
 					})
 				}
+				if shown == 0 && needle != "" {
+					ui.Text(c, "没有匹配该关键词的历史会话。").FontSize(design.TextSmall).TextColor(t.TextMuted)
+				}
 			})
 		})
 	})
+}
+
+func aiConvMatchesSearch(conv *aiConversation, needle string) bool {
+	if strings.Contains(strings.ToLower(conv.Title), needle) {
+		return true
+	}
+	for _, tr := range conv.Turns {
+		if strings.Contains(strings.ToLower(tr.query), needle) {
+			return true
+		}
+		for _, st := range tr.steps {
+			if st != nil && strings.Contains(strings.ToLower(st.Content), needle) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (a *app) aiMessageStream(c *ui.Context, colors design.Colors) {
@@ -2202,17 +2811,39 @@ func (a *app) aiWelcomeView(c *ui.Context, colors design.Colors) {
 		}
 		ui.Text(c, "常用快捷排查：").
 			FontSize(design.TextSmall).TextColor(colors.TextFaint)
-		starters := []struct {
+		type aiStarterItem struct {
 			key    string
 			label  string
 			desc   string
 			prompt string
 			attach []string
-		}{
-			{"starterInspect", "这台服务配置如何", "检查内核、CPU、内存、磁盘与监听端口", "这台服务器配置和当前运行状态如何？请主动检查系统内核、CPU、内存、磁盘、网络接口、关键进程与监听端口并汇总成表格。", []string{"host"}},
-			{"starterDiagnose", "分析当前终端报错", "读取最近终端输出并定位根因与修复方案", "请读取当前终端最近的输出和报错信息，分析根因并给出排查与修复建议。", []string{"terminal", "host"}},
-			{"starterPorts", "查看监听端口与进程", "列出端口、协议与对应服务进程占用", "请检查当前服务器正在监听的端口和主要进程占用情况，列出端口、协议与对应服务。", []string{"host"}},
-			{"starterDisk", "排查磁盘与内存占用", "定位大目录、分区使用率与高内存进程", "请排查这台主机的磁盘分区使用率、大目录及内存占用最高的进程。", []string{"host"}},
+		}
+		var starters []aiStarterItem
+		curTab := a.current()
+		switch {
+		case curTab == nil:
+			starters = []aiStarterItem{
+				{"starterInspect", "如何排查服务器高负载", "获取 CPU、内存、I/O 通用排查思路与命令", "请给出一套通用的 Linux 服务器 CPU、内存、磁盘 I/O 高负载排查步骤与关键命令。", nil},
+				{"starterDiagnose", "生成常用运维脚本", "快速编写安全的系统巡检或日志清理命令", "请帮我编写一个只读的系统健康巡检 Shell 脚本，包含磁盘、内存与服务检查。", nil},
+			}
+		case curTab.local:
+			starters = []aiStarterItem{
+				{"starterInspect", "检查本机系统与环境", "查看本机 OS、CPU、内存、磁盘与常用工具", "请检查本机系统版本、CPU、内存、磁盘空间以及常见开发工具状态并汇总。", []string{"host"}},
+				{"starterDiagnose", "分析当前终端报错", "读取最近终端输出并定位根因与修复方案", "请读取当前终端最近的输出和报错信息，分析根因并给出排查与修复建议。", []string{"terminal", "host"}},
+				{"starterPorts", "查看本机监听端口", "列出本机监听端口与对应进程占用", "请检查本机当前正在监听的端口和对应进程，列出端口、协议与进程名。", []string{"host"}},
+			}
+		case curTab.host.EffectiveProtocol() == hosts.ProtocolTelnet || curTab.host.EffectiveProtocol() == hosts.ProtocolSerial:
+			starters = []aiStarterItem{
+				{"starterDiagnose", "分析当前屏幕输出", "结合串口/Telnet 屏幕输出分析状态或报错", "请读取当前终端屏幕输出，分析设备当前状态、报错原因并给出下一步建议命令。", []string{"terminal"}},
+				{"starterInspect", "生成设备排查命令", "针对当前串口/网络设备生成只读检查命令", "请根据当前终端上下文，生成适合在当前设备上执行的只读状态检查命令并填入终端供我确认。", []string{"terminal"}},
+			}
+		default:
+			starters = []aiStarterItem{
+				{"starterInspect", "这台服务配置如何", "检查内核、CPU、内存、磁盘与监听端口", "这台服务器配置和当前运行状态如何？请主动检查系统内核、CPU、内存、磁盘、网络接口、关键进程与监听端口并汇总成表格。", []string{"host"}},
+				{"starterDiagnose", "分析当前终端报错", "读取最近终端输出并定位根因与修复方案", "请读取当前终端最近的输出和报错信息，分析根因并给出排查与修复建议。", []string{"terminal", "host"}},
+				{"starterPorts", "查看监听端口与进程", "列出端口、协议与对应服务进程占用", "请检查当前服务器正在监听的端口和主要进程占用情况，列出端口、协议与对应服务。", []string{"host"}},
+				{"starterDisk", "排查磁盘与内存占用", "定位大目录、分区使用率与高内存进程", "请排查这台主机的磁盘分区使用率、大目录及内存占用最高的进程。", []string{"host"}},
+			}
 		}
 		for _, st := range starters {
 			item := st
@@ -2330,8 +2961,12 @@ func (a *app) renderAITurn(c *ui.Context, colors design.Colors, turnIdx int, tur
 	t := c.Theme()
 	ui.Column(c).Gap(10).Children(func() {
 		// 用户消息气泡
-		ui.Row(c).Justify(ui.End).Gap(6).AlignItems(ui.End).Children(func() {
+		ui.Row(c).Justify(ui.End).Gap(4).AlignItems(ui.End).Children(func() {
 			if !turn.running && !a.ai.loading && turn.prompt != "" {
+				forkIdx := turnIdx
+				iconButton(c.Key(fmt.Sprintf("aiForkTurn:%d", turnIdx)), colors, "columns-2", locales.AiForkChat(), func() {
+					a.forkAIConversationAt(forkIdx)
+				}).Tooltip(locales.AiForkChat())
 				editPrompt, editAtt := turn.prompt, slices.Clone(turn.attachedIDs)
 				iconButton(c.Key(fmt.Sprintf("aiEditTurn:%d", turnIdx)), colors, "pencil", "编辑重发", func() {
 					a.ai.query = editPrompt
@@ -2386,9 +3021,7 @@ func (a *app) renderAITurn(c *ui.Context, colors design.Colors, turnIdx int, tur
 				})
 			}
 
-			for tIdx, tool := range step.Tools {
-				a.renderToolCard(c, colors, turnIdx, sIdx, tIdx, tool)
-			}
+			a.renderStepTools(c, colors, turnIdx, sIdx, step.Tools)
 
 			if strings.TrimSpace(step.Content) != "" {
 				a.renderMarkdown(c, colors, turnIdx, sIdx, step.Content)
@@ -2503,6 +3136,63 @@ func (a *app) renderAITurn(c *ui.Context, colors design.Colors, turnIdx int, tur
 	})
 }
 
+func isDoneReadOnlyToolRecord(tl *aiToolRecord) bool {
+	if tl == nil || tl.Status != toolDone {
+		return false
+	}
+	switch tl.Name {
+	case "host_info", "terminal_read", "sftp_list", "sftp_read", "tool_output_read":
+		return true
+	default:
+		return false
+	}
+}
+
+func (a *app) renderStepTools(c *ui.Context, colors design.Colors, turnIdx, sIdx int, tools []*aiToolRecord) {
+	n := len(tools)
+	i := 0
+	for i < n {
+		if isDoneReadOnlyToolRecord(tools[i]) {
+			j := i
+			for j < n && isDoneReadOnlyToolRecord(tools[j]) {
+				j++
+			}
+			if j-i >= 3 {
+				groupKey := fmt.Sprintf("%d:%d:%d", turnIdx, sIdx, i)
+				expanded := a.ai.expandedToolGroups != nil && a.ai.expandedToolGroups[groupKey]
+				ui.Column(c).Padding(7, 10).Gap(6).Radius(design.RadiusRow).Background(colors.Hover).Border(1, colors.Hairline).Children(func() {
+					hdr := ui.ButtonBase(c.Key("aiToolGroup:"+groupKey)).OnClick(func() {
+						if a.ai.expandedToolGroups == nil {
+							a.ai.expandedToolGroups = map[string]bool{}
+						}
+						a.ai.expandedToolGroups[groupKey] = !a.ai.expandedToolGroups[groupKey]
+					})
+					hdr.Children(func() {
+						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+							ui.Box(c).Size(7, 7).Radius(4).Background(colors.Live).Shrink(0)
+							ui.Text(c, fmt.Sprintf("已完成 %d 项只读探测", j-i)).FontSize(design.TextSmall).FontWeight(500).Grow(1).MinWidth(0)
+							chev := "chevron-right"
+							if expanded {
+								chev = "chevron-down"
+							}
+							ui.Icon(c, design.Icon(chev)).FontSize(12).TextColor(colors.TextFaint)
+						})
+					})
+					if expanded {
+						for k := i; k < j; k++ {
+							a.renderToolCard(c, colors, turnIdx, sIdx, k, tools[k])
+						}
+					}
+				})
+				i = j
+				continue
+			}
+		}
+		a.renderToolCard(c, colors, turnIdx, sIdx, i, tools[i])
+		i++
+	}
+}
+
 func (a *app) renderToolCard(c *ui.Context, colors design.Colors, turnIdx, sIdx, tIdx int, tool *aiToolRecord) {
 	t := c.Theme()
 	dotColor := t.Accent
@@ -2560,12 +3250,19 @@ func (a *app) renderToolCard(c *ui.Context, colors design.Colors, turnIdx, sIdx,
 			}
 		}
 		if tool.Expanded {
+			if tool.RedactedCount > 0 {
+				ui.Row(c).Gap(6).Children(func() {
+					chip(c, fmt.Sprintf("已自动脱敏 %d 处机密", tool.RedactedCount), c.Theme().Accent, c.Theme().Accent.Alpha(0.12))
+				})
+			}
 			if strings.TrimSpace(tool.Args) != "" {
 				ui.Text(c, tool.Args).FontSize(design.TextSmall - 0.5).Font(design.FontTerminal).TextColor(t.TextMuted).Selectable()
 			}
 			if strings.TrimSpace(tool.Output) != "" {
 				out := tool.Output
+				truncatedPreview := false
 				if len(out) > 2400 {
+					truncatedPreview = true
 					cut := 2400
 					for cut > 0 && !utf8.RuneStart(out[cut]) {
 						cut--
@@ -2575,7 +3272,33 @@ func (a *app) renderToolCard(c *ui.Context, colors design.Colors, turnIdx, sIdx,
 				ui.Box(c).Padding(6, 8).Radius(6).Background(colors.Card).Border(1, colors.Hairline).Children(func() {
 					ui.Text(c, out).FontSize(design.TextSmall - 0.5).Font(design.FontTerminal).TextColor(t.TextMuted).Selectable()
 				})
+				ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
+					ui.Button(c.Key(fmt.Sprintf("aiToolCopyOut:%d:%d:%d", turnIdx, sIdx, tIdx)), locales.AiCopyOutput()).Height(22).Padding(0, 8).OnClick(func() {
+						c.WriteClipboard(tool.Output)
+						a.toast(ui.Toast{Title: "工具输出已复制到剪贴板"})
+					})
+					if truncatedPreview || len(tool.Output) > 600 {
+						ui.Button(c.Key(fmt.Sprintf("aiToolFullOut:%d:%d:%d", turnIdx, sIdx, tIdx)), locales.AiViewFullOutput()).Height(22).Padding(0, 8).OnClick(func() {
+							a.ai.fullOutputTitle = tool.Summary
+							a.ai.fullOutputText = tool.Output
+							a.ai.fullOutputScroll.Y = 0
+							a.ai.fullOutputOpen = true
+						})
+					}
+				})
 			}
+		}
+		if tool.Status == toolDone && tool.Rollback != nil {
+			ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
+				if tool.Rollback.RolledBack {
+					ui.Text(c, locales.AiRolledBack()).FontSize(design.TextSmall - 0.5).TextColor(colors.TextFaint)
+				} else {
+					rbTool := tool
+					ui.Button(c.Key(fmt.Sprintf("aiToolRollback:%d:%d:%d", turnIdx, sIdx, tIdx)), locales.AiRollback()).Height(22).Padding(0, 8).OnClick(func() {
+						a.ai.rollbackTool = rbTool
+					})
+				}
+			})
 		}
 	})
 }
@@ -2644,6 +3367,14 @@ func (a *app) renderMarkdown(c *ui.Context, colors design.Colors, turnIdx, sIdx 
 						c.WriteClipboard(cmdVal)
 						a.toast(ui.Toast{Title: copyToast})
 					})
+					if isShell && strings.TrimSpace(cmdVal) != "" {
+						saveSnipKey := fmt.Sprintf("aiSaveSnippet:%d:%d:%d", turnIdx, sIdx, curCodeIdx)
+						ui.Button(c.Key(saveSnipKey), locales.AiSaveAsSnippet()).Height(22).Padding(0, 8).Shrink(0).OnClick(func() {
+							a.openSnippets()
+							a.startAddSnippet()
+							a.snippetPanel.body = strings.TrimSpace(cmdVal)
+						})
+					}
 					if isShell && !isMultiline {
 						insertKey := fmt.Sprintf("aiInsertBtn:%d:%d:%d", turnIdx, sIdx, curCodeIdx)
 						if turnIdx == len(a.ai.turns)-1 && curCodeIdx == 0 {
@@ -2761,10 +3492,21 @@ func renderInlineMarkdown(c *ui.Context, colors design.Colors, raw string, fontS
 	}
 	accent := c.Theme().Accent
 	spans := make([]ui.Span, 0, len(inlines))
+	var links []ai.InlineSpan
 	for _, sp := range inlines {
 		switch sp.Kind {
 		case ai.SpanBold:
 			spans = append(spans, ui.Span{Text: sp.Text, Weight: 600})
+		case ai.SpanItalic:
+			spans = append(spans, ui.Span{Text: sp.Text, Italic: true})
+		case ai.SpanStrike:
+			spans = append(spans, ui.Span{Text: sp.Text, Strikethrough: true, Color: colors.TextFaint})
+		case ai.SpanLink:
+			spans = append(spans, ui.Span{Text: sp.Text, Color: accent, Underline: true})
+			lowURL := strings.ToLower(strings.TrimSpace(sp.URL))
+			if strings.HasPrefix(lowURL, "http://") || strings.HasPrefix(lowURL, "https://") {
+				links = append(links, sp)
+			}
 		case ai.SpanCode:
 			spans = append(spans, ui.Span{
 				Text:       sp.Text,
@@ -2780,14 +3522,39 @@ func renderInlineMarkdown(c *ui.Context, colors design.Colors, raw string, fontS
 			spans = append(spans, ui.Span{Text: sp.Text})
 		}
 	}
-	el := ui.RichText(c, spans...).FontSize(fontSize).Selectable()
-	if weight > 0 {
-		el.FontWeight(weight)
+	if len(links) == 0 {
+		el := ui.RichText(c, spans...).FontSize(fontSize).Selectable()
+		if weight > 0 {
+			el.FontWeight(weight)
+		}
+		if textColor.A > 0 {
+			el.TextColor(textColor)
+		}
+		return el
 	}
-	if textColor.A > 0 {
-		el.TextColor(textColor)
-	}
-	return el
+	return ui.Column(c).Gap(3).Children(func() {
+		el := ui.RichText(c, spans...).FontSize(fontSize).Selectable()
+		if weight > 0 {
+			el.FontWeight(weight)
+		}
+		if textColor.A > 0 {
+			el.TextColor(textColor)
+		}
+		ui.Row(c).Gap(6).Wrap().Children(func() {
+			for _, lk := range links {
+				u := lk.URL
+				lb := ui.ButtonBase(c).Padding(1, 6).Radius(4).Background(colors.Hover).OnClick(func() {
+					c.OpenURL(u)
+				})
+				lb.Children(func() {
+					ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+						ui.Icon(c, design.Icon("external-link")).FontSize(10).TextColor(accent)
+						ui.Text(c, lk.Text).FontSize(design.TextSmall - 1).TextColor(accent).SingleLine().Ellipsis("…").MaxWidth(200)
+					})
+				})
+			}
+		})
+	})
 }
 
 func renderMarkdownBlocks(c *ui.Context, colors design.Colors, content string, opts markdownRenderOptions) {
@@ -2847,18 +3614,31 @@ func renderMarkdownTable(c *ui.Context, colors design.Colors, headers []string, 
 	if firstColWidth <= 0 {
 		firstColWidth = 84
 	}
-	colWeight := func(colIdx int) float32 {
+	colWeights := make([]float32, len(headers))
+	for colIdx, h := range headers {
 		if len(headers) == 2 && colIdx == 0 {
-			return 0
+			colWeights[colIdx] = 0
+			continue
 		}
-		return 1
+		maxLen := utf8.RuneCountInString(h)
+		for _, r := range rows {
+			if colIdx < len(r) {
+				if l := utf8.RuneCountInString(r[colIdx]); l > maxLen {
+					maxLen = l
+				}
+			}
+		}
+		colWeights[colIdx] = float32(min(max(maxLen, 4), 28))
 	}
 	cellContainer := func(colIdx int, header bool, txt string) {
 		cell := ui.Box(c).Padding(6, 8).MinWidth(0)
-		if colWeight(colIdx) == 0 {
+		if colWeights[colIdx] == 0 {
 			cell.Width(firstColWidth).Shrink(0)
 		} else {
-			cell.Grow(1)
+			cell.Grow(colWeights[colIdx])
+		}
+		if len(headers) >= 3 {
+			cell.MinWidth(72)
 		}
 		if colIdx > 0 {
 			cell.BorderColor(colors.Hairline).BorderWidth(0, 0, 0, 1)
@@ -2872,28 +3652,35 @@ func renderMarkdownTable(c *ui.Context, colors design.Colors, headers []string, 
 		})
 	}
 
-	ui.Column(c).Radius(6).Background(colors.Card).Border(1, colors.CardBorder).Clip().Children(func() {
-		ui.Row(c).Background(colors.Hover).BorderColor(colors.Hairline).BorderWidth(0, 0, 1, 0).AlignItems(ui.Stretch).Children(func() {
-			for i, h := range headers {
-				cellContainer(i, true, h)
-			}
-		})
-		for rIdx, row := range rows {
-			rEl := ui.Row(c).AlignItems(ui.Stretch)
-			if rIdx < len(rows)-1 {
-				rEl.BorderColor(colors.Hairline).BorderWidth(0, 0, 1, 0)
-			}
-			rEl.Children(func() {
-				for i := range headers {
-					val := ""
-					if i < len(row) {
-						val = row[i]
-					}
-					cellContainer(i, false, val)
+	renderTableBody := func() {
+		ui.Column(c).Radius(6).Background(colors.Card).Border(1, colors.CardBorder).Clip().Children(func() {
+			ui.Row(c).Background(colors.Hover).BorderColor(colors.Hairline).BorderWidth(0, 0, 1, 0).AlignItems(ui.Stretch).Children(func() {
+				for i, h := range headers {
+					cellContainer(i, true, h)
 				}
 			})
-		}
-	})
+			for rIdx, row := range rows {
+				rEl := ui.Row(c).AlignItems(ui.Stretch)
+				if rIdx < len(rows)-1 {
+					rEl.BorderColor(colors.Hairline).BorderWidth(0, 0, 1, 0)
+				}
+				rEl.Children(func() {
+					for i := range headers {
+						val := ""
+						if i < len(row) {
+							val = row[i]
+						}
+						cellContainer(i, false, val)
+					}
+				})
+			}
+		})
+	}
+	if len(headers) >= 4 {
+		ui.ScrollHorizontal(c).Children(renderTableBody)
+		return
+	}
+	renderTableBody()
 }
 
 // replaceHTMLBreaks 将 GFM 表格与段落中的 <br> 换行标记转为真实换行，并折叠连续空行标签。
@@ -2916,6 +3703,51 @@ func aiApprovalCmdMaxHeight(windowH float32) float32 {
 		return 220
 	}
 	return max(min(min(windowH*0.32, 260), windowH-360), 72)
+}
+
+func diffAddDelCounts(diffText string) (adds, dels int) {
+	for _, line := range strings.Split(diffText, "\n") {
+		switch {
+		case strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++"):
+			adds++
+		case strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---"):
+			dels++
+		}
+	}
+	return
+}
+
+func renderUnifiedDiffLines(c *ui.Context, colors design.Colors, diffText string) {
+	t := c.Theme()
+	lines := strings.Split(diffText, "\n")
+	ui.Column(c).Gap(1).Children(func() {
+		for idx, line := range lines {
+			col := t.Text
+			rowBg := ui.Color{}
+			switch {
+			case strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++"):
+				col = colors.Live
+				rowBg = colors.Live.Alpha(0.10)
+			case strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---"):
+				col = colors.Danger
+				rowBg = colors.Danger.Alpha(0.10)
+			case strings.HasPrefix(line, "@@"):
+				col = t.Accent
+				rowBg = t.Accent.Alpha(0.08)
+			case strings.HasPrefix(line, "---") || strings.HasPrefix(line, "+++"):
+				col = t.TextMuted
+			}
+			r := ui.Row(c).Gap(6).Padding(1, 4).Radius(3)
+			if rowBg.A > 0 {
+				r.Background(rowBg)
+			}
+			r.Children(func() {
+				ui.Text(c, fmt.Sprintf("%3d", idx+1)).FontSize(design.TextSmall - 1.5).Font(design.FontTerminal).
+					TextColor(colors.TextFaint).FontFeatures("tnum").Width(24).Shrink(0)
+				ui.Text(c, line).FontSize(design.TextSmall - 0.5).Font(design.FontTerminal).TextColor(col).Selectable().Grow(1).MinWidth(0)
+			})
+		}
+	})
 }
 
 func (a *app) aiApprovalCard(c *ui.Context, colors design.Colors, ap *aiApproval) {
@@ -2947,11 +3779,42 @@ func (a *app) aiApprovalCard(c *ui.Context, colors design.Colors, ap *aiApproval
 	}
 	_, windowH := c.Size()
 	cmdMaxH := aiApprovalCmdMaxHeight(windowH)
-	ui.Column(c).Margin(0, 10, 6, 10).Padding(10).Gap(8).Radius(design.RadiusRow).Background(bg).Border(1, border).Shrink(0).Children(func() {
+	card := ui.Column(c).Margin(0, 10, 6, 10).Padding(10).Gap(8).Radius(design.RadiusRow).Background(bg).Border(1, border).Shrink(0)
+	if !ap.editing && !ap.showDenyInput {
+		card.OnShortcut(0, ui.KeyEscape, func() {
+			a.resolveAgentApproval(ap, aiApprovalDecision{})
+		})
+		if ap.kind == approvalExec {
+			card.OnShortcut(0, ui.KeyE, func() {
+				ap.editing = true
+			})
+		}
+		if !ap.dangerous && !ap.production {
+			card.OnShortcut(chromeShortcut(), ui.KeyEnter, func() {
+				a.resolveAgentApproval(ap, aiApprovalDecision{
+					approved:  true,
+					editedCmd: ap.command,
+				})
+			})
+		}
+	}
+	card.Children(func() {
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, title).FontSize(design.TextSmall).FontWeight(600).TextColor(titleColor).Grow(1).MinWidth(0)
 			if ap.target != "" {
 				ui.Text(c, ap.target).FontSize(design.TextSmall - 0.5).TextColor(t.TextMuted).SingleLine().Ellipsis("…")
+			}
+			if ap.diff != "" {
+				adds, dels := diffAddDelCounts(ap.diff)
+				ui.Text(c, fmt.Sprintf("+%d / -%d", adds, dels)).FontSize(design.TextSmall - 1).Font(design.FontTerminal).TextColor(t.TextMuted).Shrink(0)
+				if strings.Count(ap.diff, "\n") > 12 {
+					ui.Button(c.Key("aiApprovalExpandDiffBtn"), locales.AiExpandDiff()).Height(20).Padding(0, 7).Shrink(0).OnClick(func() {
+						a.ai.diffModalTitle = ap.filePath
+						a.ai.diffModalText = ap.diff
+						a.ai.diffModalScroll.Y = 0
+						a.ai.diffModalOpen = true
+					})
+				}
 			}
 			copyContent := ap.command
 			if ap.diff != "" {
@@ -3001,22 +3864,7 @@ func (a *app) aiApprovalCard(c *ui.Context, colors design.Colors, ap *aiApproval
 								Font(design.FontTerminal).
 								FontSize(design.TextSmall)
 						case ap.diff != "":
-							ui.Column(c).Gap(1).Children(func() {
-								for _, line := range strings.Split(ap.diff, "\n") {
-									col := t.Text
-									switch {
-									case strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++"):
-										col = colors.Live
-									case strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---"):
-										col = colors.Danger
-									case strings.HasPrefix(line, "@@"):
-										col = t.Accent
-									case strings.HasPrefix(line, "---") || strings.HasPrefix(line, "+++"):
-										col = t.TextMuted
-									}
-									ui.Text(c, line).FontSize(design.TextSmall - 0.5).Font(design.FontTerminal).TextColor(col).Selectable()
-								}
-							})
+							renderUnifiedDiffLines(c, colors, ap.diff)
 						default:
 							displayCmd := ap.command
 							if esc, susp := ai.EscapeSuspiciousForDisplay(ap.command); susp {
@@ -3027,9 +3875,24 @@ func (a *app) aiApprovalCard(c *ui.Context, colors design.Colors, ap *aiApproval
 					})
 				})
 		})
+		if ap.showDenyInput {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				in := ui.TextInput(c.Key("aiDenyFeedbackInput"), &ap.denyFeedback).
+					Placeholder("告诉 AI 为什么拒绝或希望如何修改…").Grow(1).MinWidth(0).AutoFocus()
+				in.OnSubmit(func() {
+					a.resolveAgentApproval(ap, aiApprovalDecision{feedback: strings.TrimSpace(ap.denyFeedback)})
+				})
+				ui.Button(c.Key("aiDenyFeedbackSendBtn"), "提交拒绝").Height(26).Padding(0, 10).OnClick(func() {
+					a.resolveAgentApproval(ap, aiApprovalDecision{feedback: strings.TrimSpace(ap.denyFeedback)})
+				})
+			})
+		}
 		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
 			ui.Button(c.Key("aiDenyBtn"), locales.AiDenyExec()).Height(26).Padding(0, 12).OnClick(func() {
 				a.resolveAgentApproval(ap, aiApprovalDecision{})
+			})
+			ui.Button(c.Key("aiDenyFeedbackToggleBtn"), locales.AiDenyWithFeedback()).Height(26).Padding(0, 10).OnClick(func() {
+				ap.showDenyInput = !ap.showDenyInput
 			})
 			if !ap.dangerous && ap.kind == approvalExec && ap.baseProg != "" {
 				ui.Button(c.Key("aiAllowSessionBtn"), "本会话允许 "+ap.baseProg).Height(26).Padding(0, 10).OnClick(func() {
@@ -3212,6 +4075,30 @@ func (a *app) aiComposer(c *ui.Context, colors design.Colors) {
 			})
 		}
 
+		// 待发送队列（运行中继续输入自动排队）
+		if len(p.queuedPrompts) > 0 {
+			ui.Row(c).Gap(6).Wrap().Children(func() {
+				for qIdx, qp := range p.queuedPrompts {
+					idx := qIdx
+					chip := ui.Row(c).Padding(2, 6).Gap(4).AlignItems(ui.Center).Radius(design.RadiusChip).
+						Background(colors.Hover).Border(1, colors.Hairline)
+					chip.Children(func() {
+						ui.Text(c, "排队："+qp).FontSize(design.TextSmall - 1).TextColor(t.TextMuted).SingleLine().Ellipsis("…").MaxWidth(220)
+						ui.ButtonBase(c.Key(fmt.Sprintf("aiDropQueue:%d", idx))).Label("取消排队").Size(14, 14).Center().Children(func() {
+							ui.Icon(c, design.Icon("x")).FontSize(10).TextColor(colors.TextFaint)
+						}).OnClick(func() {
+							if idx < len(p.queuedPrompts) {
+								p.queuedPrompts = slices.Delete(p.queuedPrompts, idx, idx+1)
+								if conv := p.convByID(p.convID); conv != nil {
+									conv.QueuedPrompts = p.queuedPrompts
+								}
+							}
+						})
+					})
+				}
+			})
+		}
+
 		// 已附加的 @ 上下文标签
 		if len(p.attachedContexts) > 0 {
 			ui.Row(c).Gap(6).Wrap().Children(func() {
@@ -3302,6 +4189,28 @@ func (a *app) aiComposer(c *ui.Context, colors design.Colors) {
 							}
 						}
 					}
+				}
+				if k.Key == ui.KeyUp && k.Mods == 0 && !slashOpen && !mentionOpen && strings.TrimSpace(cur) == "" && len(p.inputHistory) > 0 {
+					if p.inputHistIdx <= 0 || p.inputHistIdx > len(p.inputHistory) {
+						p.inputHistIdx = len(p.inputHistory)
+					}
+					if p.inputHistIdx > 0 {
+						p.inputHistIdx--
+						val := p.inputHistory[p.inputHistIdx]
+						p.query = val
+						k.SetText(val)
+						return true
+					}
+				}
+				if k.Key == ui.KeyDown && k.Mods == 0 && !slashOpen && !mentionOpen && len(p.inputHistory) > 0 && p.inputHistIdx < len(p.inputHistory) {
+					p.inputHistIdx++
+					val := ""
+					if p.inputHistIdx < len(p.inputHistory) {
+						val = p.inputHistory[p.inputHistIdx]
+					}
+					p.query = val
+					k.SetText(val)
+					return true
 				}
 				if k.Key == ui.KeyEnter && k.Mods == 0 {
 					p.query = cur
