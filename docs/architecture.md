@@ -75,7 +75,8 @@ flowchart TB
 | 文件 | 职责 |
 |---|---|
 | `main.go` | 启动：配置目录、设备 ID、打开保险库、自动解锁、加载本机设置、创建窗口、接上 `a.post`、探测系统安全存储可用性与后台主机连通性 |
-| `app.go` | `app` 状态结构；连接流程（`connect`、`connectFailed`、`askSecret`、`submitSecret`、`rememberCredentials`）；标签和窗格树（拆分、关闭、重连）；保活；文件抽屉；登录后脚本触发 |
+| `app.go` | `app` 状态结构、保险库会话生命周期树（`vaultCtx`/`vaultCancel`）与派生数据缓存版本号（`dataRev`）；连接流程（`connect`、`connectFailed`、`askSecret`、`submitSecret`、`rememberCredentials`）；标签和窗格树（拆分、关闭、重连）；保活；文件抽屉；登录后脚本触发 |
+| `components.go` | 跨面板共享 UI 组件与通用状态更新辅助（`confirmDeleteDialog`、`secretClearField`、`updateSettings`） |
 | `library.go` | 保险库与界面之间的数据层：`reload`、`apply`、`hostChange`/`keyChange`/`settingsChange`；本机设置（`device.json`）读写；设置主密码（`requireProtection`、`submitSetup`）；解锁和“在这台设备上记住”；探测系统安全存储是否受支持（`ErrUnsupported` 降级） |
 | `sync.go`、`syncdir.go` | WebDAV 同步的触发，以及同步文件夹：本地写入后导出、轮询合并、冲突副本确认后删除。密码只进出系统安全存储，文件夹路径在本机设置 |
 | `knownhosts.go` | 用保险库实现 `sshconn.TrustedKeys`；已知主机列表、指纹摘要与重置/删除主机密钥 |
@@ -98,6 +99,7 @@ flowchart TB
 | `broadcast.go` | 广播输入：工作区控制条（窗格编号芯片与全选当前窗格）、生产环境确认、把当前窗格的键盘输入镜像到其他窗格 |
 | `paths.go` | `~/` 展开 |
 | `e2e.go` | 只在 `-tags e2e` 构建里引入自动化插件 |
+| `aiagent_exec.go`、`aiagent_exec_unix.go`、`aiagent_exec_windows.go` | AI Agent 跨平台本地命令流式执行与输出限流（Unix 进程组隔离 / Windows job 清理） |
 | `locales/` | 界面文案（简体中文、英文）。源语言是 `zh-Hans`，`catalog_gen.go` 由 `go tool mygo generate` 生成 |
 
 ### design/
@@ -122,7 +124,8 @@ sequenceDiagram
 - `a.post` 在正式运行时是 `win.Update`，在测试里是一个队列，由 `harness.pump` 在测试线程执行。
 - 后台 goroutine 可以直接调用并发安全的对象（`vault.Vault`、`sshconn.Client`），但不能碰 `a.hosts`、`a.tabs` 这类界面状态。`vaultTrust` 就是这样：它在连接 goroutine 里读写保险库，不碰界面。
 - 需要阻塞的系统调用（文件选择框 `mygo.Dialog.Open`）也放在后台，结果用 `a.post` 送回来（见 `pickKeyFile`）。
-- 取消：每个连接有一个 `context`。`cancel` 只能在回到主线程之后调用，否则 `connectFailed` 会把真正的失败误判成用户取消。
+- 取消：每个连接有一个 `context`。`cancel` 只能在回到主线程之后调用，否则 `connectFailed` 会把真正的失败误判成用户取消。所有绑定保险库会话的后台任务派生自 `a.vaultCtx`，锁定保险库时统一调用 `a.vaultCancel()` 级联中止。
+- 派生缓存：侧栏分组列表、标签聚合、已知主机列表与命令面板条目等视图派生数据按 `a.dataRev` 缓存，仅在保险库数据变更时失效重算，避免 60fps 渲染循环重复分配。
 
 ## 关键数据流
 
