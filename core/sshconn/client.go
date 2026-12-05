@@ -479,16 +479,21 @@ type ExecResult struct {
 }
 
 type limitedWriter struct {
-	mu        sync.Mutex
-	buf       bytes.Buffer
-	limit     int
-	truncated bool
-	onWrite   func(string)
+	mu         sync.Mutex
+	buf        bytes.Buffer
+	limit      int
+	totalSeen  int
+	hardStop   int
+	truncated  bool
+	onWrite    func(string)
+	onHardStop func()
 }
 
 func (w *limitedWriter) Write(p []byte) (int, error) {
 	var chunk string
+	var triggerStop func()
 	w.mu.Lock()
+	w.totalSeen += len(p)
 	if w.limit <= 0 {
 		w.buf.Write(p)
 		if w.onWrite != nil && len(p) > 0 {
@@ -513,10 +518,16 @@ func (w *limitedWriter) Write(p []byte) (int, error) {
 			w.truncated = true
 		}
 	}
+	if w.hardStop > 0 && w.totalSeen >= w.hardStop && w.onHardStop != nil {
+		triggerStop = w.onHardStop
+	}
 	cb := w.onWrite
 	w.mu.Unlock()
 	if cb != nil && chunk != "" {
 		cb(chunk)
+	}
+	if triggerStop != nil {
+		triggerStop()
 	}
 	// 消费全部字节，避免远端因管道阻塞而无法退出。
 	return len(p), nil
@@ -557,13 +568,20 @@ func (c *Client) ExecContextStream(ctx context.Context, cmd string, maxBytes int
 	}
 	defer sess.Close()
 
+	hardStopBytes := max(maxBytes*4, 1<<20)
+	earlyStopCh := make(chan struct{})
+	var earlyStopOnce sync.Once
+	triggerHardStop := func() {
+		earlyStopOnce.Do(func() { close(earlyStopCh) })
+	}
+
 	var stdoutCB, stderrCB func(string)
 	if onChunk != nil {
 		stdoutCB = func(s string) { onChunk("stdout", s) }
 		stderrCB = func(s string) { onChunk("stderr", s) }
 	}
-	stdout := &limitedWriter{limit: maxBytes, onWrite: stdoutCB}
-	stderr := &limitedWriter{limit: maxBytes, onWrite: stderrCB}
+	stdout := &limitedWriter{limit: maxBytes, hardStop: hardStopBytes, onWrite: stdoutCB, onHardStop: triggerHardStop}
+	stderr := &limitedWriter{limit: maxBytes, hardStop: hardStopBytes, onWrite: stderrCB, onHardStop: triggerHardStop}
 	sess.Stdout = stdout
 	sess.Stderr = stderr
 
@@ -579,6 +597,19 @@ func (c *Client) ExecContextStream(ctx context.Context, cmd string, maxBytes int
 	var waitErr error
 	select {
 	case waitErr = <-done:
+	case <-earlyStopCh:
+		go func() { _ = sess.Signal(ssh.SIGTERM) }()
+		_ = sess.Close()
+		select {
+		case <-done:
+		case <-time.After(200 * time.Millisecond):
+		}
+		return ExecResult{
+			Stdout:    stdout.String(),
+			Stderr:    stderr.String(),
+			ExitCode:  0,
+			Truncated: true,
+		}, nil
 	case <-ctx.Done():
 		// 先关闭会话通道再异步发送 SIGTERM，避免 TCP 黑洞时 wantReply 阻塞取消流程。
 		go func() { _ = sess.Signal(ssh.SIGTERM) }()

@@ -239,3 +239,78 @@ func TestSafetyFailClosedSessionScopeAndExtendedMatrix(t *testing.T) {
 		t.Fatal("expected env to be excluded from silent read-only probe")
 	}
 }
+
+func TestResourceSoftGuardsSTWDebuggersAndMemorySandbox(t *testing.T) {
+	// 1. 无边界资源扫描应触发 L2 软拦截
+	softCases := []string{
+		"grep -rn error /var/log",
+		"grep -R token /data",
+		"cat /var/log/app.log",
+		"find / -name '*.log'",
+		"journalctl -u nginx",
+		"docker logs my-container",
+		"kubectl logs pod-123",
+		"redis-cli KEYS '*'",
+		"lsof -i :8080",
+		"du -sh /",
+		"rg error /var",
+		"sort /tmp/huge.log",
+	}
+	for _, cmd := range softCases {
+		r := AnalyzeExecCommand(cmd, SafetyOptions{})
+		if r.SoftGuardReason == "" || r.SoftGuardHint == "" {
+			t.Errorf("expected soft guard for unbounded command %q, got %+v", cmd, r)
+		}
+	}
+
+	// 2. 有边界/安全写法不应被软拦截（不打扰用户）
+	safeCases := []string{
+		"grep -rnI -m 100 error /var/log/nginx",
+		"cat /etc/hosts",
+		"cat /var/log/app.log | head -n 50",
+		"tail -n 200 /var/log/app.log | grep error",
+		"find /etc -maxdepth 2 -name '*.conf'",
+		"journalctl -n 100 --no-pager",
+		"docker logs --tail 100 my-container",
+		"lsof -nP -i :8080",
+		"ps aux | grep nginx",
+		"sort -S 64M /tmp/huge.log",
+	}
+	for _, cmd := range safeCases {
+		r := AnalyzeExecCommand(cmd, SafetyOptions{})
+		if r.SoftGuardReason != "" {
+			t.Errorf("safe bounded command %q should not trigger soft guard, got %q", cmd, r.SoftGuardReason)
+		}
+	}
+
+	// 3. STW / 线上扰动类诊断工具应标为 RiskDangerous
+	stwCases := []string{
+		"strace -p 1234",
+		"gdb -p 1234",
+		"jmap -dump:format=b,file=/tmp/h.bin 1234",
+		"jstack -F 1234",
+		"tcpdump -i eth0 port 80",
+	}
+	for _, cmd := range stwCases {
+		r := AnalyzeExecCommand(cmd, SafetyOptions{})
+		if r.Level != RiskDangerous {
+			t.Errorf("expected RiskDangerous for STW/disruptive tool %q, got %v", cmd, r.Level)
+		}
+	}
+	// 带 -c 抓包上限的 tcpdump 不属于无上限危险
+	if r := AnalyzeExecCommand("tcpdump -c 20 -i eth0 port 80", SafetyOptions{}); r.Level == RiskDangerous {
+		t.Fatalf("bounded tcpdump -c 20 should not be RiskDangerous")
+	}
+
+	// 4. ShouldApplyMemorySandbox 仅对经典文本/扫描工具返回 true，排除大 VAS 运行时
+	for _, cmd := range []string{"grep -I error a.log", "awk '{print $1}' a.txt", "cat /etc/hosts", "find /etc -maxdepth 2"} {
+		if !ShouldApplyMemorySandbox(cmd) {
+			t.Errorf("expected ShouldApplyMemorySandbox=true for %q", cmd)
+		}
+	}
+	for _, cmd := range []string{"go version", "java -version", "node -v", "python3 -V", "rg error .", "docker ps"} {
+		if ShouldApplyMemorySandbox(cmd) {
+			t.Errorf("expected ShouldApplyMemorySandbox=false for large-VAS runtime %q", cmd)
+		}
+	}
+}

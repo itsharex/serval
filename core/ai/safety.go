@@ -36,6 +36,9 @@ type CommandRisk struct {
 	AllowScope      string
 	ParseFailed     bool
 	HasControlChars bool
+	SoftGuardReason string
+	SoftGuardHint   string
+	IsHeavyScan     bool
 }
 
 // AnalyzeExecCommand 对即将执行的命令进行结构化静态安全分析（Fail-Closed）。
@@ -92,25 +95,42 @@ func AnalyzeExecCommand(cmd string, opts SafetyOptions) CommandRisk {
 		}
 	}
 
+	var softReason, softHint string
+	var heavyScan bool
+	if !opts.IsWindows {
+		if f, pErr := parseBashScript(normalized); pErr == nil && f != nil {
+			softReason, softHint, heavyScan = analyzeResourceSoftGuard(f)
+		}
+	}
+
 	for _, re := range opts.AllowRegex {
 		if re != nil && re.MatchString(trimmed) {
 			return CommandRisk{
-				Level:      RiskReadOnly,
-				AllowScope: SessionAllowScope(trimmed, opts.Production),
+				Level:           RiskReadOnly,
+				AllowScope:      SessionAllowScope(trimmed, opts.Production),
+				SoftGuardReason: softReason,
+				SoftGuardHint:   softHint,
+				IsHeavyScan:     heavyScan,
 			}
 		}
 	}
 
 	if !opts.IsWindows && IsReadOnlyProbeCommand(trimmed) {
 		return CommandRisk{
-			Level:      RiskReadOnly,
-			AllowScope: SessionAllowScope(trimmed, opts.Production),
+			Level:           RiskReadOnly,
+			AllowScope:      SessionAllowScope(trimmed, opts.Production),
+			SoftGuardReason: softReason,
+			SoftGuardHint:   softHint,
+			IsHeavyScan:     heavyScan,
 		}
 	}
 
 	return CommandRisk{
-		Level:      RiskNormal,
-		AllowScope: SessionAllowScope(trimmed, opts.Production),
+		Level:           RiskNormal,
+		AllowScope:      SessionAllowScope(trimmed, opts.Production),
+		SoftGuardReason: softReason,
+		SoftGuardHint:   softHint,
+		IsHeavyScan:     heavyScan,
 	}
 }
 
@@ -1188,6 +1208,38 @@ func isDangerousInvocation(prog string, args []string) bool {
 				return true
 			}
 		}
+		if prog == "redis-cli" {
+			for _, kw := range []string{"debug ", "shutdown", "config set"} {
+				if strings.Contains(joined, kw) {
+					return true
+				}
+			}
+		}
+	case prog == "strace" || prog == "ltrace" || prog == "gdb" || prog == "lldb" || prog == "jmap" || prog == "gcore":
+		return true
+	case prog == "jstack":
+		for _, a := range args {
+			if a == "-F" {
+				return true
+			}
+		}
+	case prog == "perf":
+		for _, a := range args {
+			if strings.ToLower(a) == "record" {
+				return true
+			}
+		}
+	case prog == "tcpdump":
+		hasCount := false
+		for _, a := range args {
+			if a == "-c" || strings.HasPrefix(a, "-c") {
+				hasCount = true
+				break
+			}
+		}
+		if !hasCount {
+			return true
+		}
 	case prog == "curl" || prog == "wget":
 		for _, a := range args {
 			la := strings.ToLower(a)
@@ -1232,4 +1284,292 @@ func isDangerousInvocation(prog string, args []string) bool {
 		}
 	}
 	return false
+}
+
+// ShouldApplyMemorySandbox 判断命令是否适合在远端施加单进程虚拟内存上限（ulimit -v）。
+// 仅对经典 C/POSIX 文本与文件扫描工具启用；刻意排除 go/java/node/python/rg/docker 等大虚拟地址空间运行时，避免误杀。
+func ShouldApplyMemorySandbox(cmd string) bool {
+	trimmed := strings.TrimSpace(cmd)
+	if trimmed == "" {
+		return false
+	}
+	file, err := parseBashScript(trimmed)
+	if err != nil || file == nil {
+		return false
+	}
+	allowed := map[string]bool{
+		"grep": true, "egrep": true, "fgrep": true,
+		"sed": true, "awk": true, "gawk": true, "mawk": true,
+		"cat": true, "head": true, "tail": true, "find": true, "du": true,
+		"ls": true, "ll": true, "la": true, "sort": true, "uniq": true,
+		"wc": true, "cut": true, "tr": true, "diff": true, "stat": true,
+		"file": true, "strings": true, "hexdump": true, "xxd": true, "jq": true,
+		"zcat": true, "zgrep": true, "bzcat": true, "xzcat": true,
+		"journalctl": true, "dmesg": true, "ps": true, "ss": true,
+		"netstat": true, "lsof": true, "df": true, "free": true,
+		"uptime": true, "uname": true, "lscpu": true, "lsblk": true,
+		"id": true, "whoami": true, "pwd": true, "echo": true, "printf": true,
+		"xargs": true, "cd": true, "test": true, "[": true, "true": true, "false": true,
+	}
+	count := 0
+	allSafe := true
+	syntax.Walk(file, func(n syntax.Node) bool {
+		if !allSafe {
+			return false
+		}
+		call, ok := n.(*syntax.CallExpr)
+		if !ok || len(call.Args) == 0 {
+			return true
+		}
+		tokens := make([]string, 0, len(call.Args))
+		for _, w := range call.Args {
+			if wordHasSubst(w) {
+				allSafe = false
+				return false
+			}
+			lit := wordToString(w)
+			tokens = append(tokens, lit)
+		}
+		start := skipCommandWrappers(tokens)
+		if start >= len(tokens) {
+			return true
+		}
+		prog := normalizeProgName(tokens[start])
+		count++
+		if !allowed[prog] {
+			allSafe = false
+			return false
+		}
+		return true
+	})
+	return count > 0 && allSafe
+}
+
+func analyzeResourceSoftGuard(file *syntax.File) (reason, hint string, heavyScan bool) {
+	if file == nil {
+		return "", "", false
+	}
+
+	// 先识别处于管道下游有 head/tail/wc 限流的命令，避免误伤 `cat big.log | head -n 50` 等安全写法。
+	boundedByPipe := map[*syntax.CallExpr]bool{}
+	syntax.Walk(file, func(n syntax.Node) bool {
+		b, ok := n.(*syntax.BinaryCmd)
+		if !ok || b.Op != syntax.Pipe {
+			return true
+		}
+		var stages []*syntax.CallExpr
+		var collect func(cm syntax.Command)
+		collect = func(cm syntax.Command) {
+			switch x := cm.(type) {
+			case *syntax.BinaryCmd:
+				if x.Op == syntax.Pipe {
+					collect(x.X.Cmd)
+					collect(x.Y.Cmd)
+				}
+			case *syntax.CallExpr:
+				stages = append(stages, x)
+			}
+		}
+		if b.X != nil {
+			collect(b.X.Cmd)
+		}
+		if b.Y != nil {
+			collect(b.Y.Cmd)
+		}
+		hasHeadOrTail := false
+		for i := len(stages) - 1; i >= 0; i-- {
+			if stages[i] == nil || len(stages[i].Args) == 0 {
+				continue
+			}
+			if hasHeadOrTail {
+				boundedByPipe[stages[i]] = true
+			}
+			if !wordHasSubst(stages[i].Args[0]) {
+				p := normalizeProgName(wordToString(stages[i].Args[0]))
+				if p == "head" || p == "tail" || p == "wc" {
+					hasHeadOrTail = true
+				}
+			}
+		}
+		return true
+	})
+
+	isBroadDir := func(p string) bool {
+		c := cleanUnixPath(p)
+		switch c {
+		case "/", "/var", "/data", "/opt", "/home", "/usr", "/root", "/etc", ".", "..":
+			return true
+		}
+		return strings.HasPrefix(c, "/var/lib")
+	}
+	hasAnyFlag := func(args []string, longFlags []string, shortChars string) bool {
+		for _, a := range args {
+			for _, lf := range longFlags {
+				if a == lf || strings.HasPrefix(a, lf+"=") {
+					return true
+				}
+			}
+			if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && shortChars != "" {
+				for _, ch := range shortChars {
+					if strings.ContainsRune(a[1:], ch) {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+
+	syntax.Walk(file, func(n syntax.Node) bool {
+		if reason != "" {
+			return false
+		}
+		call, ok := n.(*syntax.CallExpr)
+		if !ok || len(call.Args) == 0 {
+			return true
+		}
+		tokens := make([]string, 0, len(call.Args))
+		for _, w := range call.Args {
+			if !wordHasSubst(w) {
+				tokens = append(tokens, wordToString(w))
+			} else {
+				tokens = append(tokens, "")
+			}
+		}
+		start := skipCommandWrappers(tokens)
+		if start >= len(tokens) || tokens[start] == "" {
+			return true
+		}
+		prog := normalizeProgName(tokens[start])
+		args := tokens[start+1:]
+		pipedLimit := boundedByPipe[call]
+
+		switch prog {
+		case "tar", "gzip", "bzip2", "xz", "zstd", "zip", "mysqldump", "pg_dump", "mongodump", "rsync":
+			heavyScan = true
+		case "grep", "egrep", "fgrep":
+			recursive := hasAnyFlag(args, []string{"--recursive", "--dereference-recursive"}, "rR")
+			if recursive {
+				heavyScan = true
+				skipBin := hasAnyFlag(args, []string{"--binary-files=without-match"}, "I")
+				hasMax := hasAnyFlag(args, []string{"--max-count"}, "m") || pipedLimit
+				broad := false
+				for _, a := range args {
+					if a != "" && !strings.HasPrefix(a, "-") && isBroadDir(a) {
+						broad = true
+					}
+				}
+				if !skipBin || (!hasMax && broad) {
+					reason = "禁止无边界递归 grep 扫描（可能读取二进制或超大文件引发内存暴涨/OOM）"
+					hint = "请先用 `ls -lh` 确认目录/文件大小，或改用 `sftp_grep` 工具；若需命令行 grep，请加上 `-I`（跳过二进制）与 `-m 100`（限制匹配数）并缩小路径范围。"
+					return false
+				}
+			}
+		case "rg":
+			hasMax := hasAnyFlag(args, []string{"--max-count"}, "m") || pipedLimit
+			for _, a := range args {
+				if a != "" && !strings.HasPrefix(a, "-") && isBroadDir(a) {
+					heavyScan = true
+					if !hasMax {
+						reason = "禁止对根目录或大型目录执行无上限 rg 递归扫描"
+						hint = "请缩小搜索目录，或加上 `-j 2 -m 100` 限制并发线程与匹配行数。"
+						return false
+					}
+				}
+			}
+		case "cat":
+			if !pipedLimit {
+				for _, a := range args {
+					if a == "" || strings.HasPrefix(a, "-") {
+						continue
+					}
+					low := strings.ToLower(a)
+					for _, ext := range []string{".log", ".out", ".json", ".jsonl", ".csv", ".tsv", ".sql", ".dump", ".bin", ".dat", ".wal"} {
+						if strings.HasSuffix(low, ext) || strings.HasPrefix(low, "/var/log/") {
+							heavyScan = true
+							reason = "直接 cat 大日志/数据文件可能导致输出洪水与高内存占用"
+							hint = "请先 `ls -lh " + a + "` 查看大小，并改用 `tail -n 200 " + a + "` 或 `sftp_read` 分页/尾读。"
+							return false
+						}
+					}
+				}
+			}
+		case "find":
+			hasDepth := hasAnyFlag(args, []string{"-maxdepth", "-mindepth"}, "")
+			for _, a := range args {
+				if a != "" && !strings.HasPrefix(a, "-") && isBroadDir(a) {
+					heavyScan = true
+					if !hasDepth {
+						reason = "在根目录或大型目录下执行无深度限制的 find 可能引发磁盘 I/O 风暴"
+						hint = "请加上 `-maxdepth 3 -xdev` 限制扫描深度和文件系统边界，或改用 `sftp_find`。"
+						return false
+					}
+				}
+			}
+		case "journalctl":
+			heavyScan = true
+			if !pipedLimit && !hasAnyFlag(args, []string{"--lines", "--since", "--until"}, "nS") {
+				reason = "journalctl 未限制行数或时间范围，可能输出海量历史日志"
+				hint = "请加上 `-n 200 --no-pager` 或 `--since '1 hour ago'`。"
+				return false
+			}
+		case "docker", "podman", "kubectl":
+			sub := firstSubcommand(args, map[string]bool{"-n": true, "--namespace": true, "--context": true, "-H": true})
+			if sub == "logs" {
+				heavyScan = true
+				if !pipedLimit && !hasAnyFlag(args, []string{"--tail", "--since", "--since-time"}, "n") {
+					reason = prog + " logs 未指定 --tail 或 --since，可能拉取数 GB 容器历史日志"
+					hint = "请加上 `--tail 200` 或 `--since 30m`。"
+					return false
+				}
+			}
+		case "redis-cli":
+			for _, a := range args {
+				if strings.EqualFold(a, "keys") {
+					reason = "redis-cli KEYS 命令会阻塞单线程 Redis 主进程，严重影响线上服务"
+					hint = "请改用非阻塞的 `redis-cli --scan --pattern '...' | head -n 50` 或 `SCAN 0 COUNT 100`。"
+					return false
+				}
+			}
+		case "lsof":
+			hasN := hasAnyFlag(args, nil, "n")
+			hasP := hasAnyFlag(args, nil, "P")
+			if !hasN || !hasP {
+				reason = "lsof 未同时指定 -nP，可能触发海量 DNS/端口反解导致长时间卡死"
+				hint = "请加上 `-nP` 参数（如 `lsof -nP -i :8080`），或改用 `ss -tulpn`。"
+				return false
+			}
+		case "du":
+			hasDepth := hasAnyFlag(args, []string{"--max-depth"}, "d")
+			for _, a := range args {
+				if a != "" && !strings.HasPrefix(a, "-") && (cleanUnixPath(a) == "/" || strings.HasPrefix(cleanUnixPath(a), "/*")) {
+					heavyScan = true
+					if !hasDepth {
+						reason = "全盘执行 du 可能引发长期高磁盘 I/O"
+						hint = "请加上 `-xh -d 1` 限制单文件系统与目录深度，或指定具体的子目录。"
+						return false
+					}
+				}
+			}
+		case "sort":
+			if !hasAnyFlag(args, []string{"--buffer-size"}, "S") {
+				for _, a := range args {
+					if a == "" || strings.HasPrefix(a, "-") {
+						continue
+					}
+					low := strings.ToLower(a)
+					for _, ext := range []string{".log", ".csv", ".json", ".txt", ".dat", ".out"} {
+						if strings.HasSuffix(low, ext) {
+							heavyScan = true
+							reason = "对大文件执行无内存上限的 sort 可能耗尽内存或写满 /tmp"
+							hint = "请加上 `-S 128M` 限制 sort 内存缓冲，或先用 `head`/`tail` 截取后再排序。"
+							return false
+						}
+					}
+				}
+			}
+		}
+		return true
+	})
+	return reason, hint, heavyScan
 }

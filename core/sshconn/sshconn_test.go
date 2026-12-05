@@ -1271,3 +1271,26 @@ func TestOpenShellContextTimeoutAndCancel(t *testing.T) {
 		}
 	})
 }
+
+func TestExecContextStreamEarlyStopsOutputFlood(t *testing.T) {
+	requireDevShell(t)
+	server := startServer(t, devsshd.Options{})
+	client := mustDial(t, dialConfig(server, acceptAll(t)))
+	defer client.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	start := time.Now()
+	// 持续吐出大量输出，触发 1MB 硬上限早停，不应等到 10s 超时
+	res, err := client.ExecContextStream(ctx, "yes serval-flood-line-0123456789", 64<<10, nil)
+	if err != nil {
+		t.Fatalf("期望早停返回截断结果而非错误，实际 err=%v", err)
+	}
+	if !res.Truncated {
+		t.Fatalf("期望 Truncated=true")
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("输出洪水早停过慢: %v", elapsed)
+	}
+}

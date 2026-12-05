@@ -3290,3 +3290,95 @@ func TestAIP0SafetyAndP1OperatorWorkflow(t *testing.T) {
 		t.Fatalf("ToolsUnsupported=true 的模型不应发送 tools 定义, cfg=%+v", h.a.activeAIConfig())
 	}
 }
+
+func TestAIResourceGuardrailsSoftBounceSandboxAndHighLoadBrake(t *testing.T) {
+	h := newHarness(t)
+	h.a.openLocalTerminal()
+	h.pump("等待本地终端就绪", func() bool {
+		return len(h.a.tabs) >= 1 && h.a.tabs[0].focus != nil
+	})
+	h.a.openAI()
+	h.tt.Frame()
+
+	snap := h.a.captureAISessionSnapshot()
+	turnState := &aiTurnExecState{
+		outputStore: ai.NewToolOutputStore(),
+		redact:      true,
+	}
+	defer turnState.close()
+
+	runTool := func(cmd string) (string, bool) {
+		var out string
+		var isErr, done atomic.Bool
+		go func() {
+			o, e := h.a.executeAgentToolStream(context.Background(), h.a.ai.convID, h.a.ai.reqSeq, snap, aiModeAuto, turnState, nil, ai.ToolCall{
+				ID:       "call_guard",
+				Type:     "function",
+				Function: ai.ToolCallFunction{Name: "ssh_exec", Arguments: fmt.Sprintf(`{"command":%q}`, cmd)},
+			}, nil)
+			out = o
+			isErr.Store(e)
+			done.Store(true)
+		}()
+		h.pump("等待护栏返回", func() bool { return done.Load() })
+		return out, isErr.Load()
+	}
+
+	// 1. 首次无边界 grep -r 应触发 L2 软拦截，打回给 AI 且不弹窗打扰用户
+	out1, err1 := runTool("grep -rn error /var/log")
+	if !err1 || !strings.Contains(out1, "安全资源护栏已软拦截") || h.a.ai.pendingApproval != nil {
+		t.Fatalf("期望首次无边界 grep 静默软拦截且不弹窗，err=%v approval=%v out=%s", err1, h.a.ai.pendingApproval, out1)
+	}
+
+	// 2. 同一条软拦截连续命中第二次应升级为人工确认逃生通道
+	var out2 string
+	var err2, done2 atomic.Bool
+	go func() {
+		o, e := h.a.executeAgentToolStream(context.Background(), h.a.ai.convID, h.a.ai.reqSeq, snap, aiModeAuto, turnState, nil, ai.ToolCall{
+			ID:       "call_guard_2",
+			Type:     "function",
+			Function: ai.ToolCallFunction{Name: "ssh_exec", Arguments: `{"command":"grep -rn error /var/log"}`},
+		}, nil)
+		out2 = o
+		err2.Store(e)
+		done2.Store(true)
+	}()
+	h.pump("等待逃生通道审批卡片", func() bool { return h.a.ai.pendingApproval != nil })
+	h.click("拒绝")
+	h.pump("等待逃生通道拒绝返回", func() bool { return done2.Load() })
+	if !err2.Load() || !strings.Contains(out2, "拒绝") {
+		t.Fatalf("期望逃生通道审批拒绝生效，err=%v out=%s", err2.Load(), out2)
+	}
+
+	// 3. 验证远端沙箱包装：grep 注入 ulimit -v 524288，python3 不注入 ulimit -v
+	wrappedGrep := wrapRemoteCommandWithSandbox("grep -I -m 10 err a.log", "/var/log", 20, 524288, true)
+	if !strings.Contains(wrappedGrep, "ulimit -v 524288") || !strings.Contains(wrappedGrep, "timeout -k 3 20") {
+		t.Fatalf("期望 grep 沙箱包含 ulimit -v 与 timeout，实际=%s", wrappedGrep)
+	}
+	wrappedPy := wrapRemoteCommandWithSandbox("python3 -V", "/tmp", 20, 0, true)
+	if strings.Contains(wrappedPy, "ulimit -v") {
+		t.Fatalf("python3 不应注入 ulimit -v，实际=%s", wrappedPy)
+	}
+
+	// 4. L3 高负载动态刹车：当监控显示内存使用率 >= 80% 时，有边界重扫描命令也应强制人工确认
+	h.a.tabs[0].monitorOpen = true
+	h.a.tabs[0].stats = ServerStats{
+		MemTotalBytes: 64 << 30,
+		MemUsedBytes:  56 << 30, // 87.5%
+	}
+	var done3 atomic.Bool
+	go func() {
+		_, _ = h.a.executeAgentToolStream(context.Background(), h.a.ai.convID, h.a.ai.reqSeq, snap, aiModeAuto, turnState, nil, ai.ToolCall{
+			ID:       "call_high_mem",
+			Type:     "function",
+			Function: ai.ToolCallFunction{Name: "ssh_exec", Arguments: `{"command":"grep -I -m 10 error /var/log/app.log"}`},
+		}, nil)
+		done3.Store(true)
+	}()
+	h.pump("等待高负载刹车审批卡片", func() bool { return h.a.ai.pendingApproval != nil })
+	if !h.tt.HasText("内存使用率已超过 80%") {
+		t.Fatalf("期望高负载刹车提示内存超 80%%，texts=%q", h.tt.Texts())
+	}
+	h.click("拒绝")
+	h.pump("等待高负载拒绝完成", func() bool { return done3.Load() })
+}
