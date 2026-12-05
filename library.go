@@ -305,7 +305,13 @@ func (a *app) apply(changes ...vault.Change) error {
 	// 标签和卡片标题里的主机副本跟着更新（改名、改密码后重新连接要用新值）。
 	for _, t := range a.tabs {
 		if i := slices.IndexFunc(a.hosts, func(h hosts.Host) bool { return h.ID == t.host.ID }); i >= 0 {
+			wasProd := t.host.Production
 			t.host = a.hosts[i]
+			if !wasProd && t.host.Production && t.root != nil {
+				t.root.each(func(p *pane) {
+					a.removeBroadcast(p.id)
+				})
+			}
 		}
 	}
 	a.noteVaultChanged()

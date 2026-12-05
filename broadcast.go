@@ -505,8 +505,10 @@ func (a *app) broadcastDialog(c *ui.Context) {
 			a.toast(ui.Toast{Title: "已把当前标签页的窗格加入广播"})
 			return
 		}
-		a.addBroadcast(panePtr)
-		a.toast(ui.Toast{Title: "已加入广播"})
+		if panePtr.term != nil && !panePtr.ended {
+			a.addBroadcast(panePtr)
+			a.toast(ui.Toast{Title: "已加入广播"})
+		}
 		return
 	}
 	if len(a.broadcast) == 0 {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,11 +22,13 @@ import (
 // 光标定位和清屏不模拟，全屏程序的日志不是屏幕回放。
 
 type sessionLog struct {
-	mu     sync.Mutex
-	f      *os.File
-	dir    string
-	strip  sessionStripper
-	failed bool
+	mu       sync.Mutex
+	f        *os.File
+	bw       *bufio.Writer
+	dir      string
+	strip    sessionStripper
+	failed   bool
+	lastSync time.Time
 }
 
 // sessionStripper 跨多次写入保持当前行，因为回车可能落在两个数据包之间。
@@ -46,12 +49,20 @@ func (s *sessionLog) write(p []byte) error {
 	if text == "" {
 		return nil
 	}
-	if _, err := s.f.Write([]byte(text)); err != nil {
+	if _, err := s.bw.WriteString(text); err != nil {
 		s.failed = true
 		return err
 	}
 	if strings.Contains(text, "\n") {
-		s.f.Sync()
+		if err := s.bw.Flush(); err != nil {
+			s.failed = true
+			return err
+		}
+		// 仅节流 fsync（每秒至多一次），避免高频终端输出被磁盘 fsync 拖垮。
+		if time.Since(s.lastSync) >= time.Second {
+			_ = s.f.Sync()
+			s.lastSync = time.Now()
+		}
 	}
 	return nil
 }
@@ -72,8 +83,10 @@ func (s *sessionLog) open(dir, name string) error {
 		return err
 	}
 	s.f = f
+	s.bw = bufio.NewWriterSize(f, 16<<10)
 	s.dir = dir
 	s.failed = false
+	s.lastSync = time.Now()
 	return nil
 }
 
@@ -99,11 +112,16 @@ func (s *sessionLog) closeLocked() {
 	if s.f == nil {
 		return
 	}
-	if tail := s.strip.flush(); tail != "" {
-		s.f.Write([]byte(tail))
+	if tail := s.strip.flush(); tail != "" && s.bw != nil {
+		_, _ = s.bw.WriteString(tail)
 	}
+	if s.bw != nil {
+		_ = s.bw.Flush()
+	}
+	_ = s.f.Sync()
 	s.f.Close()
 	s.f = nil
+	s.bw = nil
 	s.strip = sessionStripper{}
 }
 

@@ -9,6 +9,8 @@ package design
 
 import (
 	"embed"
+	"io/fs"
+	"strings"
 	"sync"
 
 	"github.com/egoist/mygo/plugins/terminal"
@@ -69,8 +71,22 @@ func glow(c ui.Color) ui.LinearGradient {
 	}}
 }
 
-// Of 返回指定外观的界面颜色。
+var (
+	darkColors  = buildColors(true)
+	lightColors = buildColors(false)
+	darkTheme   = buildTheme(true, darkColors)
+	lightTheme  = buildTheme(false, lightColors)
+)
+
+// Of 返回指定外观的界面颜色（只读预计算值，零每帧分配）。
 func Of(dark bool) Colors {
+	if dark {
+		return darkColors
+	}
+	return lightColors
+}
+
+func buildColors(dark bool) Colors {
 	if dark {
 		return Colors{
 			Dark:           true,
@@ -112,10 +128,19 @@ func Of(dark bool) Colors {
 	}
 }
 
-// Theme 返回 MyGo 控件使用的主题。
+// Theme 返回 MyGo 控件使用的主题副本。
 func Theme(dark bool) *ui.Theme {
+	var copyTheme ui.Theme
+	if dark {
+		copyTheme = darkTheme
+	} else {
+		copyTheme = lightTheme
+	}
+	return &copyTheme
+}
+
+func buildTheme(dark bool, colors Colors) ui.Theme {
 	var t *ui.Theme
-	colors := Of(dark)
 	if dark {
 		t = ui.DarkTheme()
 		t.Background = ui.Hex("#12141C")
@@ -155,7 +180,7 @@ func Theme(dark bool) *ui.Theme {
 	t.InactiveAccent = t.Accent
 	t.Radius = RadiusRow
 	t.FontSize = TextBody
-	return t
+	return *t
 }
 
 // Terminal 返回终端配色。终端的底就是卡片的底，所以终端和卡片是一个整体。
@@ -230,23 +255,31 @@ func TerminalFont() terminal.Font {
 //go:embed icons/*.svg
 var iconFiles embed.FS
 
-// Icon 按名称返回 Lucide 图标。名称写错属于编程错误，会直接 panic。
-func Icon(name string) *ui.SVG {
-	iconsMu.Lock()
-	defer iconsMu.Unlock()
-	if svg, ok := icons[name]; ok {
-		return svg
-	}
-	data, err := iconFiles.ReadFile("icons/" + name + ".svg")
+var icons = func() map[string]*ui.SVG {
+	m := make(map[string]*ui.SVG)
+	entries, err := fs.ReadDir(iconFiles, "icons")
 	if err != nil {
 		panic(err)
 	}
-	svg := ui.MustParseSVG(data)
-	icons[name] = svg
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".svg") {
+			continue
+		}
+		name := strings.TrimSuffix(e.Name(), ".svg")
+		data, err := iconFiles.ReadFile("icons/" + e.Name())
+		if err != nil {
+			panic(err)
+		}
+		m[name] = ui.MustParseSVG(data)
+	}
+	return m
+}()
+
+// Icon 按名称返回预加载的 Lucide 图标（只读无锁）。名称写错属于编程错误，会直接 panic。
+func Icon(name string) *ui.SVG {
+	svg, ok := icons[name]
+	if !ok {
+		panic("unknown icon: " + name)
+	}
 	return svg
 }
-
-var (
-	iconsMu sync.Mutex
-	icons   = map[string]*ui.SVG{}
-)

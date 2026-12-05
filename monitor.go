@@ -67,11 +67,13 @@ func formatRate(bps uint64) string {
 // parseProcMetrics 解析针对 Linux / BSD 综合输出的探针数据。
 func parseProcMetrics(raw string, prev statSample, now time.Time) (ServerStats, statSample) {
 	var (
-		cur     statSample
-		stats   ServerStats
-		memFree uint64
-		buffers uint64
-		cached  uint64
+		cur         statSample
+		stats       ServerStats
+		memAvail    uint64
+		hasMemAvail bool
+		memFree     uint64
+		buffers     uint64
+		cached      uint64
 	)
 	cur.at = now
 	stats.UpdatedAt = now
@@ -117,10 +119,11 @@ func parseProcMetrics(raw string, prev statSample, now time.Time) (ServerStats, 
 		case strings.HasPrefix(line, "MemAvailable:"):
 			if len(fields) >= 2 {
 				kbVal, _ := strconv.ParseUint(fields[1], 10, 64)
-				memFree = kbVal * 1024
+				memAvail = kbVal * 1024
+				hasMemAvail = true
 			}
 		case strings.HasPrefix(line, "MemFree:"):
-			if memFree == 0 && len(fields) >= 2 {
+			if len(fields) >= 2 {
 				kbVal, _ := strconv.ParseUint(fields[1], 10, 64)
 				memFree = kbVal * 1024
 			}
@@ -133,6 +136,16 @@ func parseProcMetrics(raw string, prev statSample, now time.Time) (ServerStats, 
 			if len(fields) >= 2 {
 				kbVal, _ := strconv.ParseUint(fields[1], 10, 64)
 				cached = kbVal * 1024
+			}
+
+		// df -k / 根目录磁盘信息（置于 /proc/net/dev 冒号匹配前，避免 NFS 根挂载被吞）
+		case (strings.HasPrefix(line, "/") || strings.HasSuffix(line, " /") || strings.Contains(line, "root")) && len(fields) >= 6:
+			// Filesystem 1K-blocks Used Available Use% Mounted on
+			totalBlocks, _ := strconv.ParseUint(fields[1], 10, 64)
+			usedBlocks, _ := strconv.ParseUint(fields[2], 10, 64)
+			if totalBlocks > 0 {
+				stats.DiskTotalBytes = totalBlocks * 1024
+				stats.DiskUsedBytes = usedBlocks * 1024
 			}
 
 		// /proc/net/dev 接口流量
@@ -150,16 +163,6 @@ func parseProcMetrics(raw string, prev statSample, now time.Time) (ServerStats, 
 				}
 			}
 
-		// df -k / 根目录磁盘信息
-		case (strings.HasPrefix(line, "/") || strings.Contains(line, "root")) && len(fields) >= 6:
-			// Filesystem 1K-blocks Used Available Use% Mounted on
-			totalBlocks, _ := strconv.ParseUint(fields[1], 10, 64)
-			usedBlocks, _ := strconv.ParseUint(fields[2], 10, 64)
-			if totalBlocks > 0 {
-				stats.DiskTotalBytes = totalBlocks * 1024
-				stats.DiskUsedBytes = usedBlocks * 1024
-			}
-
 		// loadavg 独立一行（3 个浮点数）
 		case len(fields) >= 3 && !strings.Contains(line, ":"):
 			l1, err1 := strconv.ParseFloat(fields[0], 32)
@@ -173,11 +176,12 @@ func parseProcMetrics(raw string, prev statSample, now time.Time) (ServerStats, 
 
 	// 内存计算
 	if stats.MemTotalBytes > 0 {
-		if memFree == 0 && (buffers > 0 || cached > 0) {
-			memFree = buffers + cached
+		avail := memAvail
+		if !hasMemAvail {
+			avail = memFree + buffers + cached
 		}
-		if stats.MemTotalBytes >= memFree {
-			stats.MemUsedBytes = stats.MemTotalBytes - memFree
+		if stats.MemTotalBytes >= avail {
+			stats.MemUsedBytes = stats.MemTotalBytes - avail
 		}
 	}
 
@@ -245,8 +249,11 @@ func (a *app) startTabMonitor(t *tab) {
 	go func(client *sshconn.Client) {
 		defer baseCancel()
 		go func() {
-			<-stop
-			baseCancel()
+			select {
+			case <-stop:
+				baseCancel()
+			case <-baseCtx.Done():
+			}
 		}()
 		ticker := time.NewTicker(3 * time.Second)
 		defer ticker.Stop()

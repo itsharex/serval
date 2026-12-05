@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -34,9 +35,10 @@ type editorState struct {
 	tab         *tab
 	path, name  string
 	buf         *ui.TextBuffer
-	// size 和 modUnix 是打开时（或上次成功保存时）文件的大小和修改时间，精确到秒。
+	// size 和 modUnix/modNano 是打开时（或上次成功保存时）文件的大小和修改时间。
 	size    int64
 	modUnix int64
+	modNano int64
 	// version 是上次和磁盘/远端一致时的文本版本。和 buf.Version() 不同就表示还没保存。
 	version       uint64
 	statusVersion uint64
@@ -124,6 +126,9 @@ func (a *app) openLocalEditor(localPath, name string) {
 		a.post(func() {
 			a.editor.loading = false
 			a.editor.loadingName = ""
+			if !a.vaultOpen() {
+				return
+			}
 			if err != nil {
 				a.toast(ui.Toast{Title: "不能编辑 " + name, Description: editorReason(err, true), Type: "error"})
 				return
@@ -131,14 +136,19 @@ func (a *app) openLocalEditor(localPath, name string) {
 			buf := ui.NewTextBuffer(string(data))
 			a.editor = editorState{
 				open: true, fresh: true, local: true, path: localPath, name: name,
-				buf: buf, size: int64(len(data)), modUnix: mod.Unix(), version: buf.Version(),
+				buf: buf, size: int64(len(data)), modUnix: mod.unix, modNano: mod.nano, version: buf.Version(),
 			}
 		})
 	}()
 }
 
 func readLocalLimited(localPath string, limit int64) ([]byte, editorMod, error) {
-	info, err := os.Lstat(localPath)
+	f, err := os.Open(localPath)
+	if err != nil {
+		return nil, editorMod{}, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
 	if err != nil {
 		return nil, editorMod{}, err
 	}
@@ -148,17 +158,20 @@ func readLocalLimited(localPath string, limit int64) ([]byte, editorMod, error) 
 	if info.Size() > limit {
 		return nil, editorMod{}, sshconn.ErrFileTooLarge
 	}
-	data, err := os.ReadFile(localPath)
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
 		return nil, editorMod{}, err
+	}
+	if int64(len(data)) > limit {
+		return nil, editorMod{}, sshconn.ErrFileTooLarge
 	}
 	if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
 		return nil, editorMod{}, sshconn.ErrNotText
 	}
-	return data, editorMod{size: int64(len(data)), unix: info.ModTime().Unix()}, nil
+	return data, editorMod{size: int64(len(data)), unix: info.ModTime().Unix(), nano: info.ModTime().UnixNano()}, nil
 }
 
-func writeLocalFile(localPath string, data []byte, expectSize, expectUnix int64, force bool) (editorMod, error) {
+func writeLocalFile(localPath string, data []byte, expectSize, expectNano int64, force bool) (editorMod, error) {
 	if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
 		return editorMod{}, sshconn.ErrNotText
 	}
@@ -169,7 +182,7 @@ func writeLocalFile(localPath string, data []byte, expectSize, expectUnix int64,
 	if !info.Mode().IsRegular() {
 		return editorMod{}, errors.New("本地路径已经不是普通文件，没有保存")
 	}
-	if !force && (info.Size() != expectSize || info.ModTime().Unix() != expectUnix) {
+	if !force && (info.Size() != expectSize || info.ModTime().UnixNano() != expectNano) {
 		return editorMod{}, errLocalFileChanged
 	}
 	dir := filepath.Dir(localPath)
@@ -189,6 +202,9 @@ func writeLocalFile(localPath string, data []byte, expectSize, expectUnix int64,
 		return editorMod{}, fmt.Errorf("写入临时文件失败: %w", err)
 	}
 	_ = tmp.Chmod(info.Mode().Perm())
+	if err := tmp.Sync(); err != nil {
+		return editorMod{}, fmt.Errorf("写入临时文件失败: %w", err)
+	}
 	if err := tmp.Close(); err != nil {
 		return editorMod{}, fmt.Errorf("写入临时文件失败: %w", err)
 	}
@@ -200,7 +216,7 @@ func writeLocalFile(localPath string, data []byte, expectSize, expectUnix int64,
 	if err != nil {
 		return editorMod{}, err
 	}
-	return editorMod{size: after.Size(), unix: after.ModTime().Unix()}, nil
+	return editorMod{size: after.Size(), unix: after.ModTime().Unix(), nano: after.ModTime().UnixNano()}, nil
 }
 
 func editorReason(err error, isLocal bool) string {
@@ -304,7 +320,7 @@ func (a *app) saveEditor(force bool) {
 	ed.busy = true
 	ed.err = ""
 	isLocal, path, name := ed.local, ed.path, ed.name
-	expectSize, expectUnix := ed.size, ed.modUnix
+	expectSize, expectUnix, expectNano := ed.size, ed.modUnix, ed.modNano
 	t := ed.tab
 	var files *sshconn.Files
 	if !isLocal {
@@ -314,9 +330,11 @@ func (a *app) saveEditor(force bool) {
 		var err error
 		var stamp editorMod
 		if isLocal {
-			stamp, err = writeLocalFile(path, data, expectSize, expectUnix, force)
+			stamp, err = writeLocalFile(path, data, expectSize, expectNano, force)
 		} else {
-			err = files.WriteFile(context.Background(), path, data, expectSize, expectUnix, force)
+			writeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			err = files.WriteFile(writeCtx, path, data, expectSize, expectUnix, force)
 			if err == nil {
 				stamp = edMod(files, path)
 				err = stamp.err
@@ -340,6 +358,7 @@ func (a *app) saveEditor(force bool) {
 			}
 			a.editor.size = stamp.size
 			a.editor.modUnix = stamp.unix
+			a.editor.modNano = stamp.nano
 			if a.editor.buf.Version() == savedVersion {
 				a.editor.version = savedVersion
 				a.editor.dirty = false
@@ -369,6 +388,7 @@ func (a *app) saveEditor(force bool) {
 type editorMod struct {
 	size int64
 	unix int64
+	nano int64
 	err  error
 }
 
