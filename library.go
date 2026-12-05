@@ -138,6 +138,9 @@ func (a *app) reload() {
 		a.hostsError = err.Error()
 	}
 	a.customGroups = slices.Clone(a.settings.CustomGroups)
+	a.dataRev++
+	a.cachedKnownHostsRev = 0
+	a.vaultUnlocked.Store(a.vaultOpen())
 	a.dropStaleTunnels()
 	a.refreshTerminals()
 	a.hydrateAISessionsFromVault()
@@ -208,6 +211,8 @@ func (a *app) loadLocal() {
 		return
 	}
 	a.local = d
+	a.autoLockMinutes.Store(int32(d.AutoLockMinutes))
+	a.disableAIRedact.Store(d.DisableAIRedact)
 	if d.SidebarWidth > 0 {
 		a.sidebarWidth = min(max(d.SidebarWidth, 200), 360)
 	}
@@ -229,6 +234,8 @@ func (a *app) saveLocal(d deviceSettings) error {
 		return err
 	}
 	a.local = d
+	a.autoLockMinutes.Store(int32(d.AutoLockMinutes))
+	a.disableAIRedact.Store(d.DisableAIRedact)
 	return nil
 }
 

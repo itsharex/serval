@@ -40,15 +40,35 @@ type app struct {
 
 	// vault 是全部用户数据（主机、私钥、密码、代码片段、同步设置）的唯一来源，
 	// hosts、keys、snippets、settings 是它解密后的副本。
-	vault      *vault.Vault
-	aiVault    *vault.Vault // 独立加密分片（aichat.vault.json），与主 vault 共享 VK，按需同步
-	hosts      []hosts.Host
-	keys       []keys.Key
-	proxies    []hosts.Proxy
-	snippets   []snippet
-	forwards   []hosts.Forward
-	settings   settings
-	hostsError string
+	vault       *vault.Vault
+	aiVault     *vault.Vault // 独立加密分片（aichat.vault.json），与主 vault 共享 VK，按需同步
+	vaultCtx    context.Context
+	vaultCancel context.CancelFunc
+	dataRev     uint64
+
+	// 派生视图缓存（按 dataRev / 查询串惰性失效，避免 60fps 每帧重算）。
+	cachedTagsRev       uint64
+	cachedTags          []string
+	cachedGroupsRev     uint64
+	cachedGroups        []string
+	cachedFilterRev     uint64
+	cachedFilterText    string
+	cachedFilterTag     string
+	cachedFilterGroups  map[string][]hosts.Host
+	cachedKnownHostsRev uint64
+	cachedKnownHosts    []knownHost
+	cachedAIProfilesRev uint64
+	cachedAIProfiles    []aiProfile
+	autoLockMinutes     atomic.Int32
+	vaultUnlocked       atomic.Bool
+	disableAIRedact     atomic.Bool
+	hosts               []hosts.Host
+	keys                []keys.Key
+	proxies             []hosts.Proxy
+	snippets            []snippet
+	forwards            []hosts.Forward
+	settings            settings
+	hostsError          string
 	// local 是只属于本机的设置（device.json），不进保险库、不参与同步。
 	local      deviceSettings
 	devicePath string
@@ -342,6 +362,7 @@ type tab struct {
 	reconnecting     bool
 	reconnectAttempt int
 	reconnectCancel  context.CancelFunc
+	reconnectTimer   *time.Timer
 
 	files          *sshconn.Files
 	filesBusy      bool
@@ -418,19 +439,38 @@ type pane struct {
 }
 
 func newApp() *app {
+	vctx, vcancel := context.WithCancel(context.Background())
 	a := &app{
+		vaultCtx:        vctx,
+		vaultCancel:     vcancel,
 		sidebarOpen:     true,
 		filesWidth:      560,
 		filesSplit:      50,
 		deviceSupported: true,
 		health:          map[string]hostHealth{},
 		connecting:      map[string]context.CancelFunc{},
+		connectingPhase: map[string]string{},
+		connectingHost:  map[string]hosts.Host{},
 		arrived:         map[int]bool{},
 		tunnels:         map[string]*liveTunnel{},
 		forwardErr:      map[string]string{},
 		updateURL:       defaultUpdateURL,
 	}
 	return a
+}
+
+func (a *app) vaultContext() context.Context {
+	if a.vaultCtx == nil {
+		a.vaultCtx, a.vaultCancel = context.WithCancel(context.Background())
+	}
+	return a.vaultCtx
+}
+
+func (a *app) resetVaultContext() {
+	if a.vaultCancel != nil {
+		a.vaultCancel()
+	}
+	a.vaultCtx, a.vaultCancel = context.WithCancel(context.Background())
 }
 
 // checkAutoLock 在用户闲置超过设定时间后锁定保险库。由 startAutoLock 定时调用。
@@ -457,6 +497,8 @@ func (a *app) askLockVault() {
 // lockVault 关闭全部会话并锁定保险库。内存里不留下任何秘密和主机信息：
 // 包括还没提交的密码询问（a.auth 里可能有用户刚输入的密码）、表单、待确认的操作。
 func (a *app) lockVault() {
+	a.resetVaultContext()
+	a.vaultUnlocked.Store(false)
 	remembered := a.isRememberedOnDevice()
 	a.syncPassCached = false
 	a.syncPassValue = ""
@@ -464,7 +506,20 @@ func (a *app) lockVault() {
 	a.stopSyncLoop()
 	a.stopSyncDir()
 	a.syncErr = ""
+	a.syncDifferentVault = false
+	a.syncOverwriteAsk = false
+	a.ignoredConflicts = nil
 	a.stopAllAISessions()
+	clearMarkdownCache()
+	if a.aiFetchTimer != nil {
+		a.aiFetchTimer.Stop()
+		a.aiFetchTimer = nil
+	}
+	if a.update.installCancel != nil {
+		a.update.installCancel()
+		a.update.installCancel = nil
+	}
+	a.update.sheetOpen = false
 	a.filesOpen = false
 	a.filesActiveTabID = 0
 	a.lastDrawer = ""
@@ -483,6 +538,9 @@ func (a *app) lockVault() {
 	}
 	a.hosts = nil
 	a.keys = nil
+	a.knownHosts = nil
+	a.cachedKnownHostsRev = 0
+	a.dataRev++
 	a.stopAllTunnels()
 	a.proxies = nil
 	a.snippets = nil
@@ -495,6 +553,7 @@ func (a *app) lockVault() {
 	a.settings = settings{}
 	a.hostsError = ""
 	a.notice = ""
+	a.hostFilter = ""
 	a.activeTag = ""
 	a.health = map[string]hostHealth{}
 	a.editingRemotePath, a.remotePathDraft = false, ""
@@ -520,8 +579,9 @@ func (a *app) lockVault() {
 	a.pal = palette{}
 	a.groupSheet = groupDialogState{}
 	a.customGroups = nil
-	a.connectingPhase = nil
-	a.connectingHost = nil
+	a.connecting = map[string]context.CancelFunc{}
+	a.connectingPhase = map[string]string{}
+	a.connectingHost = map[string]hosts.Host{}
 	a.clickOpenedHostID = ""
 	a.clickOpenedAt = time.Time{}
 	a.skipNextClickHostID = ""
@@ -536,9 +596,12 @@ func (a *app) lockVault() {
 	a.pendingUploads = nil
 	a.pendingDownloads = nil
 	a.pendingFolders = nil
+	a.localDir = ""
+	a.localEntries = nil
 	a.localFilter = ""
 	a.lastDrawer = ""
 	a.sidebarResizing = false
+	a.toasts = nil
 	a.toast(ui.Toast{Title: locales.AppVaultLocked()})
 }
 
@@ -547,6 +610,9 @@ func (a *app) startAutoLock() {
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
 		for range ticker.C {
+			if a.autoLockMinutes.Load() <= 0 || !a.vaultUnlocked.Load() {
+				continue
+			}
 			if a.post != nil {
 				a.post(func() {
 					a.checkAutoLock()
@@ -723,6 +789,9 @@ func (a *app) connectWithLayout(h hosts.Host, creds map[int]credential, layout *
 		var shells []*sshconn.Shell
 		if err == nil {
 			a.post(func() {
+				if !a.vaultOpen() || a.connectingPhase == nil {
+					return
+				}
 				if _, ok := a.connecting[connKey]; ok {
 					a.connectingPhase[connKey] = "正在打开远程终端…"
 				}
@@ -1959,11 +2028,17 @@ func (a *app) closeAll() {
 func (a *app) reconnect(t *tab) {
 	if t.local {
 		a.closeTab(t)
+		if slices.Contains(a.tabs, t) {
+			return
+		}
 		a.openLocalTerminal()
 		return
 	}
 	h := t.host
 	a.closeTab(t)
+	if slices.Contains(a.tabs, t) {
+		return
+	}
 	a.connect(h, nil)
 }
 
@@ -1982,6 +2057,10 @@ func (a *app) reconnectDelay(attempt int) time.Duration {
 }
 
 func (a *app) cancelReconnect(t *tab) {
+	if t.reconnectTimer != nil {
+		t.reconnectTimer.Stop()
+		t.reconnectTimer = nil
+	}
 	if t.reconnectCancel != nil {
 		t.reconnectCancel()
 		t.reconnectCancel = nil
@@ -2115,7 +2194,10 @@ func (a *app) retryReconnect(ctx context.Context, t *tab, attempt int) {
 					return
 				}
 				delay := a.reconnectDelay(attempt)
-				time.AfterFunc(delay, func() {
+				if t.reconnectTimer != nil {
+					t.reconnectTimer.Stop()
+				}
+				t.reconnectTimer = time.AfterFunc(delay, func() {
 					a.post(func() { a.retryReconnect(ctx, t, attempt+1) })
 				})
 				return
@@ -2126,10 +2208,15 @@ func (a *app) retryReconnect(ctx context.Context, t *tab, attempt int) {
 }
 
 func (a *app) finishReconnect(t *tab, client *sshconn.Client, shells map[*pane]*sshconn.Shell) {
+	if t.reconnectTimer != nil {
+		t.reconnectTimer.Stop()
+		t.reconnectTimer = nil
+	}
 	t.reconnecting = false
 	t.reconnectAttempt = 0
 	t.stalled = false
 	if t.reconnectCancel != nil {
+		t.reconnectCancel()
 		t.reconnectCancel = nil
 	}
 	oldClient := t.client
@@ -2181,8 +2268,11 @@ func (a *app) finishReconnect(t *tab, client *sshconn.Client, shells map[*pane]*
 		}
 		p.term = term
 		p.shell = shell
+		p.conn = shell
+		p.zmodem = nil
 		p.ended = false
 		p.promptUser, p.promptDir, p.lastTermDir, p.lastTermTitle = "", "", "", ""
+		a.ensureSessionLog(t, p)
 	})
 	if len(shells) > 0 {
 		go func() {
@@ -2559,19 +2649,29 @@ func (a *app) followCwd(t *tab) {
 	a.openDir(t, cwd)
 }
 
-// groups 按主机出现的顺序返回分组（包含新建的空分组）。
+// groups 按主机出现的顺序返回分组（包含新建的空分组）。按 dataRev 缓存。
 func (a *app) groups() []string {
+	if a.dataRev > 0 && a.cachedGroupsRev == a.dataRev && a.cachedGroups != nil {
+		return a.cachedGroups
+	}
 	var names []string
+	seen := make(map[string]struct{}, len(a.hosts)+len(a.customGroups))
 	for _, h := range a.hosts {
-		if !slices.Contains(names, h.Group) {
+		if _, ok := seen[h.Group]; !ok {
+			seen[h.Group] = struct{}{}
 			names = append(names, h.Group)
 		}
 	}
 	for _, g := range a.customGroups {
-		if g != "" && !slices.Contains(names, g) {
-			names = append(names, g)
+		if g != "" {
+			if _, ok := seen[g]; !ok {
+				seen[g] = struct{}{}
+				names = append(names, g)
+			}
 		}
 	}
+	a.cachedGroupsRev = a.dataRev
+	a.cachedGroups = names
 	return names
 }
 
@@ -2612,21 +2712,30 @@ func hostVisible(h hosts.Host, query string) bool {
 	return false
 }
 
-// hostsInGroup 返回这个分组里通过过滤的主机。
+// hostsInGroup 返回这个分组里通过过滤的主机（按 dataRev + 过滤条件缓存）。
 // 优先按 SortOrder 升序；未排序（0）排在后面；相同权重按名称不区分大小写排序。
 func (a *app) hostsInGroup(group string) []hosts.Host {
-	var list []hosts.Host
-	for _, h := range a.hosts {
-		if h.Group != group || !hostVisible(h, a.hostFilter) {
-			continue
+	if a.dataRev == 0 || a.cachedFilterRev != a.dataRev || a.cachedFilterText != a.hostFilter || a.cachedFilterTag != a.activeTag || a.cachedFilterGroups == nil {
+		grouped := make(map[string][]hosts.Host)
+		for _, h := range a.hosts {
+			if !hostVisible(h, a.hostFilter) {
+				continue
+			}
+			if a.activeTag != "" && !slices.Contains(h.Tags, a.activeTag) {
+				continue
+			}
+			grouped[h.Group] = append(grouped[h.Group], h)
 		}
-		if a.activeTag != "" && !slices.Contains(h.Tags, a.activeTag) {
-			continue
+		for g, list := range grouped {
+			sortHosts(list)
+			grouped[g] = list
 		}
-		list = append(list, h)
+		a.cachedFilterRev = a.dataRev
+		a.cachedFilterText = a.hostFilter
+		a.cachedFilterTag = a.activeTag
+		a.cachedFilterGroups = grouped
 	}
-	sortHosts(list)
-	return list
+	return a.cachedFilterGroups[group]
 }
 
 func (t *tab) title() string { return t.host.Name }
@@ -2722,7 +2831,7 @@ func (a *app) paneEnded(t *tab, p *pane, shell *sshconn.Shell) {
 	go func() {
 		exited := shell.Exited(3 * time.Second)
 		a.post(func() {
-			if !slices.Contains(a.tabs, t) || t.reconnecting {
+			if !slices.Contains(a.tabs, t) || t.reconnecting || p.shell != shell {
 				return
 			}
 			if !exited {

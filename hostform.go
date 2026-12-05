@@ -131,23 +131,47 @@ func parseParityOption(opt string) string {
 
 // openAdd 打开空白的添加主机表单。
 func (a *app) openAdd() {
-	ports := serial.ListPorts()
 	a.form = hostForm{
 		open: true, fresh: true, keyName: noKey(),
 		baudRateText: "115200", dataBitsText: "8", parityText: serialParities[0], stopBitsText: "1",
-		serialPorts: ports, serialPortPick: "手动输入",
+		serialPortPick: "手动输入",
 	}
 	if len(a.keys) == 1 {
 		a.form.keyName = a.keys[0].Name // 只有一把私钥时直接选上，添加完私钥就能用
+	}
+	if a.post != nil {
+		go func() {
+			ports := serial.ListPorts()
+			a.post(func() {
+				if a.form.open {
+					a.form.serialPorts = ports
+				}
+			})
+		}()
 	}
 }
 
 // formFrom 用已有主机的信息填好表单。
 func (a *app) formFrom(h hosts.Host) hostForm {
-	ports := serial.ListPorts()
+	var ports []string
 	pick := "手动输入"
-	if slices.Contains(ports, h.Address) {
-		pick = h.Address
+	if h.EffectiveProtocol() == hosts.ProtocolSerial {
+		ports = serial.ListPorts()
+		if slices.Contains(ports, h.Address) {
+			pick = h.Address
+		}
+	} else if a.post != nil {
+		go func() {
+			scanned := serial.ListPorts()
+			a.post(func() {
+				if a.form.open {
+					a.form.serialPorts = scanned
+					if slices.Contains(scanned, a.form.address) {
+						a.form.serialPortPick = a.form.address
+					}
+				}
+			})
+		}()
 	}
 	f := hostForm{
 		open: true, fresh: true,
@@ -752,11 +776,31 @@ func (a *app) importKeyFromHostForm() {
 	}
 	go func() {
 		filePath, err := pick()
+		var data []byte
+		var encrypted bool
+		var parsed keys.Key
+		var parseErr error
+		if err == nil && filePath != "" {
+			var info os.FileInfo
+			info, err = os.Stat(filePath)
+			if err == nil && info.Size() > maxKeyFile {
+				err = errors.New(locales.KeyFileTooLarge(filepath.Base(filePath)))
+			}
+			if err == nil {
+				data, err = os.ReadFile(filePath)
+			}
+			if err == nil {
+				encrypted = keys.Encrypted(data)
+				if !encrypted {
+					parsed, parseErr = keys.Parse("", data, "")
+				}
+			}
+		}
 		if a.post == nil {
 			return
 		}
 		a.post(func() {
-			if !a.form.open {
+			if !a.vaultOpen() || !a.form.open {
 				return
 			}
 			if err != nil {
@@ -766,35 +810,24 @@ func (a *app) importKeyFromHostForm() {
 			if filePath == "" {
 				return
 			}
-			info, err := os.Stat(filePath)
-			if err == nil && info.Size() > maxKeyFile {
-				err = errors.New(locales.KeyFileTooLarge(filepath.Base(filePath)))
-			}
-			var data []byte
-			if err == nil {
-				data, err = os.ReadFile(filePath)
-			}
-			if err != nil {
-				a.form.err = err.Error()
-				return
-			}
 			base := strings.TrimSuffix(filepath.Base(filePath), filepath.Ext(filePath))
 			name := a.defaultKeyName(base)
-			if keys.Encrypted(data) {
+			if encrypted {
 				a.keyPanel = keyPanel{
 					open: true, fresh: true, page: keyAdd,
 					name: name, pem: string(data), savePassphrase: true, fromHostForm: true,
 				}
 				return
 			}
-			k, err := keys.Parse(name, data, "")
-			if err != nil {
+			if parseErr != nil {
 				a.keyPanel = keyPanel{
 					open: true, fresh: true, page: keyAdd,
-					name: name, pem: string(data), savePassphrase: true, fromHostForm: true, err: err.Error(),
+					name: name, pem: string(data), savePassphrase: true, fromHostForm: true, err: parseErr.Error(),
 				}
 				return
 			}
+			k := parsed
+			k.Name = name
 			k.ID = vault.NewID()
 			a.requireProtection(func() {
 				if err := a.apply(keyChange(k)); err != nil {

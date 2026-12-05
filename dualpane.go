@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"serval/core/sshconn"
@@ -227,8 +228,10 @@ type localQuickDir struct {
 	path  string
 }
 
+var cachedUserHome = sync.OnceValues(os.UserHomeDir)
+
 func (a *app) localQuickDirs(t *tab) []localQuickDir {
-	home, homeErr := os.UserHomeDir()
+	home, homeErr := cachedUserHome()
 	var cwd string
 	if t != nil && t.local && t.focus != nil && t.focus.term != nil {
 		cwd = t.focus.term.Dir()

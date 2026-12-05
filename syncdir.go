@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -75,11 +76,17 @@ func (a *app) startSyncDir() {
 	go func() {
 		ticker := time.NewTicker(every)
 		defer ticker.Stop()
+		lastFP := syncDirFingerprint(dir)
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				fp := syncDirFingerprint(dir)
+				if fp == lastFP {
+					continue
+				}
+				lastFP = fp
 				snap := readSyncDir(dir)
 				if a.post == nil {
 					continue
@@ -93,6 +100,29 @@ func (a *app) startSyncDir() {
 			}
 		}
 	}()
+}
+
+func syncDirFingerprint(dir string) string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "err:" + err.Error()
+	}
+	var b strings.Builder
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if !strings.Contains(name, "vault") && !strings.Contains(name, "conflict") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		fmt.Fprintf(&b, "%s:%d:%d;", name, info.Size(), info.ModTime().UnixNano())
+	}
+	return b.String()
 }
 
 func (a *app) stopSyncDir() {
@@ -312,11 +342,12 @@ func (a *app) mergeConflictCopies(files []syncConflict) {
 		return
 	}
 	merged := false
+	lastErr := ""
 	for _, f := range files {
 		// 从读盘到用户确认之间，同步软件可能又写了一版。这时不能按当初读到的
 		// 旧内容合并删除，否则最新一版会丢：跳过它，等下一轮重新读、重新询问。
 		if now, err := os.ReadFile(f.path); err != nil || !bytes.Equal(now, f.body) {
-			a.syncErr = "有一份冲突副本刚被同步软件更新，没有合并，稍后会再问一次。"
+			lastErr = "有一份冲突副本刚被同步软件更新，没有合并，稍后会再问一次。"
 			continue
 		}
 		target := a.vault
@@ -324,17 +355,17 @@ func (a *app) mergeConflictCopies(files []syncConflict) {
 			target = a.aiVault
 		}
 		if _, err := target.Merge(f.body); err != nil {
-			a.syncErr = "有一份冲突副本没能合并，文件还留在文件夹里。"
+			lastErr = "有一份冲突副本没能合并，文件还留在文件夹里。"
 			continue
 		}
 		if err := os.Remove(f.path); err != nil {
-			a.syncErr = "冲突副本已经合并，但没能删掉文件。"
+			lastErr = "冲突副本已经合并，但没能删掉文件。"
 			continue
 		}
 		merged = true
 	}
+	a.syncErr = lastErr
 	if merged {
-		a.syncErr = ""
 		a.lastSync = time.Now()
 		a.reload()
 		a.exportSyncDir()

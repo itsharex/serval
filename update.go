@@ -260,6 +260,7 @@ func (a *app) checkForUpdates(manual bool) {
 
 	apiURL := a.updateURL
 	updater := a.updater
+	httpClient := a.httpClient
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -274,7 +275,7 @@ func (a *app) checkForUpdates(manual bool) {
 			if err != nil && apiURL != "" && strings.Contains(err.Error(), "404") {
 				// 兼容尚未附带签名清单的历史 Release，回退到 GitHub Releases API 提示更新。
 				pending = nil
-				info, err = fetchLatestRelease(ctx, a.httpClient, apiURL)
+				info, err = fetchLatestRelease(ctx, httpClient, apiURL)
 			} else if err == nil && pending != nil {
 				cleanVer := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(pending.Version()), "v"), "V")
 				info = &ReleaseInfo{
@@ -286,7 +287,7 @@ func (a *app) checkForUpdates(manual bool) {
 				}
 			}
 		} else {
-			info, err = fetchLatestRelease(ctx, a.httpClient, apiURL)
+			info, err = fetchLatestRelease(ctx, httpClient, apiURL)
 		}
 
 		if a.post == nil {

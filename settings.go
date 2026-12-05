@@ -563,11 +563,15 @@ func (a *app) submitChangePassword() {
 	}
 	current, next := p.currentPassword, p.newPassword
 	p.changePwBusy, p.changePwErr = true, ""
+	vctx := a.vaultContext()
 	go func() {
 		err := a.vault.ChangePassword(current, next)
 		a.post(func() {
 			p := &a.settingsPanel
 			p.changePwBusy = false
+			if !a.vaultOpen() || vctx.Err() != nil || !p.open {
+				return
+			}
 			switch {
 			case errors.Is(err, vault.ErrWrongPassword):
 				p.changePwErr = locales.SetPasswordWrong()

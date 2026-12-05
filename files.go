@@ -802,19 +802,26 @@ func (a *app) confirmDeleteFile() {
 	}
 	t := del.tab
 	isLocal := del.local
+	var remoteFiles *sshconn.Files
+	if !isLocal {
+		remoteFiles = t.files
+	}
+	vctx := a.vaultContext()
 	go func() {
 		var err error
 		if isLocal {
 			err = removeLocalPath(del.path, del.isDir)
 		} else {
-			files := t.files
 			if del.isDir {
-				err = files.RemoveAll(context.Background(), del.path)
+				err = remoteFiles.RemoveAll(vctx, del.path)
 			} else {
-				err = files.Remove(del.path)
+				err = remoteFiles.Remove(del.path)
 			}
 		}
 		a.post(func() {
+			if !a.vaultOpen() {
+				return
+			}
 			if err != nil {
 				a.toast(ui.Toast{Title: locales.FileNotDeletedNamed(del.name), Description: transferReason(err), Type: "error"})
 				return

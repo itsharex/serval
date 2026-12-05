@@ -833,16 +833,17 @@ func (a *app) syncOverwriteDialog(c *ui.Context) {
 
 // overwriteRemote 用当前本地的保险库强制覆盖远端。
 func (a *app) overwriteRemote() {
-	if !a.vaultOpen() || !a.syncConfigured() {
+	if !a.vaultOpen() || !a.syncConfigured() || a.syncing {
 		return
 	}
 	v := a.vault
+	vctx := a.vaultContext()
 	fileURL, user, pass := a.local.SyncURL, a.local.SyncUser, a.syncPassword()
 	a.syncing = true
 	a.syncErr = ""
 	a.syncDifferentVault = false
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		ctx, cancel := context.WithTimeout(vctx, 45*time.Second)
 		defer cancel()
 		remote, err := newSyncRemote(fileURL, user, pass)
 		if err != nil {

@@ -110,17 +110,26 @@ func (a *app) resetHostKey(h hosts.Host) {
 		a.notice = err.Error()
 		return
 	}
+	a.dataRev++
+	a.cachedKnownHostsRev = 0
 	a.notice = ""
 	a.toast(ui.Toast{Title: locales.KnownHostKeyReset(h.Name), Description: locales.KnownRecheckNextTime()})
 }
 
 // knownHostsList 返回保险库里保存的全部主机信任记录。读取失败时返回错误，
-// 不能显示成“没有记录”，否则用户会以为信任记录丢了。
-// 只在设置面板打开时每帧调用一次，记录很少，不做缓存，省掉缓存失效的麻烦。
+// 不能显示成“没有记录”，否则用户会以为信任记录丢了。按 dataRev 缓存。
 func (a *app) knownHostsList() ([]knownHost, error) {
+	if a.dataRev > 0 && a.cachedKnownHostsRev == a.dataRev && a.cachedKnownHosts != nil {
+		return a.cachedKnownHosts, nil
+	}
 	var list []knownHost
 	err := decodeAll(a.vault, kindKnownHost, &list)
-	return list, err
+	if err != nil {
+		return nil, err
+	}
+	a.cachedKnownHostsRev = a.dataRev
+	a.cachedKnownHosts = list
+	return list, nil
 }
 
 // keySummaries 返回这台主机已信任公钥的类型和 SHA-256 指纹。
@@ -142,6 +151,8 @@ func (a *app) deleteKnownHost(host string) {
 		a.settingsPanel.err = err.Error()
 		return
 	}
+	a.dataRev++
+	a.cachedKnownHostsRev = 0
 	a.notice = ""
 	a.toast(ui.Toast{Title: locales.KnownHostKeyDeleted(host), Description: locales.KnownRecheckNextTime()})
 }

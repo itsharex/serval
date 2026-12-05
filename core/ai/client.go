@@ -85,7 +85,13 @@ func newAITransport(responseHeaderTimeout time.Duration) *http.Transport {
 	}
 }
 
-// NewClient 创建 AI 客户端。
+var (
+	sharedAITransport            = newAITransport(0)
+	sharedAIStreamTransport      = newAITransport(90 * time.Second)
+	sharedAILocalStreamTransport = newAITransport(5 * time.Minute)
+)
+
+// NewClient 创建 AI 客户端（复用共享 HTTP/2 连接池，避免每次请求泄漏连接）。
 func NewClient(cfg Config) *Client {
 	baseURL := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	if baseURL == "" {
@@ -103,9 +109,9 @@ func NewClient(cfg Config) *Client {
 	if streamIdle <= 0 {
 		streamIdle = 120 * time.Second
 	}
-	headerTimeout := 90 * time.Second
+	streamTr := sharedAIStreamTransport
 	if isLocalEndpoint(baseURL) {
-		headerTimeout = 5 * time.Minute
+		streamTr = sharedAILocalStreamTransport
 	}
 	return &Client{
 		baseURL:  baseURL,
@@ -114,10 +120,10 @@ func NewClient(cfg Config) *Client {
 		protocol: strings.TrimSpace(cfg.Protocol),
 		httpClient: &http.Client{
 			Timeout:   timeout,
-			Transport: newAITransport(0),
+			Transport: sharedAITransport,
 		},
 		streamClient: &http.Client{
-			Transport: newAITransport(headerTimeout),
+			Transport: streamTr,
 		},
 		streamIdleTimeout: streamIdle,
 	}

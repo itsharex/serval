@@ -26,7 +26,9 @@ type palette struct {
 	scrollSelected bool
 	recentActions  []string
 	// fresh 表示面板刚打开，这一帧从起始姿态弹出。
-	fresh bool
+	fresh       bool
+	cacheKey    string
+	cachedItems []paletteItem
 }
 
 // paletteItem 是命令面板里的一行。host 为空时是操作。
@@ -144,6 +146,11 @@ func parseQuickConnect(s string) (user, address string, port int, ok bool) {
 
 // paletteItems 返回匹配 query 的条目，主机在前，代码片段其次，操作在后。
 func (a *app) paletteItems(query string) []paletteItem {
+	cacheKey := fmt.Sprintf("%s\x00%d\x00%d\x00%d\x00%d\x00%d\x00%t\x00%d",
+		query, a.dataRev, len(a.hosts), len(a.snippets), len(a.tabs), a.active, a.broadcastOn, len(a.pal.recentActions))
+	if a.pal.cacheKey == cacheKey && a.pal.cachedItems != nil {
+		return a.pal.cachedItems
+	}
 	type scored struct {
 		paletteItem
 		score int
@@ -307,6 +314,8 @@ func (a *app) paletteItems(query string) []paletteItem {
 	for _, m := range actions {
 		items = append(items, m.paletteItem)
 	}
+	a.pal.cacheKey = cacheKey
+	a.pal.cachedItems = items
 	return items
 }
 

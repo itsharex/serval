@@ -2618,6 +2618,13 @@ var (
 	mdInlineCache = map[string][]ai.InlineSpan{}
 )
 
+func clearMarkdownCache() {
+	mdCacheMu.Lock()
+	clear(mdBlockCache)
+	clear(mdInlineCache)
+	mdCacheMu.Unlock()
+}
+
 func cachedParseMarkdown(content string) []ai.MarkdownBlock {
 	mdCacheMu.Lock()
 	if blocks, ok := mdBlockCache[content]; ok {

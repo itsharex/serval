@@ -217,8 +217,9 @@ func (a *app) probeOneHost(h hosts.Host) {
 		return
 	}
 	a.health[h.ID] = hostHealth{state: probeChecking, at: time.Now()}
+	vctx := a.vaultContext()
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		ctx, cancel := context.WithTimeout(vctx, 3*time.Second)
 		defer cancel()
 		rtt, err := sshconn.Probe(ctx, sshconn.ProbeOptions{
 			Addr:      spec.addr,
@@ -230,6 +231,9 @@ func (a *app) probeOneHost(h hosts.Host) {
 			return
 		}
 		a.post(func() {
+			if !a.vaultOpen() || vctx.Err() != nil {
+				return
+			}
 			if a.health == nil {
 				a.health = map[string]hostHealth{}
 			}
@@ -311,17 +315,23 @@ func (a *app) deployKeyToHost(h hosts.Host, k keys.Key) {
 			break
 		}
 	}
+	vctx := a.vaultContext()
 	if existing != nil {
 		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			ctx, cancel := context.WithTimeout(vctx, 15*time.Second)
 			defer cancel()
 			res, err := sshconn.DeployPublicKey(ctx, existing, k.PublicKey)
-			a.post(func() { a.finishDeployKeyToast(h, k, res, err) })
+			a.post(func() {
+				if !a.vaultOpen() || vctx.Err() != nil {
+					return
+				}
+				a.finishDeployKeyToast(h, k, res, err)
+			})
 		}()
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(vctx, 30*time.Second)
 	cfg, _, _, _, err := a.prepareDialConfig(ctx, h, nil)
 	if err != nil {
 		cancel()
@@ -333,12 +343,22 @@ func (a *app) deployKeyToHost(h hosts.Host, k keys.Key) {
 		defer cancel()
 		client, err := sshconn.Dial(ctx, cfg)
 		if err != nil {
-			a.post(func() { a.finishDeployKeyToast(h, k, sshconn.DeployPublicKeyResult{}, err) })
+			a.post(func() {
+				if !a.vaultOpen() || vctx.Err() != nil {
+					return
+				}
+				a.finishDeployKeyToast(h, k, sshconn.DeployPublicKeyResult{}, err)
+			})
 			return
 		}
 		defer client.Close()
 		res, err := sshconn.DeployPublicKey(ctx, client, k.PublicKey)
-		a.post(func() { a.finishDeployKeyToast(h, k, res, err) })
+		a.post(func() {
+			if !a.vaultOpen() || vctx.Err() != nil {
+				return
+			}
+			a.finishDeployKeyToast(h, k, res, err)
+		})
 	}()
 }
 
@@ -430,13 +450,20 @@ func formatTags(tags []string) string {
 	return strings.Join(tags, ", ")
 }
 
-// allTags 返回所有主机使用过的去重标签，按不区分大小写顺序排序。
+// allTags 返回所有主机使用过的去重标签，按不区分大小写顺序排序（按 dataRev 缓存）。
 func (a *app) allTags() []string {
+	if a.dataRev > 0 && a.cachedTagsRev == a.dataRev && a.cachedTags != nil {
+		return a.cachedTags
+	}
 	var tags []string
+	seen := make(map[string]struct{})
 	for _, h := range a.hosts {
 		for _, tag := range h.Tags {
-			if tag != "" && !slices.Contains(tags, tag) {
-				tags = append(tags, tag)
+			if tag != "" {
+				if _, ok := seen[tag]; !ok {
+					seen[tag] = struct{}{}
+					tags = append(tags, tag)
+				}
 			}
 		}
 	}
@@ -446,5 +473,7 @@ func (a *app) allTags() []string {
 		}
 		return strings.Compare(x, y)
 	})
+	a.cachedTagsRev = a.dataRev
+	a.cachedTags = tags
 	return tags
 }

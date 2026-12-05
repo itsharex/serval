@@ -75,12 +75,23 @@ func (a *app) pickKeyFile() {
 	pick := a.chooseKeyFile
 	go func() {
 		path, err := pick()
+		var data []byte
+		if err == nil && path != "" {
+			var info os.FileInfo
+			info, err = os.Stat(path)
+			if err == nil && info.Size() > maxKeyFile {
+				err = errors.New(locales.KeyFileTooLarge(filepath.Base(path)))
+			}
+			if err == nil {
+				data, err = os.ReadFile(path)
+			}
+		}
 		if a.post == nil {
 			return
 		}
 		a.post(func() {
 			p := &a.keyPanel
-			if !p.open || p.page != keyAdd || p.generate {
+			if !a.vaultOpen() || !p.open || p.page != keyAdd || p.generate {
 				return
 			}
 			if err != nil {
@@ -89,18 +100,6 @@ func (a *app) pickKeyFile() {
 			}
 			if path == "" {
 				return // 用户取消
-			}
-			info, err := os.Stat(path)
-			if err == nil && info.Size() > maxKeyFile {
-				err = errors.New(locales.KeyFileTooLarge(filepath.Base(path)))
-			}
-			var data []byte
-			if err == nil {
-				data, err = os.ReadFile(path)
-			}
-			if err != nil {
-				p.err = err.Error()
-				return
 			}
 			p.pem, p.err = string(data), ""
 			if strings.TrimSpace(p.name) == "" {

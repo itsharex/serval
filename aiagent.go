@@ -863,7 +863,7 @@ func (a *app) executeAgentTool(ctx context.Context, convID string, seq uint64, s
 
 func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uint64, snap aiSessionSnapshot, mode aiPermissionMode, turnState *aiTurnExecState, toolRec *aiToolRecord, tc ai.ToolCall, onProgress func(string)) (string, bool) {
 	if turnState == nil {
-		turnState = &aiTurnExecState{outputStore: ai.NewToolOutputStore(), redact: !a.local.DisableAIRedact}
+		turnState = &aiTurnExecState{outputStore: ai.NewToolOutputStore(), redact: !a.disableAIRedact.Load()}
 		defer turnState.close()
 	}
 	snap = a.refreshAISnapshot(ctx, snap)

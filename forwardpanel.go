@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -259,11 +260,38 @@ func (a *app) startOn(f hosts.Forward, t *tab) {
 	if _, ok := a.tunnels[f.ID]; ok {
 		return
 	}
+	// ListenRemote 走 SSH 远端请求往返，放到后台线程避免阻塞 UI 主线程。
+	if f.Kind == hosts.ForwardRemote {
+		client := t.client
+		vctx := a.vaultContext()
+		go func() {
+			tun, err := client.ListenRemote(f.ListenHost(), f.BindPort, f.TargetHost, f.TargetPort)
+			if a.post == nil {
+				if tun != nil {
+					_ = tun.Close()
+				}
+				return
+			}
+			a.post(func() {
+				if !a.vaultOpen() || vctx.Err() != nil || !slices.Contains(a.tabs, t) || t.client != client {
+					if tun != nil {
+						go tun.Close()
+					}
+					return
+				}
+				if err != nil {
+					a.forwardErr[f.ID] = forwardStartError(err)
+					return
+				}
+				delete(a.forwardErr, f.ID)
+				a.tunnels[f.ID] = &liveTunnel{tunnel: tun, tabID: t.id}
+			})
+		}()
+		return
+	}
 	var tun *sshconn.Tunnel
 	var err error
 	switch f.Kind {
-	case hosts.ForwardRemote:
-		tun, err = t.client.ListenRemote(f.ListenHost(), f.BindPort, f.TargetHost, f.TargetPort)
 	case hosts.ForwardDynamic:
 		tun, err = t.client.ListenDynamic(f.ListenHost(), f.BindPort)
 	default:

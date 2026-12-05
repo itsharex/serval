@@ -437,24 +437,25 @@ func (a *app) sidebar(c *ui.Context, colors design.Colors) {
 						a.sidebarEmpty(c)
 						return
 					}
-					matched := false
-					for _, group := range a.groups() {
+					type visibleGroup struct {
+						name string
+						rows []hosts.Host
+					}
+					allGroups := a.groups()
+					visibleGroups := make([]visibleGroup, 0, len(allGroups))
+					for _, group := range allGroups {
 						rows := a.hostsInGroup(group)
-						if len(rows) > 0 || (!filtering && slices.Contains(a.customGroups, group)) {
-							matched = true
-							break
+						isCustomEmpty := !filtering && len(rows) == 0 && slices.Contains(a.customGroups, group)
+						if len(rows) > 0 || isCustomEmpty {
+							visibleGroups = append(visibleGroups, visibleGroup{name: group, rows: rows})
 						}
 					}
-					if !matched {
+					if len(visibleGroups) == 0 {
 						ui.Text(c, "没有匹配的主机").FontSize(design.TextSmall).TextColor(t.TextMuted).Padding(10, 10)
 						return
 					}
-					for _, group := range a.groups() {
-						rows := a.hostsInGroup(group)
-						isCustomEmpty := !filtering && len(rows) == 0 && slices.Contains(a.customGroups, group)
-						if len(rows) == 0 && !isCustomEmpty {
-							continue
-						}
+					for _, vg := range visibleGroups {
+						group, rows := vg.name, vg.rows
 						collapsed := a.groupCollapsed(group)
 						ui.Column(c.Key("group:" + group)).Gap(2).Children(func() {
 							iconName, action := "chevron-down", "折叠"
