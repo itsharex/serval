@@ -84,17 +84,23 @@ func FileURLWithDir(rawServerURL, subDir string) (string, error) {
 
 	cleanSub := strings.Trim(strings.TrimSpace(subDir), "/")
 	basePath := strings.TrimRight(u.Path, "/")
-	if strings.EqualFold(path.Base(basePath), "vault.json") {
-		// 用户直接填了完整 vault.json 地址
+	if strings.HasSuffix(strings.ToLower(path.Base(basePath)), ".json") {
+		// 用户直接填了完整 vault.json（或 aichat.vault.json）地址
 		return u.String(), nil
 	}
 
 	if cleanSub == "" {
 		u.Path = path.Clean(basePath + "/vault.json")
 	} else {
-		cleanSub = strings.TrimSuffix(cleanSub, "/vault.json")
+		if cleanSub == "vault.json" {
+			cleanSub = ""
+		} else {
+			cleanSub = strings.TrimSuffix(cleanSub, "/vault.json")
+		}
 		if cleanSub == "" {
 			u.Path = path.Clean(basePath + "/vault.json")
+		} else if strings.HasSuffix(strings.ToLower(path.Base(cleanSub)), ".json") {
+			u.Path = path.Clean(basePath + "/" + cleanSub)
 		} else {
 			u.Path = path.Clean(basePath + "/" + cleanSub + "/vault.json")
 		}
@@ -105,24 +111,7 @@ func FileURLWithDir(rawServerURL, subDir string) (string, error) {
 // FileURL 把用户填写的地址规范成 vault.json 的 URL。
 // 目录地址会补上 /vault.json。账号和密码不能写在地址里。
 func FileURL(raw string) (string, error) {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
-		return "", errors.New("同步地址需要以 http:// 或 https:// 开头")
-	}
-	if u.User != nil {
-		return "", errors.New("不要把账号和密码写在地址里")
-	}
-	if u.RawQuery != "" || u.Fragment != "" {
-		return "", errors.New("同步地址里不能带查询参数")
-	}
-	if !strings.EqualFold(path.Base(u.Path), "vault.json") {
-		if u.Path == "" || u.Path == "/" {
-			u.Path = "/vault.json"
-		} else {
-			u.Path = strings.TrimRight(u.Path, "/") + "/vault.json"
-		}
-	}
-	return u.String(), nil
+	return FileURLWithDir(raw, "")
 }
 
 // strongETag 保证 ETag 是去除 W/ 弱标记并且带有双引号的强验证器。
@@ -145,14 +134,13 @@ func strongETag(s string) string {
 // 优先使用 PROPFIND (Depth: 0) 仅探测元数据，避免触发网盘后端流式拉取与半途掐流；若服务端不支持 PROPFIND 再回退到 GET。
 func (c *Client) Probe(ctx context.Context) error {
 	const propBody = `<?xml version="1.0" encoding="utf-8" ?><D:propfind xmlns:D="DAV:"><D:prop><D:getetag/></D:prop></D:propfind>`
-	var lastErr error
 	useGet := false
 	for attempt := 0; attempt < 3; attempt++ {
 		if attempt > 0 {
 			c.closeIdle()
-		}
-		if err := retryBackoff(ctx, attempt); err != nil {
-			return err
+			if err := retryBackoff(ctx, attempt); err != nil {
+				return err
+			}
 		}
 		var (
 			resp *http.Response
@@ -167,13 +155,12 @@ func (c *Client) Probe(ctx context.Context) error {
 			resp, err = c.do(ctx, http.MethodGet, nil, nil)
 		}
 		if err != nil {
-			lastErr = err
-			if isTransientErr(err) {
+			if isTransientErr(err) && attempt < 2 {
 				continue
 			}
 			return err
 		}
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxVaultBytes))
+		drainLimited(resp.Body)
 		resp.Body.Close()
 
 		switch resp.StatusCode {
@@ -187,8 +174,7 @@ func (c *Client) Probe(ctx context.Context) error {
 			}
 			return fmt.Errorf("%w: 测试连接时服务器返回了 %d", ErrUnavailable, resp.StatusCode)
 		default:
-			if isTransientHTTPStatus(resp.StatusCode) {
-				lastErr = fmt.Errorf("%w: 测试连接时服务器返回了 %d", ErrUnavailable, resp.StatusCode)
+			if isTransientHTTPStatus(resp.StatusCode) && attempt < 2 {
 				continue
 			}
 			if err := classify(resp.StatusCode); err != nil {
@@ -197,81 +183,62 @@ func (c *Client) Probe(ctx context.Context) error {
 			return fmt.Errorf("%w: 测试连接时服务器返回了 %d", ErrUnavailable, resp.StatusCode)
 		}
 	}
-	if lastErr != nil {
-		return lastErr
-	}
 	return ErrUnavailable
+}
+
+type downloadResult struct {
+	body []byte
+	etag string
 }
 
 // Download 读取远端文件。404 返回 ErrNotFound。
 func (c *Client) Download(ctx context.Context) ([]byte, string, error) {
-	var lastErr error
-	for attempt := 0; attempt < 6; attempt++ {
-		if attempt > 0 {
-			c.closeIdle()
-		}
-		if err := retryBackoff(ctx, attempt); err != nil {
-			return nil, "", err
-		}
+	res, err := retry(ctx, 6, func(int) { c.closeIdle() }, func() (downloadResult, bool, error) {
 		resp, err := c.do(ctx, http.MethodGet, nil, nil)
 		if err != nil {
-			lastErr = err
-			if isTransientErr(err) {
-				continue
-			}
-			return nil, "", err
+			return downloadResult{}, isTransientErr(err), err
 		}
-
 		if resp.StatusCode == http.StatusNotFound {
-			io.Copy(io.Discard, resp.Body)
+			drainLimited(resp.Body)
 			resp.Body.Close()
-			return nil, "", ErrNotFound
+			return downloadResult{}, false, ErrNotFound
 		}
 		if isTransientHTTPStatus(resp.StatusCode) {
-			io.Copy(io.Discard, resp.Body)
+			drainLimited(resp.Body)
 			resp.Body.Close()
-			lastErr = fmt.Errorf("%w: 读取保险库时服务器返回了 %d", ErrUnavailable, resp.StatusCode)
-			continue
+			return downloadResult{}, true, fmt.Errorf("%w: 读取保险库时服务器返回了 %d", ErrUnavailable, resp.StatusCode)
 		}
 		if err := classify(resp.StatusCode); err != nil {
-			io.Copy(io.Discard, resp.Body)
+			drainLimited(resp.Body)
 			resp.Body.Close()
-			return nil, "", err
+			return downloadResult{}, false, err
 		}
 		if resp.StatusCode != http.StatusOK {
-			io.Copy(io.Discard, resp.Body)
+			drainLimited(resp.Body)
 			resp.Body.Close()
-			return nil, "", fmt.Errorf("%w: 读取保险库时服务器返回了 %d", ErrUnavailable, resp.StatusCode)
+			return downloadResult{}, false, fmt.Errorf("%w: 读取保险库时服务器返回了 %d", ErrUnavailable, resp.StatusCode)
 		}
 
 		body, err := readLimited(resp.Body)
 		resp.Body.Close()
 		if err != nil {
-			lastErr = err
-			if isTransientErr(err) {
-				continue
-			}
-			return nil, "", err
+			return downloadResult{}, isTransientErr(err), err
 		}
 
 		etag := strongETag(resp.Header.Get("ETag"))
 		if etag == "" {
 			raw, err := c.propfindETag(ctx)
 			if err != nil {
-				lastErr = err
-				continue
+				return downloadResult{}, isTransientErr(err), err
 			}
 			etag = strongETag(raw)
 		}
 		if etag == "" {
-			return nil, "", ErrNoETag
+			return downloadResult{}, false, ErrNoETag
 		}
-		return body, etag, nil
-	}
-	if lastErr != nil {
-		return nil, "", lastErr
-	}
-	return nil, "", ErrUnavailable
+		return downloadResult{body: body, etag: etag}, false, nil
+	})
+	return res.body, res.etag, err
 }
 
 // Upload 上传保险库。ifMatch 为空时要求远端还没有文件。
@@ -295,94 +262,63 @@ func (c *Client) Upload(ctx context.Context, body []byte, ifMatch string) (strin
 		headers["If-Match"] = match
 	}
 
-	var lastErr error
-	for attempt := 0; attempt < 3; attempt++ {
-		if attempt > 0 {
-			c.closeIdle()
-			c.cleanupStaleTemp(ctx)
-		}
-		if err := retryBackoff(ctx, attempt); err != nil {
-			return "", err
-		}
+	return retry(ctx, 3, func(int) {
+		c.closeIdle()
+		c.cleanupStaleTemp(ctx)
+	}, func() (string, bool, error) {
 		resp, err := c.do(ctx, http.MethodPut, bytes.NewReader(uploadBody), headers)
 		if err != nil {
-			lastErr = err
-			if isTransientErr(err) {
-				continue
-			}
-			return "", err
+			return "", isTransientErr(err), err
 		}
-		io.Copy(io.Discard, resp.Body)
+		drainLimited(resp.Body)
 		resp.Body.Close()
 
 		switch resp.StatusCode {
 		case http.StatusOK, http.StatusCreated, http.StatusNoContent:
-			return strongETag(resp.Header.Get("ETag")), nil
+			return strongETag(resp.Header.Get("ETag")), false, nil
 		case http.StatusPreconditionFailed:
-			return "", ErrConflict
+			return "", false, ErrConflict
 		case http.StatusConflict:
-			return "", ErrNoFolder
+			return "", false, ErrNoFolder
 		default:
 			if isTransientHTTPStatus(resp.StatusCode) {
-				lastErr = fmt.Errorf("%w: 上传保险库时服务器返回了 %d", ErrUnavailable, resp.StatusCode)
-				continue
+				return "", true, fmt.Errorf("%w: 上传保险库时服务器返回了 %d", ErrUnavailable, resp.StatusCode)
 			}
 			if err := classify(resp.StatusCode); err != nil {
-				return "", err
+				return "", false, err
 			}
-			return "", fmt.Errorf("%w: 上传保险库时服务器返回了 %d", ErrUnavailable, resp.StatusCode)
+			return "", false, fmt.Errorf("%w: 上传保险库时服务器返回了 %d", ErrUnavailable, resp.StatusCode)
 		}
-	}
-	if lastErr != nil {
-		return "", lastErr
-	}
-	return "", ErrUnavailable
+	})
 }
 
 func (c *Client) propfindETag(ctx context.Context) (string, error) {
 	const body = `<?xml version="1.0" encoding="utf-8" ?><D:propfind xmlns:D="DAV:"><D:prop><D:getetag/></D:prop></D:propfind>`
-	var lastErr error
-	for attempt := 0; attempt < 3; attempt++ {
-		if attempt > 0 {
-			c.closeIdle()
-		}
-		if err := retryBackoff(ctx, attempt); err != nil {
-			return "", err
-		}
+	return retry(ctx, 3, func(int) { c.closeIdle() }, func() (string, bool, error) {
 		resp, err := c.do(ctx, "PROPFIND", strings.NewReader(body), map[string]string{
 			"Depth":        "0",
 			"Content-Type": "application/xml",
 		})
 		if err != nil {
-			lastErr = err
-			if isTransientErr(err) {
-				continue
-			}
-			return "", err
+			return "", isTransientErr(err), err
 		}
 		if isTransientHTTPStatus(resp.StatusCode) {
-			io.Copy(io.Discard, resp.Body)
+			drainLimited(resp.Body)
 			resp.Body.Close()
-			lastErr = fmt.Errorf("%w: 查询文件信息时服务器返回了 %d", ErrUnavailable, resp.StatusCode)
-			continue
+			return "", true, fmt.Errorf("%w: 查询文件信息时服务器返回了 %d", ErrUnavailable, resp.StatusCode)
 		}
 		if resp.StatusCode != http.StatusMultiStatus && resp.StatusCode != http.StatusOK {
-			io.Copy(io.Discard, resp.Body)
+			drainLimited(resp.Body)
 			resp.Body.Close()
-			return "", nil
+			return "", false, nil
 		}
 		payload, err := readLimited(resp.Body)
 		resp.Body.Close()
 		if err != nil {
-			lastErr = err
-			continue
+			return "", isTransientErr(err), err
 		}
-		return etagFromPropfind(payload), nil
-	}
-	if lastErr != nil {
-		return "", lastErr
-	}
-	return "", nil
+		return etagFromPropfind(payload), false, nil
+	})
 }
 
 func etagFromPropfind(payload []byte) string {
@@ -410,18 +346,32 @@ func etagFromPropfind(payload []byte) string {
 	}
 }
 
-func (c *Client) closeIdle() {
-	hc := c.HTTP
-	if hc == nil {
-		hc = defaultHTTPClient
+const (
+	servalUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Serval/0.6.12"
+	maxGzipDepth    = 3
+)
+
+func drainLimited(r io.Reader) {
+	if r != nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(r, 1<<20))
 	}
-	if tr, ok := hc.Transport.(*http.Transport); ok {
+}
+
+func (c *Client) httpClient() *http.Client {
+	if c.HTTP != nil {
+		return c.HTTP
+	}
+	return defaultHTTPClient
+}
+
+func (c *Client) closeIdle() {
+	if tr, ok := c.httpClient().Transport.(*http.Transport); ok {
 		tr.CloseIdleConnections()
 	}
 }
 
-func (c *Client) do(ctx context.Context, method string, body io.Reader, headers map[string]string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, method, c.URL, body)
+func (c *Client) doURL(ctx context.Context, method, targetURL string, body io.Reader, headers map[string]string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, targetURL, body)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s", ErrUnavailable, "同步地址无法使用")
 	}
@@ -429,15 +379,11 @@ func (c *Client) do(ctx context.Context, method string, body io.Reader, headers 
 		req.SetBasicAuth(c.User, c.Password)
 	}
 	// 避免反向代理或网盘服务识别到 Go-http-client 从而掐断流或限流
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Serval/0.6.12")
+	req.Header.Set("User-Agent", servalUserAgent)
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	hc := c.HTTP
-	if hc == nil {
-		hc = defaultHTTPClient
-	}
-	resp, err := hc.Do(req)
+	resp, err := c.httpClient().Do(req)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return nil, err
@@ -445,9 +391,13 @@ func (c *Client) do(ctx context.Context, method string, body io.Reader, headers 
 		if errors.Is(err, context.DeadlineExceeded) {
 			return nil, fmt.Errorf("%w: 连接超时", ErrUnavailable)
 		}
-		return nil, fmt.Errorf("%w: 请求没有完成 (%v)", ErrUnavailable, err)
+		return nil, fmt.Errorf("%w: 请求没有完成 (%w)", ErrUnavailable, err)
 	}
 	return resp, nil
+}
+
+func (c *Client) do(ctx context.Context, method string, body io.Reader, headers map[string]string) (*http.Response, error) {
+	return c.doURL(ctx, method, c.URL, body, headers)
 }
 
 func classify(code int) error {
@@ -470,8 +420,11 @@ func readLimited(r io.Reader) ([]byte, error) {
 		return nil, errors.New("远端的保险库文件过大，已中止同步")
 	}
 
-	// 透明解开可能存在的 Gzip 压缩层（包括反代叠加的多层 Gzip 包装）
-	for isGzipBytes(b) {
+	// 透明解开可能存在的 Gzip 压缩层（限制最大嵌套深度，防止 Gzip 炸弹或死循环）
+	for depth := 0; isGzipBytes(b); depth++ {
+		if depth >= maxGzipDepth {
+			return nil, errors.New("远端数据压缩层数过多，已中止同步")
+		}
 		zr, err := gzip.NewReader(bytes.NewReader(b))
 		if err != nil {
 			return nil, fmt.Errorf("%w: 解压远端数据失败 (%v)", ErrUnavailable, err)
@@ -517,25 +470,16 @@ func isLoopbackURL(raw string) bool {
 
 // cleanupStaleTemp 清理 AList / 网盘在上传发生 504/重试时遗留的临时冲突文件（如 vault.json.openlist_to_delete）。
 func (c *Client) cleanupStaleTemp(ctx context.Context) {
-	tempURL := strings.TrimSuffix(c.URL, "vault.json") + "vault.json.openlist_to_delete"
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, tempURL, nil)
+	if !strings.HasSuffix(strings.ToLower(c.URL), "vault.json") {
+		return
+	}
+	tempURL := c.URL + ".openlist_to_delete"
+	resp, err := c.doURL(ctx, http.MethodDelete, tempURL, nil, nil)
 	if err != nil {
 		return
 	}
-	if c.User != "" || c.Password != "" {
-		req.SetBasicAuth(c.User, c.Password)
-	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Serval/0.6.12")
-	hc := c.HTTP
-	if hc == nil {
-		hc = defaultHTTPClient
-	}
-	resp, err := hc.Do(req)
-	if err != nil {
-		return
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, resp.Body)
+	drainLimited(resp.Body)
+	resp.Body.Close()
 }
 
 func isTransientHTTPStatus(code int) bool {
@@ -570,38 +514,4 @@ func retryBackoff(ctx context.Context, attempt int) error {
 	case <-time.After(delay):
 		return nil
 	}
-}
-
-func (c *Client) ensureParentDir(ctx context.Context) error {
-	u, err := url.Parse(c.URL)
-	if err != nil {
-		return err
-	}
-	parent := path.Dir(strings.TrimRight(u.Path, "/"))
-	if parent == "/" || parent == "." || parent == "" {
-		return nil
-	}
-	u.Path = parent + "/"
-	req, err := http.NewRequestWithContext(ctx, "MKCOL", u.String(), nil)
-	if err != nil {
-		return err
-	}
-	if c.User != "" || c.Password != "" {
-		req.SetBasicAuth(c.User, c.Password)
-	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Serval/0.6.12")
-	hc := c.HTTP
-	if hc == nil {
-		hc = defaultHTTPClient
-	}
-	resp, err := hc.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	io.Copy(io.Discard, resp.Body)
-	if resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusOK {
-		return nil
-	}
-	return fmt.Errorf("mkdir status: %d", resp.StatusCode)
 }

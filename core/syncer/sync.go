@@ -72,3 +72,31 @@ func syncOnce(ctx context.Context, v Vault, remote Remote) error {
 	_, err = remote.Upload(ctx, local, etag)
 	return err
 }
+
+// retry 执行最多 maxAttempts 次操作；当 fn 返回 retryable == true 且非 context.Canceled 时按退避等待后重试。
+func retry[T any](ctx context.Context, maxAttempts int, onRetry func(attempt int), fn func() (T, bool, error)) (T, error) {
+	var zero T
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if attempt > 0 {
+			if onRetry != nil {
+				onRetry(attempt)
+			}
+			if err := retryBackoff(ctx, attempt); err != nil {
+				return zero, err
+			}
+		}
+		res, retryable, err := fn()
+		if err == nil {
+			return res, nil
+		}
+		if !retryable || errors.Is(err, context.Canceled) {
+			return zero, err
+		}
+		lastErr = err
+	}
+	if lastErr != nil {
+		return zero, lastErr
+	}
+	return zero, ErrUnavailable
+}

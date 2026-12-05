@@ -44,7 +44,18 @@ type S3Client struct {
 	Now func() time.Time
 }
 
-// S3URL 解析类似 s3://bucket/path/vault.json 或 https://endpoint/bucket/path/vault.json 格式的 URL。
+func normalizeS3KeyPath(keyPath string) string {
+	keyPath = strings.Trim(keyPath, "/")
+	if keyPath == "" {
+		return "vault.json"
+	}
+	if strings.HasSuffix(strings.ToLower(path.Base(keyPath)), ".json") {
+		return keyPath
+	}
+	return keyPath + "/vault.json"
+}
+
+// ParseS3Target 解析类似 s3://bucket/path/vault.json 或 bucket/path 格式的目标地址。
 func ParseS3Target(raw string) (bucket, key string, err error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -56,16 +67,7 @@ func ParseS3Target(raw string) (bucket, key string, err error) {
 		if err != nil || u.Host == "" {
 			return "", "", errors.New("无效的 s3:// 地址格式，应形如 s3://my-bucket/serval/vault.json")
 		}
-		bucket = u.Host
-		keyPath := strings.Trim(u.Path, "/")
-		if keyPath == "" {
-			key = "vault.json"
-		} else if strings.EqualFold(path.Base(keyPath), "vault.json") {
-			key = keyPath
-		} else {
-			key = keyPath + "/vault.json"
-		}
-		return bucket, key, nil
+		return u.Host, normalizeS3KeyPath(u.Path), nil
 	}
 
 	// 支持直接填路径或桶名
@@ -74,17 +76,10 @@ func ParseS3Target(raw string) (bucket, key string, err error) {
 	if bucket == "" {
 		return "", "", errors.New("存储桶名称不能为空")
 	}
-	if len(parts) == 1 || parts[1] == "" {
-		key = "vault.json"
-	} else {
-		keyPath := parts[1]
-		if strings.EqualFold(path.Base(keyPath), "vault.json") {
-			key = keyPath
-		} else {
-			key = keyPath + "/vault.json"
-		}
+	if len(parts) == 1 {
+		return bucket, "vault.json", nil
 	}
-	return bucket, key, nil
+	return bucket, normalizeS3KeyPath(parts[1]), nil
 }
 
 // S3Target 表示规范化后的 S3 目标地址信息。
@@ -140,14 +135,7 @@ func ParseS3URL(raw string) (*S3Target, error) {
 	}
 	target := &S3Target{
 		Bucket: u.Host,
-	}
-	keyPath := strings.Trim(u.Path, "/")
-	if keyPath == "" {
-		target.Key = "vault.json"
-	} else if strings.EqualFold(path.Base(keyPath), "vault.json") {
-		target.Key = keyPath
-	} else {
-		target.Key = keyPath + "/vault.json"
+		Key:    normalizeS3KeyPath(u.Path),
 	}
 
 	q := u.Query()
@@ -267,122 +255,86 @@ func (c *S3Client) objectURL() (*url.URL, error) {
 
 // Probe 测试 S3 服务与认证可用性。
 func (c *S3Client) Probe(ctx context.Context) error {
-	var lastErr error
-	for attempt := 0; attempt < 3; attempt++ {
-		if err := retryBackoff(ctx, attempt); err != nil {
-			return err
-		}
+	_, err := retry(ctx, 3, nil, func() (struct{}, bool, error) {
 		resp, err := c.do(ctx, http.MethodHead, nil, nil)
 		if err != nil {
-			lastErr = err
-			if isTransientErr(err) {
-				continue
-			}
-			return err
+			return struct{}{}, isTransientErr(err), err
 		}
 		io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
 
 		switch resp.StatusCode {
 		case http.StatusOK:
-			return nil
+			return struct{}{}, false, nil
 		case http.StatusNotFound, http.StatusForbidden, http.StatusBadRequest, http.StatusMovedPermanently:
 			// HEAD 不返回 XML 错误体；再用 GET 读取精确的 S3 错误码，区分 NoSuchKey（首次正常）与 NoSuchBucket/签名错误。
 			getResp, getErr := c.do(ctx, http.MethodGet, nil, nil)
-			if getErr == nil {
-				body := readErrorSnippet(getResp.Body)
-				getResp.Body.Close()
-				if getResp.StatusCode == http.StatusOK {
-					return nil
-				}
-				if code, _ := parseS3Error(body); code == "NoSuchKey" || (getResp.StatusCode == http.StatusNotFound && code == "") {
-					return nil
-				}
-				if err := classifyS3Error(getResp.StatusCode, body); err != nil {
-					return err
-				}
-				return fmt.Errorf("%w: 测试 S3 连接时返回了 %d", ErrUnavailable, getResp.StatusCode)
+			if getErr != nil {
+				return struct{}{}, isTransientErr(getErr), getErr
 			}
-			if resp.StatusCode == http.StatusNotFound {
-				return nil
+			body := readErrorSnippet(getResp.Body)
+			getResp.Body.Close()
+			if getResp.StatusCode == http.StatusOK {
+				return struct{}{}, false, nil
 			}
-			lastErr = getErr
-			if isTransientErr(getErr) {
-				continue
+			if code, _ := parseS3Error(body); code == "NoSuchKey" || (getResp.StatusCode == http.StatusNotFound && code == "") {
+				return struct{}{}, false, nil
 			}
-			return getErr
+			if err := classifyS3Error(getResp.StatusCode, body); err != nil {
+				return struct{}{}, false, err
+			}
+			return struct{}{}, false, fmt.Errorf("%w: 测试 S3 连接时返回了 %d", ErrUnavailable, getResp.StatusCode)
 		default:
 			if isTransientHTTPStatus(resp.StatusCode) {
-				lastErr = fmt.Errorf("%w: 测试 S3 连接时返回了 %d", ErrUnavailable, resp.StatusCode)
-				continue
+				return struct{}{}, true, fmt.Errorf("%w: 测试 S3 连接时返回了 %d", ErrUnavailable, resp.StatusCode)
 			}
 			if err := classifyS3(resp.StatusCode); err != nil {
-				return err
+				return struct{}{}, false, err
 			}
-			return fmt.Errorf("%w: 测试 S3 连接时返回了 %d", ErrUnavailable, resp.StatusCode)
+			return struct{}{}, false, fmt.Errorf("%w: 测试 S3 连接时返回了 %d", ErrUnavailable, resp.StatusCode)
 		}
-	}
-	if lastErr != nil {
-		return lastErr
-	}
-	return ErrUnavailable
+	})
+	return err
 }
 
 // Download 下载保险库文件。
 func (c *S3Client) Download(ctx context.Context) ([]byte, string, error) {
-	var lastErr error
-	for attempt := 0; attempt < 3; attempt++ {
-		if err := retryBackoff(ctx, attempt); err != nil {
-			return nil, "", err
-		}
+	res, err := retry(ctx, 3, nil, func() (downloadResult, bool, error) {
 		resp, err := c.do(ctx, http.MethodGet, nil, nil)
 		if err != nil {
-			lastErr = err
-			if isTransientErr(err) {
-				continue
-			}
-			return nil, "", err
+			return downloadResult{}, isTransientErr(err), err
 		}
-
 		if resp.StatusCode != http.StatusOK {
 			errBody := readErrorSnippet(resp.Body)
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusNotFound {
 				if code, _ := parseS3Error(errBody); code == "NoSuchBucket" {
-					return nil, "", classifyS3Error(resp.StatusCode, errBody)
+					return downloadResult{}, false, classifyS3Error(resp.StatusCode, errBody)
 				}
-				return nil, "", ErrNotFound
+				return downloadResult{}, false, ErrNotFound
 			}
 			if isTransientHTTPStatus(resp.StatusCode) {
-				lastErr = fmt.Errorf("%w: 下载保险库时返回了 %d", ErrUnavailable, resp.StatusCode)
-				continue
+				return downloadResult{}, true, fmt.Errorf("%w: 下载保险库时返回了 %d", ErrUnavailable, resp.StatusCode)
 			}
 			if err := classifyS3Error(resp.StatusCode, errBody); err != nil {
-				return nil, "", err
+				return downloadResult{}, false, err
 			}
-			return nil, "", fmt.Errorf("%w: 下载保险库时返回了 %d", ErrUnavailable, resp.StatusCode)
+			return downloadResult{}, false, fmt.Errorf("%w: 下载保险库时返回了 %d", ErrUnavailable, resp.StatusCode)
 		}
 
 		body, err := readLimited(resp.Body)
 		resp.Body.Close()
 		if err != nil {
-			lastErr = err
-			if isTransientErr(err) {
-				continue
-			}
-			return nil, "", err
+			return downloadResult{}, isTransientErr(err), err
 		}
 
 		etag := cleanETag(resp.Header.Get("ETag"))
 		if etag == "" {
-			return nil, "", ErrNoETag
+			return downloadResult{}, false, ErrNoETag
 		}
-		return body, etag, nil
-	}
-	if lastErr != nil {
-		return nil, "", lastErr
-	}
-	return nil, "", ErrUnavailable
+		return downloadResult{body: body, etag: etag}, false, nil
+	})
+	return res.body, res.etag, err
 }
 
 // Upload 上传保险库文件。
@@ -396,48 +348,36 @@ func (c *S3Client) Upload(ctx context.Context, body []byte, ifMatch string) (str
 		headers["If-Match"] = quoteETag(ifMatch)
 	}
 
-	var lastErr error
-	for attempt := 0; attempt < 3; attempt++ {
-		if err := retryBackoff(ctx, attempt); err != nil {
-			return "", err
-		}
+	return retry(ctx, 3, nil, func() (string, bool, error) {
 		resp, err := c.do(ctx, http.MethodPut, body, headers)
 		if err != nil {
-			lastErr = err
-			if isTransientErr(err) {
-				continue
-			}
-			return "", err
+			return "", isTransientErr(err), err
 		}
 		errBody := readErrorSnippet(resp.Body)
 		resp.Body.Close()
 
 		switch resp.StatusCode {
 		case http.StatusOK, http.StatusCreated, http.StatusNoContent:
-			return cleanETag(resp.Header.Get("ETag")), nil
-		case http.StatusPreconditionFailed:
-			return "", ErrConflict
+			return cleanETag(resp.Header.Get("ETag")), false, nil
+		case http.StatusPreconditionFailed, http.StatusConflict:
+			return "", false, ErrConflict
 		default:
 			if isTransientHTTPStatus(resp.StatusCode) {
-				lastErr = fmt.Errorf("%w: 上传保险库时返回了 %d", ErrUnavailable, resp.StatusCode)
-				continue
+				return "", true, fmt.Errorf("%w: 上传保险库时返回了 %d", ErrUnavailable, resp.StatusCode)
 			}
 			if err := classifyS3Error(resp.StatusCode, errBody); err != nil {
-				return "", err
+				return "", false, err
 			}
-			return "", fmt.Errorf("%w: 上传保险库时返回了 %d", ErrUnavailable, resp.StatusCode)
+			return "", false, fmt.Errorf("%w: 上传保险库时返回了 %d", ErrUnavailable, resp.StatusCode)
 		}
-	}
-	if lastErr != nil {
-		return "", lastErr
-	}
-	return "", ErrUnavailable
+	})
 }
 
 func cleanETag(s string) string {
 	s = strings.TrimSpace(s)
 	s = strings.TrimPrefix(s, "W/")
-	return strings.Trim(s, `"`)
+	s = strings.TrimPrefix(s, "w/")
+	return strings.Trim(strings.TrimSpace(s), `"`)
 }
 
 func quoteETag(s string) string {
@@ -445,10 +385,7 @@ func quoteETag(s string) string {
 	if s == "*" {
 		return "*"
 	}
-	if !strings.HasPrefix(s, `"`) {
-		s = `"` + s + `"`
-	}
-	return s
+	return strongETag(s)
 }
 
 func readErrorSnippet(r io.Reader) []byte {
@@ -583,11 +520,17 @@ func (c *S3Client) do(ctx context.Context, method string, payload []byte, extraH
 
 	hc := c.HTTP
 	if hc == nil {
-		hc = http.DefaultClient
+		hc = defaultHTTPClient
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+		if errors.Is(err, context.Canceled) {
+			return nil, err
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, fmt.Errorf("%w: 连接超时", ErrUnavailable)
+		}
+		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	return resp, nil
 }
@@ -595,13 +538,32 @@ func (c *S3Client) do(ctx context.Context, method string, payload []byte, extraH
 func escapePath(p string) string {
 	segments := strings.Split(p, "/")
 	for i, s := range segments {
-		segments[i] = url.PathEscape(s)
+		segments[i] = awsEncodeSegment(s)
 	}
 	res := strings.Join(segments, "/")
 	if !strings.HasPrefix(res, "/") {
 		res = "/" + res
 	}
 	return res
+}
+
+// awsEncodeSegment 按 AWS SigV4 / RFC 3986 编码单个路径段（仅保留 A-Za-z0-9-_.~）。
+func awsEncodeSegment(s string) string {
+	const hexDigits = "0123456789ABCDEF"
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+			c == '-' || c == '_' || c == '.' || c == '~' {
+			b.WriteByte(c)
+		} else {
+			b.WriteByte('%')
+			b.WriteByte(hexDigits[c>>4])
+			b.WriteByte(hexDigits[c&0x0f])
+		}
+	}
+	return b.String()
 }
 
 func sha256Hex(b []byte) string {

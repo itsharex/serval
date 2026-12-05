@@ -3,6 +3,7 @@ package vault
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -306,5 +307,199 @@ func TestAdoptReplacesEmptyVaultOnly(t *testing.T) {
 	}
 	if _, ok, _ := fresh.Get("p"); !ok {
 		t.Fatal("拒绝新格式后原记录还在")
+	}
+}
+
+func TestApplyRollbackWithPruneDoesNotPanic(t *testing.T) {
+	v, _ := newVault(t)
+	if err := v.Put("host", "old", []byte(`{"name":"old"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Delete("old"); err != nil {
+		t.Fatal(err)
+	}
+	// 将墓碑时间回拨到 100 天前使其在下次 save 时触发 prune。
+	v.mu.Lock()
+	v.records["old"].Rev = fmt.Sprintf("%016d-0000-%s", time.Now().Add(-100*24*time.Hour).UnixMilli(), v.device)
+	v.path = filepath.Join(t.TempDir(), "not-a-dir", "vault.json")
+	if err := os.WriteFile(filepath.Dir(v.path), []byte("block"), 0o600); err != nil {
+		v.mu.Unlock()
+		t.Fatal(err)
+	}
+	v.mu.Unlock()
+
+	if err := v.Put("host", "new", []byte(`{"name":"new"}`)); err == nil {
+		t.Fatal("写入被阻断时应返回错误")
+	}
+	// 回滚后 List 和后续读写绝不能因 nil pointer panic。
+	if _, err := v.List("host"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUnlockWithKeyRejectsWrongKeyOnEmptyProtectedVault(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "vault.json")
+	v, err := Open(path, "dev-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Protect("password-123"); err != nil {
+		t.Fatal(err)
+	}
+	v.Lock()
+
+	reopened, err := Open(path, "dev-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.UnlockWithKey([]byte("short")); !errors.Is(err, ErrWrongPassword) {
+		t.Fatalf("短密钥应返回 ErrWrongPassword, got %v", err)
+	}
+	wrongKey := make([]byte, 32)
+	if err := reopened.UnlockWithKey(wrongKey); !errors.Is(err, ErrWrongPassword) {
+		t.Fatalf("空库错误 32B 密钥应返回 ErrWrongPassword, got %v", err)
+	}
+}
+
+func TestMergeInvalidRecordDoesNotPoisonClock(t *testing.T) {
+	a, _ := newVault(t)
+	if err := a.Protect("password-123"); err != nil {
+		t.Fatal(err)
+	}
+	beforeClock := a.clock
+	badRemote, _ := json.Marshal(file{
+		Format:    1,
+		VaultID:   a.ID(),
+		Protected: true,
+		Records: []fileRecord{{
+			ID:   "bad",
+			Kind: "host",
+			Rev:  "9999999999999999-0001-evil",
+			Data: "invalid-cipher",
+		}},
+	})
+	if _, err := a.Merge(badRemote); err == nil {
+		t.Fatal("无效密文应合并失败")
+	}
+	if a.clock != beforeClock {
+		t.Fatalf("合并失败不应污染本地时钟: got %+v, want %+v", a.clock, beforeClock)
+	}
+}
+
+func TestMergePrunedOrphanConverges(t *testing.T) {
+	a, dirA := newVault(t)
+	if err := a.Protect("password-123"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Put("host", "h1", []byte(`{"name":"h1"}`)); err != nil {
+		t.Fatal(err)
+	}
+	rawA, _ := a.Bytes()
+
+	b, err := Open(filepath.Join(t.TempDir(), "vault.json"), "dev-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Adopt(rawA); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Unlock("password-123"); err != nil {
+		t.Fatal(err)
+	}
+
+	// A 删除 h1 并模拟超过 90 天后清理了墓碑（PrunedBefore 推进到未来）。
+	if err := a.Delete("h1"); err != nil {
+		t.Fatal(err)
+	}
+	oldTTL := TombstoneTTL
+	TombstoneTTL = -time.Hour
+	defer func() { TombstoneTTL = oldTTL }()
+	if err := a.Put("host", "h2", []byte(`{"name":"h2"}`)); err != nil {
+		t.Fatal(err)
+	}
+	_ = dirA
+	rawA2, _ := a.Bytes()
+
+	changed, err := b.Merge(rawA2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed {
+		t.Fatal("B 合并 A 清理水位后应发生变化")
+	}
+	if _, ok, _ := b.Get("h1"); ok {
+		t.Fatal("早于远端 PrunedBefore 且不在远端的孤儿记录应被清理")
+	}
+	if _, ok, _ := b.Get("h2"); !ok {
+		t.Fatal("h2 应合并成功")
+	}
+}
+
+func TestMergePullPreservesSealedCiphertext(t *testing.T) {
+	a, _ := newVault(t)
+	if err := a.Protect("password-123"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Put("host", "h1", []byte(`{"name":"h1"}`)); err != nil {
+		t.Fatal(err)
+	}
+	rawA, _ := a.Bytes()
+
+	b, err := Open(filepath.Join(t.TempDir(), "vault.json"), "dev-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Adopt(rawA); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Unlock("password-123"); err != nil {
+		t.Fatal(err)
+	}
+
+	// A 新增 h2 后，B 合并 A，B 中未改动的 h1 密文与 h2 远端密文应完全保留。
+	if err := a.Put("host", "h2", []byte(`{"name":"h2"}`)); err != nil {
+		t.Fatal(err)
+	}
+	rawA2, _ := a.Bytes()
+	if _, err := b.Merge(rawA2); err != nil {
+		t.Fatal(err)
+	}
+	rawB2, _ := b.Bytes()
+	var fa, fb file
+	_ = json.Unmarshal(rawA2, &fa)
+	_ = json.Unmarshal(rawB2, &fb)
+	if len(fa.Records) != len(fb.Records) || fa.Records[0].Data != fb.Records[0].Data || fa.Records[1].Data != fb.Records[1].Data {
+		t.Fatalf("纯下拉合并后未改动密文应一致，避免无意义重传")
+	}
+}
+
+func BenchmarkVaultApply1000(b *testing.B) {
+	v, err := Open(filepath.Join(b.TempDir(), "vault.json"), "bench")
+	if err != nil {
+		b.Fatal(err)
+	}
+	oldKDF := DefaultKDF
+	DefaultKDF = KDF{Alg: "argon2id", Time: 1, MemoryKiB: 1024, Threads: 1}
+	defer func() { DefaultKDF = oldKDF }()
+	if err := v.Protect("password-123"); err != nil {
+		b.Fatal(err)
+	}
+	var initChanges []Change
+	for i := range 1000 {
+		initChanges = append(initChanges, Change{
+			Kind: "host",
+			ID:   fmt.Sprintf("h-%04d", i),
+			Data: []byte(`{"name":"prod-server","address":"10.0.0.1","port":22,"user":"root"}`),
+		})
+	}
+	if err := v.Apply(initChanges); err != nil {
+		b.Fatal(err)
+	}
+	b.ResetTimer()
+	for i := range b.N {
+		if err := v.Put("host", "h-0000", []byte(fmt.Sprintf(`{"name":"prod-%d"}`, i))); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

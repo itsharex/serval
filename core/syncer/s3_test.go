@@ -420,3 +420,39 @@ func TestS3ProbeDistinguishesNoSuchBucketAndNoSuchKey(t *testing.T) {
 		t.Fatalf("SignatureDoesNotMatch 应返回 ErrAuth 且带详细提示，实际: %v", err)
 	}
 }
+
+func TestParseS3URLPreservesAIChatJSON(t *testing.T) {
+	parsed, err := ParseS3URL("s3://my-bucket/serval/aichat.vault.json?region=auto")
+	if err != nil {
+		t.Fatalf("ParseS3URL 失败: %v", err)
+	}
+	if parsed.Key != "serval/aichat.vault.json" {
+		t.Fatalf("aichat.vault.json 不应被重写为子目录: got %q", parsed.Key)
+	}
+	if u, err := FileURLWithDir("https://dav.example/dav", "vault.json"); err != nil || u != "https://dav.example/dav/vault.json" {
+		t.Fatalf("FileURLWithDir(vault.json) = %q, %v", u, err)
+	}
+	if u, err := FileURLWithDir("https://dav.example/dav", "aichat.vault.json"); err != nil || u != "https://dav.example/dav/aichat.vault.json" {
+		t.Fatalf("FileURLWithDir(aichat.vault.json) = %q, %v", u, err)
+	}
+}
+
+func TestS3EscapePathRFC3986(t *testing.T) {
+	got := escapePath("/bucket/a+b@c:d/vault.json")
+	want := "/bucket/a%2Bb%40c%3Ad/vault.json"
+	if got != want {
+		t.Fatalf("escapePath = %q, want %q", got, want)
+	}
+}
+
+func TestS3Upload409MapsToErrConflict(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+	}))
+	defer srv.Close()
+
+	c := &S3Client{Endpoint: srv.URL, Region: "us-east-1", Bucket: "b", Key: "vault.json", PathStyle: true, AccessKeyId: "ak", SecretAccessKey: "sk"}
+	if _, err := c.Upload(context.Background(), []byte(`{}`), "etag1"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("HTTP 409 应映射为 ErrConflict，实际: %v", err)
+	}
+}

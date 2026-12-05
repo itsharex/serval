@@ -10,6 +10,7 @@
 package vault
 
 import (
+	"crypto/cipher"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -99,20 +100,23 @@ type file struct {
 	KeyRev string `json:"keyRev,omitempty"`
 	// PrunedBefore 是清理墓碑的水位（毫秒时间戳）：版本早于它、本地又没有的记录，
 	// 合并时视为已删除，防止离线很久的设备把已删除的记录带回来。
-	PrunedBefore int64        `json:"prunedBefore,omitempty"`
-	Records      []fileRecord `json:"records"`
+	PrunedBefore int64 `json:"prunedBefore,omitempty"`
+	// KeyCheck 是用 VK 加密的固定校验标记，用于空库或仅含墓碑时验证 UnlockWithKey 的密钥正确性。
+	KeyCheck string       `json:"keyCheck,omitempty"`
+	Records  []fileRecord `json:"records"`
 }
 
 // Vault 是打开的保险库。
 type Vault struct {
-	mu     sync.Mutex
+	mu     sync.RWMutex
 	path   string
 	device string
 	f      file
 	key    []byte // 解锁后的 VK；未加密或锁定时为 nil
 	// records 是解密后的记录。锁定时为空，原始密文留在 f.Records 里。
 	records map[string]*Record
-	order   []string // 记录的插入顺序，让列表稳定
+	order   []string          // 记录的插入顺序，让列表稳定
+	sealed  map[string]string // 未变更记录的已加密密文缓存（id -> base64），避免保存时全量重加密
 	// clock 是混合逻辑时钟的当前值，见 nextRev。
 	clock hlc
 }
@@ -125,7 +129,7 @@ func Open(path, device string) (*Vault, error) {
 
 // OpenWithID 打开 path 处的保险库；若文件尚不存在且 vaultID 非空，则使用指定的 vaultID 初始化（用于独立分片库）。
 func OpenWithID(path, device, vaultID string) (*Vault, error) {
-	v := &Vault{path: path, device: device, records: map[string]*Record{}}
+	v := &Vault{path: path, device: device, records: map[string]*Record{}, sealed: map[string]string{}}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		id := strings.TrimSpace(vaultID)
@@ -143,6 +147,9 @@ func OpenWithID(path, device, vaultID string) (*Vault, error) {
 	}
 	if v.f.Format > formatVersion {
 		return nil, fmt.Errorf("保险库是较新版本的 Serval 创建的（格式 %d），请升级 Serval", v.f.Format)
+	}
+	if v.f.Format < 1 || v.f.VaultID == "" {
+		return nil, fmt.Errorf("保险库文件已损坏（%s）", path)
 	}
 	// 时钟从见过的最大版本号开始：本机时钟比上次运行时慢了，新版本号也不会倒退。
 	v.clock.observe(v.f.KeyRev)
@@ -166,36 +173,36 @@ func (v *Vault) add(r *Record) {
 
 // ID 返回保险库的唯一 ID。“在这台设备上记住”按它保存 VK。
 func (v *Vault) ID() string {
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	v.mu.RLock()
+	defer v.mu.RUnlock()
 	return v.f.VaultID
 }
 
 // Path 返回保险库文件路径。
 func (v *Vault) Path() string {
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	v.mu.RLock()
+	defer v.mu.RUnlock()
 	return v.path
 }
 
 // Device 返回创建/打开本保险库时使用的设备 ID。
 func (v *Vault) Device() string {
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	v.mu.RLock()
+	defer v.mu.RUnlock()
 	return v.device
 }
 
 // HasRecords 报告保险库是否包含任何记录（含墓碑）。
 func (v *Vault) HasRecords() bool {
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	v.mu.RLock()
+	defer v.mu.RUnlock()
 	return len(v.records) > 0 || len(v.f.Records) > 0
 }
 
 // State 返回保险库当前的状态。
 func (v *Vault) State() State {
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	v.mu.RLock()
+	defer v.mu.RUnlock()
 	return v.state()
 }
 
@@ -211,8 +218,8 @@ func (v *Vault) state() State {
 
 // Key 返回解锁后的保险库密钥副本，用于“在这台设备上记住”。未解锁时返回 nil。
 func (v *Vault) Key() []byte {
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	v.mu.RLock()
+	defer v.mu.RUnlock()
 	return slices.Clone(v.key)
 }
 
@@ -244,6 +251,7 @@ func (s keySnapshot) openWith(password string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer clear(kek)
 	vk, err := open(kek, s.wrappedKey, wrapAAD(s.vaultID))
 	if err != nil {
 		return nil, ErrWrongPassword
@@ -271,6 +279,9 @@ func (v *Vault) Unlock(password string) error {
 
 // UnlockWithKey 用之前保存的保险库密钥解锁。密钥不对时返回 ErrWrongPassword。
 func (v *Vault) UnlockWithKey(key []byte) error {
+	if len(key) != chacha20poly1305.KeySize {
+		return ErrWrongPassword
+	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if !v.f.Protected {
@@ -280,23 +291,40 @@ func (v *Vault) UnlockWithKey(key []byte) error {
 }
 
 func (v *Vault) unlockWith(vk []byte) error {
+	if len(vk) != chacha20poly1305.KeySize {
+		return ErrWrongPassword
+	}
+	aead, err := chacha20poly1305.NewX(vk)
+	if err != nil {
+		return ErrWrongPassword
+	}
+	if v.f.KeyCheck != "" {
+		plain, err := openWithAEAD(aead, v.f.KeyCheck, keyCheckAAD(v.f.VaultID))
+		if err != nil || string(plain) != "ok" {
+			return ErrWrongPassword
+		}
+	}
 	records := map[string]*Record{}
+	sealed := make(map[string]string, len(v.f.Records))
 	var order []string
 	for _, r := range v.f.Records {
 		rec := &Record{ID: r.ID, Kind: r.Kind, Rev: r.Rev, Deleted: r.Deleted}
 		if r.Data != "" {
-			plain, err := open(vk, r.Data, recordAAD(r.ID, r.Kind))
+			plain, err := openWithAEAD(aead, r.Data, recordAAD(r.ID, r.Kind))
 			if err != nil {
 				return ErrWrongPassword
 			}
 			rec.Data = plain
+			if !r.Deleted {
+				sealed[r.ID] = r.Data
+			}
 		}
 		if _, ok := records[r.ID]; !ok {
 			order = append(order, r.ID)
 		}
 		records[r.ID] = rec
 	}
-	v.key, v.records, v.order = vk, records, order
+	v.key, v.records, v.order, v.sealed = vk, records, order, sealed
 	return nil
 }
 
@@ -308,7 +336,10 @@ func (v *Vault) Lock() {
 		return
 	}
 	clear(v.key)
-	v.key, v.records, v.order = nil, map[string]*Record{}, nil
+	for _, r := range v.records {
+		clear(r.Data)
+	}
+	v.key, v.records, v.order, v.sealed = nil, map[string]*Record{}, nil, map[string]string{}
 }
 
 // Protect 为未加密的保险库设置主密码：生成新的 VK，加密全部记录并保存。
@@ -327,22 +358,28 @@ func (v *Vault) Protect(password string) error {
 	if err != nil {
 		return err
 	}
+	defer clear(kek)
 	vk := randomBytes(chacha20poly1305.KeySize)
 	wrapped := seal(kek, vk, wrapAAD(snap.vaultID))
+	keyCheck := seal(vk, []byte("ok"), keyCheckAAD(snap.vaultID))
 
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if v.f.Protected {
+		clear(vk)
 		return ErrAlreadyProtected // 派生期间别处已经设置了主密码
 	}
 	next := v.f
 	next.Protected, next.KDF = true, &kdf
 	next.WrappedKey = wrapped
+	next.KeyCheck = keyCheck
 	next.KeyRev = v.nextRev("")
 	previous := v.f
-	v.f, v.key = next, vk
+	prevSealed := v.sealed
+	v.f, v.key, v.sealed = next, vk, map[string]string{}
 	if err := v.save(); err != nil {
-		v.f, v.key = previous, nil
+		clear(vk)
+		v.f, v.key, v.sealed = previous, nil, prevSealed
 		return err
 	}
 	return nil
@@ -360,11 +397,15 @@ func (v *Vault) ProtectWithKey(key []byte) error {
 		return ErrAlreadyProtected
 	}
 	previous := v.f
+	prevSealed := v.sealed
 	v.f.Protected = true
+	v.f.KeyCheck = seal(key, []byte("ok"), keyCheckAAD(v.f.VaultID))
 	v.key = slices.Clone(key)
+	v.sealed = map[string]string{}
 	if len(v.records) > 0 {
 		if err := v.save(); err != nil {
-			v.f, v.key = previous, nil
+			clear(v.key)
+			v.f, v.key, v.sealed = previous, nil, prevSealed
 			return err
 		}
 	}
@@ -385,12 +426,14 @@ func (v *Vault) ChangePassword(current, next string) error {
 	if err != nil {
 		return err
 	}
+	defer clear(vk)
 	kdf := DefaultKDF
 	kdf.Salt = base64.StdEncoding.EncodeToString(randomBytes(16))
 	newKEK, err := deriveKey(next, &kdf)
 	if err != nil {
 		return err
 	}
+	defer clear(newKEK)
 	wrapped := seal(newKEK, vk, wrapAAD(snap.vaultID))
 
 	v.mu.Lock()
@@ -417,15 +460,15 @@ func checkPassword(p string) error {
 
 // List 返回某一类未删除的记录，按插入顺序。
 func (v *Vault) List(kind string) ([]Record, error) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	v.mu.RLock()
+	defer v.mu.RUnlock()
 	if v.state() == Locked {
 		return nil, ErrLocked
 	}
 	var out []Record
 	for _, id := range v.order {
 		r := v.records[id]
-		if r.Kind == kind && !r.Deleted {
+		if r != nil && r.Kind == kind && !r.Deleted {
 			out = append(out, Record{ID: r.ID, Kind: r.Kind, Rev: r.Rev, Data: slices.Clone(r.Data)})
 		}
 	}
@@ -434,13 +477,13 @@ func (v *Vault) List(kind string) ([]Record, error) {
 
 // Get 返回一条未删除的记录。
 func (v *Vault) Get(id string) (Record, bool, error) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
+	v.mu.RLock()
+	defer v.mu.RUnlock()
 	if v.state() == Locked {
 		return Record{}, false, ErrLocked
 	}
 	r, ok := v.records[id]
-	if !ok || r.Deleted {
+	if !ok || r == nil || r.Deleted {
 		return Record{}, false, nil
 	}
 	return Record{ID: r.ID, Kind: r.Kind, Rev: r.Rev, Data: slices.Clone(r.Data)}, true, nil
@@ -474,7 +517,10 @@ func (v *Vault) Apply(changes []Change) error {
 		return ErrLocked
 	}
 	previous := map[string]*Record{}
+	prevSealed := map[string]string{}
 	order := slices.Clone(v.order)
+	prevClock := v.clock
+	changed := false
 	rollback := func() {
 		for id, r := range previous {
 			if r == nil {
@@ -483,20 +529,37 @@ func (v *Vault) Apply(changes []Change) error {
 				v.records[id] = r
 			}
 		}
+		for id, s := range prevSealed {
+			if s == "" {
+				delete(v.sealed, id)
+			} else {
+				v.sealed[id] = s
+			}
+		}
 		v.order = order
+		v.clock = prevClock
+	}
+	savePrev := func(id string, old *Record) {
+		if _, saved := previous[id]; !saved {
+			previous[id] = old
+		}
+		if _, saved := prevSealed[id]; !saved {
+			prevSealed[id] = v.sealed[id]
+		}
 	}
 	for _, ch := range changes {
 		old, exists := v.records[ch.ID]
-		if _, saved := previous[ch.ID]; !saved {
-			previous[ch.ID] = old
-		}
 		if ch.Delete {
 			if !exists {
 				continue
 			}
+			savePrev(ch.ID, old)
 			v.records[ch.ID] = &Record{ID: ch.ID, Kind: old.Kind, Rev: v.nextRev(old.Rev), Deleted: true}
+			delete(v.sealed, ch.ID)
+			changed = true
 			continue
 		}
+		savePrev(ch.ID, old)
 		rev, data := "", slices.Clone(ch.Data)
 		if exists {
 			rev = old.Rev
@@ -510,6 +573,11 @@ func (v *Vault) Apply(changes []Change) error {
 			}
 		}
 		v.add(&Record{ID: ch.ID, Kind: ch.Kind, Rev: v.nextRev(rev), Data: data})
+		delete(v.sealed, ch.ID)
+		changed = true
+	}
+	if !changed {
+		return nil
 	}
 	if err := v.save(); err != nil {
 		rollback()
@@ -525,27 +593,64 @@ func (v *Vault) nextRev(previous string) string {
 }
 
 // save 把内存里的记录写回文件，顺带清理过期的墓碑。调用方持有锁。
+// 先写盘成功后再提交内存中的墓碑清理，避免 writeAtomic 失败导致 v.order 与 v.records 不一致。
 func (v *Vault) save() error {
-	v.prune(time.Now())
-	records := make([]fileRecord, 0, len(v.order))
-	for _, id := range v.order {
+	keptOrder, prunedIDs, nextPrunedBefore := v.planPrune(time.Now())
+
+	var aead cipher.AEAD
+	if v.f.Protected {
+		var err error
+		aead, err = chacha20poly1305.NewX(v.key)
+		if err != nil {
+			return err
+		}
+	}
+
+	records := make([]fileRecord, 0, len(keptOrder))
+	newSealed := make(map[string]string, len(keptOrder))
+	for _, id := range keptOrder {
 		r := v.records[id]
 		fr := fileRecord{ID: r.ID, Kind: r.Kind, Rev: r.Rev, Deleted: r.Deleted}
 		if !r.Deleted {
 			if v.f.Protected {
-				fr.Data = seal(v.key, r.Data, recordAAD(r.ID, r.Kind))
+				if cached, ok := v.sealed[id]; ok && cached != "" {
+					fr.Data = cached
+				} else {
+					fr.Data = sealWithAEAD(aead, r.Data, recordAAD(r.ID, r.Kind))
+					newSealed[id] = fr.Data
+				}
 			} else {
 				fr.Data = string(r.Data)
 			}
 		}
 		records = append(records, fr)
 	}
-	v.f.Records = records
-	data, err := json.MarshalIndent(v.f, "", "  ")
+
+	nextFile := v.f
+	nextFile.PrunedBefore = nextPrunedBefore
+	nextFile.Records = records
+	if v.f.Protected && nextFile.KeyCheck == "" {
+		nextFile.KeyCheck = sealWithAEAD(aead, []byte("ok"), keyCheckAAD(v.f.VaultID))
+	}
+
+	data, err := json.MarshalIndent(nextFile, "", "  ")
 	if err != nil {
 		return err
 	}
-	return writeAtomic(v.path, data)
+	if err := writeAtomic(v.path, data); err != nil {
+		return err
+	}
+
+	for _, id := range prunedIDs {
+		delete(v.records, id)
+		delete(v.sealed, id)
+	}
+	for id, enc := range newSealed {
+		v.sealed[id] = enc
+	}
+	v.order = keptOrder
+	v.f = nextFile
+	return nil
 }
 
 // writeAtomic 用“写临时文件再改名”的方式保存，崩溃时不会留下写了一半的文件。
@@ -591,8 +696,9 @@ func deriveKey(password string, kdf *KDF) ([]byte, error) {
 	return argon2.IDKey([]byte(password), salt, kdf.Time, kdf.MemoryKiB, kdf.Threads, chacha20poly1305.KeySize), nil
 }
 
-func wrapAAD(vaultID string) []byte    { return []byte("serval-vault-key:" + vaultID) }
-func recordAAD(id, kind string) []byte { return []byte("serval-record:" + kind + ":" + id) }
+func wrapAAD(vaultID string) []byte     { return []byte("serval-vault-key:" + vaultID) }
+func keyCheckAAD(vaultID string) []byte { return []byte("serval-key-check:" + vaultID) }
+func recordAAD(id, kind string) []byte  { return []byte("serval-record:" + kind + ":" + id) }
 
 // seal 加密 plain，返回 base64(nonce || 密文)。
 func seal(key, plain, aad []byte) string {
@@ -600,16 +706,24 @@ func seal(key, plain, aad []byte) string {
 	if err != nil {
 		panic(err) // 只有密钥长度不对才会出错，属于程序错误
 	}
+	return sealWithAEAD(aead, plain, aad)
+}
+
+func sealWithAEAD(aead cipher.AEAD, plain, aad []byte) string {
 	nonce := randomBytes(aead.NonceSize())
 	return base64.StdEncoding.EncodeToString(aead.Seal(nonce, nonce, plain, aad))
 }
 
 func open(key []byte, sealed string, aad []byte) ([]byte, error) {
-	data, err := base64.StdEncoding.DecodeString(sealed)
+	aead, err := chacha20poly1305.NewX(key)
 	if err != nil {
 		return nil, err
 	}
-	aead, err := chacha20poly1305.NewX(key)
+	return openWithAEAD(aead, sealed, aad)
+}
+
+func openWithAEAD(aead cipher.AEAD, sealed string, aad []byte) ([]byte, error) {
+	data, err := base64.StdEncoding.DecodeString(sealed)
 	if err != nil {
 		return nil, err
 	}
