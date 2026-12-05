@@ -62,6 +62,7 @@ type app struct {
 	autoLockMinutes     atomic.Int32
 	vaultUnlocked       atomic.Bool
 	disableAIRedact     atomic.Bool
+	aiAuditFile         atomic.Bool
 	hosts               []hosts.Host
 	keys                []keys.Key
 	proxies             []hosts.Proxy
@@ -197,6 +198,9 @@ type app struct {
 	aiFetchTimer   *time.Timer
 	ai             aiPanel
 	aiInline       aiInlineState
+	aiJobs         *aiJobRegistry
+	aiAudit        *aiAuditLog
+	aiMCP          *aiMCPState
 	aiSessions     map[int]*aiPanel // 按标签页 id 隔离各自的 AI 对话与流式任务状态
 	aiTabRedirects map[int]int      // 空状态(0)迁移到首个标签页后的映射，保证运行中的后台回调能找到目标会话
 	aiActiveTabID  int              // 当前绑定到 a.ai 的标签页 id（0 表示未连接终端标签页）
@@ -240,6 +244,8 @@ type app struct {
 	chooseLogDir func() (string, error)
 	// chooseBackupFile 选要恢复或合并的保险库备份文件。
 	chooseBackupFile func() (string, error)
+	// chooseAIImage 为 AI 提问选择截图图片附件。
+	chooseAIImage func() (string, error)
 	// openURL 打开外部链接。正式运行时由 installSystemDialogs 设置为 mygo.Shell.OpenExternal，测试里替换掉。
 	openURL func(url string) error
 	// testTitleBar 仅用于测试覆盖窗口标题栏安全区（例如模拟 Windows 右上角原生控制按钮宽度）。
@@ -512,6 +518,7 @@ func (a *app) lockVault() {
 	a.syncOverwriteAsk = false
 	a.ignoredConflicts = nil
 	a.stopAllAISessions()
+	a.stopAIMCPServer()
 	clearMarkdownCache()
 	if a.aiFetchTimer != nil {
 		a.aiFetchTimer.Stop()
@@ -1993,6 +2000,7 @@ func (a *app) closeAll() {
 		a.cancelFloatingQueueTimer(t)
 	}
 	a.stopAllAISessions()
+	a.stopAIMCPServer()
 	a.filesOpen = false
 	a.filesActiveTabID = 0
 	a.lastDrawer = ""
@@ -3124,9 +3132,12 @@ func paneUserAndDir(t *tab, p *pane) (user, dir string) {
 func (a *app) aiClient() *ai.Client {
 	cfg := a.activeAIConfig()
 	return ai.NewClient(ai.Config{
-		BaseURL: cfg.BaseURL,
-		APIKey:  cfg.APIKey,
-		Model:   cfg.Model,
+		BaseURL:         cfg.BaseURL,
+		APIKey:          cfg.APIKey,
+		Model:           cfg.Model,
+		ProxyURL:        a.aiProxyURLForProfile(cfg),
+		Headers:         cfg.Headers,
+		ReasoningEffort: cfg.ReasoningEffort,
 	})
 }
 

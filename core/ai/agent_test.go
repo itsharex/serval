@@ -803,7 +803,6 @@ func TestStreamChatResponsesFallbackRetriesOnStaleEOF(t *testing.T) {
 	}
 }
 
-
 func TestRunAgentRetries429WithEvent(t *testing.T) {
 	var attempts atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

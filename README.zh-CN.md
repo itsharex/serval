@@ -42,7 +42,7 @@
 | **广播输入与代码片段** | **广播输入**开启时自动展示顶部控制条，可直接点击窗格编号芯片（`#1..N`）或“全选当前窗格”控制同步范围（生产环境窗格加入前强制二次确认）；**代码片段**支持从侧栏快捷入口直接打开与列表搜索筛选，列表行提供一键直接执行与“更多”菜单，并支持 `{{变量名}}` / `{{变量名=默认值}}` 模板占位符与多行确认。 |
 | **双栏 SFTP 文件抽屉** | `⌘J` 呼出左右双栏（窄窗口下与 AI 抽屉自动互斥），顶部带关闭按钮并支持点击输入路径、对称文件名筛选、隐藏文件切换与按名称/大小/时间排序；提供本机常用目录快捷菜单、远程目录书签、固定远程目录（暂停跟随终端切换）与“在终端进入此目录”；支持拖动调整抽屉总宽度与内部分栏比例；支持文件与递归文件夹双向拖拽（本机同名替换确认）、新建空文件（`+ 新建文件`）、本地与远程递归删除、传输队列失败重试／单项移除／一键清理已完成项，以及双击或右键打开的带行数/大小/换行符状态栏、自动换行开关与外部修改冲突检测的**本地与远端 UTF-8 文本在线编辑**。 |
 | **ZMODEM（`rz` / `sz`）与日志** | 纯 Go 自研 ZMODEM 协议栈，在远程终端直接运行 `rz` 或 `sz` 即可弹出原生文件／目录选择框高速传输，带实时进度、速率与取消支持；可选开启远程会话纯文本日志记录。 |
-| **AI Agent 助手** | `⌘I` 呼出右侧停靠式 AI Agent，支持通过「+ 添加提供商」管理 OpenAI、Claude（原生 Anthropic 协议与 Prompt Caching）、DeepSeek、通义千问、Kimi、Google、MiniMax、Ollama 及自定义兼容接口并自动拉取模型列表；终端窗格栏支持一键分析报错（`⌘E`）；支持流式输出、实时命令回显、只读工具并发探查、结构化执行计划进度条（`update_plan`）、`sftp_write`/`sftp_edit` 带 Unified Diff 审批、大输出句柄分页（`tool_output_read`）、上下文自动压缩与发送前凭据脱敏、独立加密分片历史与可选同步（`aichat.vault.json`）、三级权限模式（自动执行 / 确认执行支持命令编辑与会话授权 / 只读观察，高危命令词法拦截）、原生 Markdown 表格渲染与 `@` 上下文 / `/` 斜杠命令。 |
+| **AI Agent 助手** | `⌘I` 呼出右侧停靠式 AI Agent、`⌘⇧I` 呼出终端行内快捷 AI，以及窗格一键报错分析（`⌘E`）；支持多提供商与高级配置（代理、自定义 Headers、推理强度、多模态图片附件）；支持流式输出、后台长任务（`exec_start`/`exec_poll`/`exec_stop`）、文件检索（`sftp_grep`/`sftp_find`）、`sftp_write`/`sftp_edit` 带 Unified Diff 审阅与一键回滚、多机金丝雀批量执行与端口转发工具；支持主机级 AI 访问策略（只读/禁用/仅本地模型）、AST Fail-Closed 安全门控、ANSI/Bidi 隔离与自定义正则脱敏/黑白名单、自定义斜杠剧本、独立加密历史分片（`aichat.vault.json`）、操作审计日志以及双向 MCP Server/Client。 |
 
 ## 界面预览
 
@@ -142,6 +142,7 @@ macOS 使用 `⌘`；Windows 与 Linux 使用 `Ctrl+Shift`，避免与终端内�
 | 左移／右移当前标签页顺序 | `⌘⌥[` / `⌘⌥]` | `Ctrl+Shift+Alt+[` / `]` |
 | 显示或收起双栏 SFTP 文件抽屉 | `⌘J` | `Ctrl+Shift+J` |
 | 显示或收起 AI Agent 侧边抽屉 | `⌘I` | `Ctrl+Shift+I` |
+| 终端行内快捷 AI 命令生成 | `⌘⇧I` | `Ctrl+Alt+I` |
 | AI 分析当前窗格终端报错 | `⌘E` | `Ctrl+Shift+E` |
 | 显示或收起左侧主机栏 | `⌘\` | `Ctrl+Shift+\` |
 | 保存本地或远端在线编辑的文本 | `⌘S` | `Ctrl+S` |
@@ -186,7 +187,8 @@ macOS 使用 `⌘`；Windows 与 Linux 使用 `Ctrl+Shift`，避免与终端内�
 | `core/hosts` | 主机、代理、转发模型、发行版识别与跳板机链路解析（不依赖 UI） |
 | `core/totp` | RFC 6238 TOTP 动态验证码（不依赖 UI） |
 | `core/zmodem` | 纯 Go 自研 ZMODEM 协议实现（`rz` / `sz`，不依赖 UI） |
-| `core/ai` | OpenAI SSE 流式客户端、Agent 工具循环与 Markdown 解析（不依赖 UI） |
+| `core/ai` | OpenAI/Anthropic SSE 流式客户端、多模态支持、AST Fail-Closed 安全门控、脱敏与 Markdown 解析（不依赖 UI） |
+| `core/aimcp` | 纯 Go 回环 JSON-RPC 2.0 MCP Server（Bearer 鉴权）与 HTTP/stdio MCP Client（不依赖 UI） |
 | `core/telnet` / `core/serial` | Telnet 协议与跨平台串口（Serial）传输层（不依赖 UI） |
 | `design/` | 视觉规范：配色、字体、Lucide 图标、动效与主机斑纹生成 |
 

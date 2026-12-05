@@ -455,6 +455,17 @@
 
 ---
 
+## A3 · AI Agent 极致化升级（`feat/A3-ai-excellence`）
+
+- **安全与沙箱加固**：
+  - `core/ai/safety.go`、`sanitize.go`、`redact.go`：AST Fail-Closed 门控、Windows 命令行规则、敏感路径读保护、Serval 配置/保险库硬阻断、ANSI/Bidi 剥离与 `<untrusted_tool_output>` 沙箱包裹、JWT/云厂商密钥扩展脱敏、429/5xx 指数退避重试与 Windows Job Object 进程树清理。
+- **交互、界面与原生联动**：
+  - `aipanel.go`、`aiinline.go`、`core/ai/markdown.go`：审批卡片快捷键（`Esc`/`E`/`⌘Enter`）与拒绝补充反馈、Unified Diff `+N/-M` 行号/高亮/放大审阅与一键回滚、只读工具组折叠、完整输出/审计弹窗、全局待批红点与上下文仪表盘 `/compact`、输入历史与排队、对话分支（Fork）/置顶/检索/导出 Markdown、终端行内快捷 AI（`⌘⇧I`）、编辑器审查与监控面板联动，以及中英双语国际化。
+- **能力生态与可控性**：
+  - `aiagent_jobs.go`、`aiagent_tools.go`、`aiaudit.go`、`core/aimcp/`、`aimcp.go`：后台长任务（`exec_start`/`exec_poll`/`exec_stop`）、文件检索查找（`sftp_grep`/`sftp_find`）、端口转发工具（`forward_list`/`forward_create`）、多机协同金丝雀批量执行（`sessions_list`/`session_read`/`multi_host_exec`）、主机级 AI 策略（`readonly`/`disabled`/`local_only`）与运维备注、全局规则与自定义正则/斜杠剧本、模型代理/自定义 Header/推理强度/多模态图片附件、操作审计日志与双向 MCP Server/Client。
+
+---
+
 ## 需决策（暂不排期）
 
 | 事项 | 说明 |

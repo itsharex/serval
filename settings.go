@@ -4,14 +4,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"net"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"serval/core/ai"
+	"serval/core/aimcp"
 	"serval/core/hosts"
 	"serval/core/keys"
 	"serval/core/syncer"
@@ -104,25 +110,43 @@ type settings struct {
 	TerminalRightClick   string `json:"terminalRightClick,omitempty"`
 
 	// AI 助手设置（随加密保险库同步）
-	AIBaseURL       string      `json:"aiBaseURL,omitempty"`
-	AIModel         string      `json:"aiModel,omitempty"`
-	AIKey           string      `json:"aiKey,omitempty"`
-	AIProfiles      []aiProfile `json:"aiProfiles,omitempty"`
-	ActiveAIProfile string      `json:"activeAIProfile,omitempty"`
+	AIBaseURL        string               `json:"aiBaseURL,omitempty"`
+	AIModel          string               `json:"aiModel,omitempty"`
+	AIKey            string               `json:"aiKey,omitempty"`
+	AIProfiles       []aiProfile          `json:"aiProfiles,omitempty"`
+	ActiveAIProfile  string               `json:"activeAIProfile,omitempty"`
+	AIRules          string               `json:"aiRules,omitempty"`
+	AIAllowRules     []string             `json:"aiAllowRules,omitempty"`
+	AIDenyRules      []string             `json:"aiDenyRules,omitempty"`
+	AIRedactRules    []string             `json:"aiRedactRules,omitempty"`
+	AISlashPlaybooks []aiCustomSlash      `json:"aiSlashPlaybooks,omitempty"`
+	AIMCPServers     []aimcp.ServerConfig `json:"aiMCPServers,omitempty"`
 
 	// 侧栏空自定义分组（随保险库同步）
 	CustomGroups []string `json:"customGroups,omitempty"`
 }
 
+// aiCustomSlash 保存用户自定义的 / 快捷运维剧本（随保险库加密同步）。
+type aiCustomSlash struct {
+	Cmd    string `json:"cmd"`
+	Title  string `json:"title"`
+	Prompt string `json:"prompt"`
+}
+
 // aiProfile 保存单个 AI 服务商与模型配置，密钥随保险库加密存储。
 type aiProfile struct {
-	ID       string   `json:"id"`
-	Name     string   `json:"name"`
-	BaseURL  string   `json:"baseURL"`
-	Model    string   `json:"model"`
-	APIKey   string   `json:"apiKey,omitempty"`
-	Models   []string `json:"models,omitempty"`
-	Disabled bool     `json:"disabled,omitempty"`
+	ID              string            `json:"id"`
+	Name            string            `json:"name"`
+	BaseURL         string            `json:"baseURL"`
+	Model           string            `json:"model"`
+	APIKey          string            `json:"apiKey,omitempty"`
+	Models          []string          `json:"models,omitempty"`
+	Disabled        bool              `json:"disabled,omitempty"`
+	ProxyID         string            `json:"proxyId,omitempty"`
+	Headers         map[string]string `json:"headers,omitempty"`
+	ContextWindow   int               `json:"contextWindow,omitempty"`
+	MaxSteps        int               `json:"maxSteps,omitempty"`
+	ReasoningEffort string            `json:"reasoningEffort,omitempty"`
 }
 
 // deviceSettings 是只属于当前这台设备的设置，保存在配置目录下的 device.json，
@@ -151,6 +175,12 @@ type deviceSettings struct {
 	AIMode uint8 `json:"aiMode,omitempty"`
 	// DisableAIRedact 为真时关闭发送给 AI 前的私钥/Token/密码自动脱敏。默认开启脱敏。
 	DisableAIRedact bool `json:"disableAIRedact,omitempty"`
+	// AIAuditFile 为真时将 AI 操作审计记录追加写入本机配置目录下的 ai-audit.jsonl (0600)。
+	AIAuditFile bool `json:"aiAuditFile,omitempty"`
+	// AIMCPServerOn 为真时在本机 127.0.0.1 开启 Serval 内置 MCP Server。
+	AIMCPServerOn bool `json:"aiMCPServerOn,omitempty"`
+	// AIMCPPort 指定内置 MCP Server 监听端口（0 表示自动分配）。
+	AIMCPPort int `json:"aiMCPPort,omitempty"`
 	// SyncAIChats 为真时将独立的 AI 会话加密分片（aichat.vault.json）纳入云同步与同步文件夹。默认关闭（仅本机加密保存）。
 	SyncAIChats bool `json:"syncAIChats,omitempty"`
 	// DisableDefaultMonitor 为真时，新建 SSH 会话不默认开启顶栏服务器监控。
@@ -276,6 +306,21 @@ type settingsPanel struct {
 	aiBaseURL        string
 	aiModel          string
 	aiKey            string
+	aiProxyIdx       int
+	aiReasoningIdx   int
+	aiContextWinText string
+	aiMaxStepsText   string
+	aiHeadersText    string
+	aiShowAdv        bool
+	aiShowRules      bool
+	aiShowMCP        bool
+	aiRulesDraft     string
+	aiAllowDraft     string
+	aiDenyDraft      string
+	aiRedactDraft    string
+	aiMCPNewName     string
+	aiMCPNewURL      string
+	aiMCPStatusMsg   string
 	showAIKey        bool
 	aiModels         []string
 	aiManualModel    bool
@@ -1858,6 +1903,34 @@ func (a *app) startEditingAIProfile(prof aiProfile) {
 	p.aiBaseURL = norm.BaseURL
 	p.aiModel = norm.Model
 	p.aiKey = norm.APIKey
+	p.aiProxyIdx = 0
+	if norm.ProxyID != "" {
+		for i, pr := range a.proxies {
+			if pr.ID == norm.ProxyID {
+				p.aiProxyIdx = i + 1
+				break
+			}
+		}
+	}
+	p.aiReasoningIdx = 0
+	switch norm.ReasoningEffort {
+	case "low":
+		p.aiReasoningIdx = 1
+	case "medium":
+		p.aiReasoningIdx = 2
+	case "high":
+		p.aiReasoningIdx = 3
+	}
+	p.aiContextWinText = ""
+	if norm.ContextWindow > 0 {
+		p.aiContextWinText = strconv.Itoa(norm.ContextWindow)
+	}
+	p.aiMaxStepsText = ""
+	if norm.MaxSteps > 0 {
+		p.aiMaxStepsText = strconv.Itoa(norm.MaxSteps)
+	}
+	p.aiHeadersText = formatAIHeadersText(norm.Headers)
+	p.aiShowAdv = norm.ProxyID != "" || norm.ReasoningEffort != "" || norm.ContextWindow > 0 || norm.MaxSteps > 0 || len(norm.Headers) > 0
 	p.aiModels = mergeModelLists(norm.Models)
 	p.aiManualModel = len(p.aiModels) == 0
 	p.aiTestMsg = ""
@@ -2095,7 +2168,8 @@ func (a *app) commitAISettings() {
 		return
 	}
 
-	if key != "" && a.vault != nil && a.vault.State() == vault.Unprotected {
+	hdrs := parseAIHeadersText(p.aiHeadersText)
+	if (key != "" || len(hdrs) > 0) && a.vault != nil && a.vault.State() == vault.Unprotected {
 		a.requireProtection(func() { a.commitAISettings() })
 		return
 	}
@@ -2127,14 +2201,35 @@ func (a *app) commitAISettings() {
 	if idx >= 0 {
 		disabled = profiles[idx].Disabled
 	}
+	var proxyID string
+	if p.aiProxyIdx > 0 && p.aiProxyIdx-1 < len(a.proxies) {
+		proxyID = a.proxies[p.aiProxyIdx-1].ID
+	}
+	var reasoning string
+	switch p.aiReasoningIdx {
+	case 1:
+		reasoning = "low"
+	case 2:
+		reasoning = "medium"
+	case 3:
+		reasoning = "high"
+	}
+	ctxWin, _ := strconv.Atoi(strings.TrimSpace(p.aiContextWinText))
+	maxSteps, _ := strconv.Atoi(strings.TrimSpace(p.aiMaxStepsText))
+
 	updated := aiProfile{
-		ID:       p.editingProfileID,
-		Name:     name,
-		BaseURL:  baseURL,
-		Model:    model,
-		APIKey:   key,
-		Models:   mergeModelLists(p.aiModels),
-		Disabled: disabled,
+		ID:              p.editingProfileID,
+		Name:            name,
+		BaseURL:         baseURL,
+		Model:           model,
+		APIKey:          key,
+		Models:          mergeModelLists(p.aiModels),
+		Disabled:        disabled,
+		ProxyID:         proxyID,
+		Headers:         hdrs,
+		ContextWindow:   ctxWin,
+		MaxSteps:        maxSteps,
+		ReasoningEffort: reasoning,
 	}
 
 	wasActive := activeID == updated.ID
@@ -2150,6 +2245,11 @@ func (a *app) commitAISettings() {
 			old.Model == updated.Model &&
 			old.APIKey == updated.APIKey &&
 			old.Disabled == updated.Disabled &&
+			old.ProxyID == updated.ProxyID &&
+			old.ContextWindow == updated.ContextWindow &&
+			old.MaxSteps == updated.MaxSteps &&
+			old.ReasoningEffort == updated.ReasoningEffort &&
+			maps.Equal(old.Headers, updated.Headers) &&
 			slices.Equal(old.Models, updated.Models) &&
 			a.settings.ActiveAIProfile == activeID &&
 			len(profiles) == len(a.settings.AIProfiles) &&
@@ -2423,7 +2523,7 @@ func (a *app) aiSettingsSection(c *ui.Context, colors design.Colors) {
 		}
 	})
 
-	ui.Column(c).Padding(10, 12).Gap(4).Radius(design.RadiusRow).Background(colors.Hover).Border(1, colors.Hairline).Children(func() {
+	ui.Column(c).Padding(10, 12).Gap(6).Radius(design.RadiusRow).Background(colors.Hover).Border(1, colors.Hairline).Children(func() {
 		redactOn := !a.local.DisableAIRedact
 		c.Key("aiRedactToggle")
 		if ui.Checkbox(c, &redactOn, "发送给 AI 前自动脱敏私钥、Token 与密码").Changed() {
@@ -2433,7 +2533,254 @@ func (a *app) aiSettingsSection(c *ui.Context, colors design.Colors) {
 		}
 		ui.Text(c, "读取终端输出、日志文件和剪贴板内容时自动遮蔽常见私钥与凭据（保存在本机设置）。").
 			FontSize(design.TextSmall).TextColor(t.TextMuted)
+		auditFile := a.local.AIAuditFile
+		c.Key("aiAuditFileToggle")
+		if ui.Checkbox(c, &auditFile, "将 AI 工具与文件变更审计写入本机日志文件（ai-audit.jsonl）").Changed() {
+			next := a.local
+			next.AIAuditFile = auditFile
+			_ = a.saveLocal(next)
+		}
 	})
+
+	a.aiRulesAndMCPSection(c, colors)
+}
+
+func (a *app) aiProxyURLForProfile(prof aiProfile) string {
+	if prof.ProxyID == "" {
+		return ""
+	}
+	pr, ok := a.proxyByID(prof.ProxyID)
+	if !ok || pr.Address == "" || pr.Port <= 0 {
+		return ""
+	}
+	kind := pr.Kind
+	if kind == "" {
+		kind = hosts.ProxySOCKS5
+	}
+	u := &url.URL{
+		Scheme: kind,
+		Host:   net.JoinHostPort(pr.Address, strconv.Itoa(pr.Port)),
+	}
+	if pr.User != "" {
+		if pr.Password != "" {
+			u.User = url.UserPassword(pr.User, pr.Password)
+		} else {
+			u.User = url.User(pr.User)
+		}
+	}
+	return u.String()
+}
+
+func (a *app) compiledAIRegexes() (allow, deny, redact []*regexp.Regexp) {
+	compileList := func(lines []string) []*regexp.Regexp {
+		var out []*regexp.Regexp
+		for _, ln := range lines {
+			ln = strings.TrimSpace(ln)
+			if ln == "" {
+				continue
+			}
+			if re, err := regexp.Compile(ln); err == nil {
+				out = append(out, re)
+			}
+		}
+		return out
+	}
+	return compileList(a.settings.AIAllowRules), compileList(a.settings.AIDenyRules), compileList(a.settings.AIRedactRules)
+}
+
+func (a *app) effectiveAIContextWindow() int {
+	cfg := a.activeAIConfig()
+	if cfg.ContextWindow > 0 {
+		return cfg.ContextWindow
+	}
+	return ai.ModelContextWindow(cfg.Model)
+}
+
+func (a *app) effectiveAIMaxSteps() int {
+	cfg := a.activeAIConfig()
+	if cfg.MaxSteps > 0 && cfg.MaxSteps <= 60 {
+		return cfg.MaxSteps
+	}
+	return 20
+}
+
+func formatAIHeadersText(hdrs map[string]string) string {
+	if len(hdrs) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(hdrs))
+	for k := range hdrs {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	lines := make([]string, 0, len(keys))
+	for _, k := range keys {
+		lines = append(lines, k+": "+hdrs[k])
+	}
+	return strings.Join(lines, "\n")
+}
+
+func parseAIHeadersText(raw string) map[string]string {
+	out := map[string]string{}
+	for _, line := range strings.Split(raw, "\n") {
+		k, v, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		if k != "" && v != "" {
+			out[k] = v
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func splitNonEmptyLines(raw string) []string {
+	var out []string
+	for _, line := range strings.Split(raw, "\n") {
+		if s := strings.TrimSpace(line); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func (a *app) aiRulesAndMCPSection(c *ui.Context, colors design.Colors) {
+	p := &a.settingsPanel
+	t := c.Theme()
+
+	// 1. 自定义安全规则与全局提示词
+	rulesLabel := "▸ 安全策略与全局规则"
+	if p.aiShowRules {
+		rulesLabel = "▾ 安全策略与全局规则"
+	}
+	ui.Button(c.Key("aiRulesToggleBtn"), rulesLabel).Height(28).Padding(0, 10).OnClick(func() {
+		p.aiShowRules = !p.aiShowRules
+		if p.aiShowRules {
+			p.aiRulesDraft = a.settings.AIRules
+			p.aiAllowDraft = strings.Join(a.settings.AIAllowRules, "\n")
+			p.aiDenyDraft = strings.Join(a.settings.AIDenyRules, "\n")
+			p.aiRedactDraft = strings.Join(a.settings.AIRedactRules, "\n")
+		}
+	})
+	if p.aiShowRules {
+		ui.Column(c).Padding(12).Gap(8).Radius(design.RadiusRow).Background(colors.Hover).Border(1, colors.CardBorder).Children(func() {
+			ui.Field(c, "全局 Agent 规则（随保险库同步）", func() {
+				c.Key("setAIRules")
+				ui.TextArea(c, &p.aiRulesDraft).Height(64).FontSize(design.TextSmall).
+					Placeholder("例如：优先使用只读命令，修改 Nginx 前必须先执行 nginx -t")
+			})
+			ui.Field(c, "命令 Allowlist 正则（每行一条）", func() {
+				c.Key("setAIAllowRules")
+				ui.TextArea(c, &p.aiAllowDraft).Height(48).Font(design.FontTerminal).FontSize(design.TextSmall).
+					Placeholder("^systemctl status ")
+			})
+			ui.Field(c, "命令 Denylist 正则（每行一条，强制拦截）", func() {
+				c.Key("setAIDenyRules")
+				ui.TextArea(c, &p.aiDenyDraft).Height(48).Font(design.FontTerminal).FontSize(design.TextSmall).
+					Placeholder("\\bdrop\\s+database\\b")
+			})
+			ui.Field(c, "自定义脱敏正则（每行一条）", func() {
+				c.Key("setAIRedactRules")
+				ui.TextArea(c, &p.aiRedactDraft).Height(48).Font(design.FontTerminal).FontSize(design.TextSmall).
+					Placeholder("internal-token-[A-Za-z0-9]+")
+			})
+			ui.Row(c).Justify(ui.End).Children(func() {
+				ui.PrimaryButton(c.Key("saveAIRulesBtn"), "保存安全规则").Height(26).Padding(0, 12).OnClick(func() {
+					next := a.settings
+					next.AIRules = strings.TrimSpace(p.aiRulesDraft)
+					next.AIAllowRules = splitNonEmptyLines(p.aiAllowDraft)
+					next.AIDenyRules = splitNonEmptyLines(p.aiDenyDraft)
+					next.AIRedactRules = splitNonEmptyLines(p.aiRedactDraft)
+					if err := a.saveSettings(next); err != nil {
+						p.err = err.Error()
+						return
+					}
+					a.toast(ui.Toast{Title: "AI 安全规则已保存"})
+				})
+			})
+		})
+	}
+
+	// 2. 双向 MCP 集成
+	mcpLabel := "▸ MCP 集成（内置 Server 与外部 MCP）"
+	if p.aiShowMCP {
+		mcpLabel = "▾ MCP 集成（内置 Server 与外部 MCP）"
+	}
+	ui.Button(c.Key("aiMCPToggleBtn"), mcpLabel).Height(28).Padding(0, 10).OnClick(func() {
+		p.aiShowMCP = !p.aiShowMCP
+	})
+	if p.aiShowMCP {
+		ui.Column(c).Padding(12).Gap(8).Radius(design.RadiusRow).Background(colors.Hover).Border(1, colors.CardBorder).Children(func() {
+			mcpOn := a.local.AIMCPServerOn
+			c.Key("aiMCPServerSwitch")
+			if ui.Checkbox(c, &mcpOn, "开启本地内置 MCP Server（仅监听 127.0.0.1，需 Bearer Token）").Changed() {
+				next := a.local
+				next.AIMCPServerOn = mcpOn
+				_ = a.saveLocal(next)
+				a.syncAIMCPServer()
+			}
+			if a.local.AIMCPServerOn {
+				addr := a.aiMCPServerAddr()
+				if addr != "" {
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, "监听地址：http://"+addr+"/mcp").FontSize(design.TextSmall).Font(design.FontTerminal).TextColor(colors.Live).Grow(1).MinWidth(0)
+						ui.Button(c.Key("aiMCPCopyCfgBtn"), "复制配置 JSON").Height(24).Padding(0, 8).OnClick(func() {
+							c.WriteClipboard(a.aiMCPClientConfigJSON())
+							a.toast(ui.Toast{Title: "MCP 客户端配置 JSON 已复制"})
+						})
+						ui.Button(c.Key("aiMCPResetTokenBtn"), "重置令牌").Height(24).Padding(0, 8).OnClick(func() {
+							a.resetAIMCPToken()
+							a.toast(ui.Toast{Title: "已重置 MCP 访问令牌"})
+						})
+					})
+				}
+			}
+			ui.Divider(c)
+			ui.Text(c, fmt.Sprintf("外部 MCP 服务（%d）", len(a.settings.AIMCPServers))).FontSize(design.TextSmall).FontWeight(600).TextColor(t.TextMuted)
+			for idx, srv := range a.settings.AIMCPServers {
+				item := srv
+				sIdx := idx
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, item.Name+" ("+item.URL+")").FontSize(design.TextSmall).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+					iconButton(c.Key("aiMCPDel:"+item.ID), colors, "trash-2", "删除 MCP "+item.Name, func() {
+						next := a.settings
+						next.AIMCPServers = slices.Delete(slices.Clone(a.settings.AIMCPServers), sIdx, sIdx+1)
+						_ = a.saveSettings(next)
+						a.refreshExternalMCPTools()
+					})
+				})
+			}
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.TextInput(c.Key("aiMCPNewName"), &p.aiMCPNewName).Placeholder("名称").Width(100)
+				ui.TextInput(c.Key("aiMCPNewURL"), &p.aiMCPNewURL).Placeholder("HTTP MCP URL (如 http://127.0.0.1:8080/mcp)").Grow(1).MinWidth(0)
+				ui.Button(c.Key("aiMCPAddBtn"), "添加").Height(26).Padding(0, 10).OnClick(func() {
+					nm := strings.TrimSpace(p.aiMCPNewName)
+					u := strings.TrimSpace(p.aiMCPNewURL)
+					if nm == "" || u == "" {
+						return
+					}
+					next := a.settings
+					next.AIMCPServers = append(slices.Clone(a.settings.AIMCPServers), aimcp.ServerConfig{
+						ID:      strings.ToLower(strings.ReplaceAll(nm, " ", "_")),
+						Name:    nm,
+						Kind:    "http",
+						URL:     u,
+						Enabled: true,
+					})
+					if err := a.saveSettings(next); err == nil {
+						p.aiMCPNewName = ""
+						p.aiMCPNewURL = ""
+						a.refreshExternalMCPTools()
+					}
+				})
+			})
+		})
+	}
 }
 
 func (a *app) renderAIProfileEditor(c *ui.Context, colors design.Colors) {
@@ -2510,6 +2857,74 @@ func (a *app) renderAIProfileEditor(c *ui.Context, colors design.Colors) {
 				}
 			})
 		}).Description(modelDesc)
+	}
+
+	advBtnLabel := "▸ 高级选项（代理、推理强度、请求头）"
+	if p.aiShowAdv {
+		advBtnLabel = "▾ 高级选项（代理、推理强度、请求头）"
+	}
+	ui.Button(c.Key("aiProfileAdvToggle"), advBtnLabel).Height(24).Padding(0, 8).OnClick(func() {
+		p.aiShowAdv = !p.aiShowAdv
+	})
+	if p.aiShowAdv {
+		proxyOpts := []string{"直连（不使用代理）"}
+		for _, pr := range a.proxies {
+			proxyOpts = append(proxyOpts, pr.Name+" ("+pr.Target()+")")
+		}
+		if p.aiProxyIdx >= len(proxyOpts) {
+			p.aiProxyIdx = 0
+		}
+		ui.Field(c, "网络代理", func() {
+			c.Key("setAIProxy")
+			curProxy := proxyOpts[p.aiProxyIdx]
+			if ui.Select(c, &curProxy, proxyOpts).Changed() {
+				for i, opt := range proxyOpts {
+					if opt == curProxy {
+						p.aiProxyIdx = i
+						break
+					}
+				}
+				a.commitAISettings()
+			}
+		})
+		ui.Row(c).Gap(8).Children(func() {
+			ui.Column(c).Grow(1).MinWidth(0).Children(func() {
+				ui.Field(c, "推理强度", func() {
+					c.Key("setAIReasoning")
+					reasonOpts := []string{"默认", "low", "medium", "high"}
+					curReason := reasonOpts[0]
+					if p.aiReasoningIdx >= 0 && p.aiReasoningIdx < len(reasonOpts) {
+						curReason = reasonOpts[p.aiReasoningIdx]
+					}
+					if ui.Select(c, &curReason, reasonOpts).Changed() {
+						for i, opt := range reasonOpts {
+							if opt == curReason {
+								p.aiReasoningIdx = i
+								break
+							}
+						}
+						a.commitAISettings()
+					}
+				})
+			})
+			ui.Column(c).Width(110).Children(func() {
+				ui.Field(c, "上下文上限", func() {
+					c.Key("setAIContextWin")
+					ui.TextInput(c, &p.aiContextWinText).Placeholder("如 128000").OnSubmit(a.commitAISettings)
+				})
+			})
+			ui.Column(c).Width(90).Children(func() {
+				ui.Field(c, "最大步数", func() {
+					c.Key("setAIMaxSteps")
+					ui.TextInput(c, &p.aiMaxStepsText).Placeholder("20").OnSubmit(a.commitAISettings)
+				})
+			})
+		})
+		ui.Field(c, "自定义 HTTP Headers（每行 Key: Value，随保险库加密）", func() {
+			c.Key("setAIHeaders")
+			ui.TextArea(c, &p.aiHeadersText).Height(48).Font(design.FontTerminal).FontSize(design.TextSmall).
+				Placeholder("X-Custom-Header: value")
+		})
 	}
 
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {

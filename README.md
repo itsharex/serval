@@ -42,7 +42,7 @@ Connect via SSH, Telnet, Serial, or Local Shell with multi-tab and split-pane te
 | **Broadcast Input & Snippets** | **Broadcast Input** reveals a workspace bar (`#1..N` pane chips + select all) to mirror keystrokes across chosen panes (with mandatory confirmation for Production panes); **Snippets** have a dedicated sidebar entry, instant search filter, one-click row execution, a More menu, `{{variable}}` / `{{variable=default}}` template prompts, and multi-line confirmation. |
 | **Dual-Pane SFTP Drawer** | Toggle with `⌘J` (auto-swaps with AI drawer on narrow windows): side-by-side Local and Remote panes with click-to-edit path bars, symmetric filename filter, dotfile hide toggle, and name/size/time sort controls; local quick-folder menu, saved remote directory bookmarks, remote directory pin toggle, and `"cd in terminal"`; draggable drawer width and split divider; recursive folder drag-and-drop with local replace prompt, create empty file (`+ New File`), recursive local/remote delete, queue retry/remove/clear-completed controls, and conflict-checked **local & remote UTF-8 text editing** (double-click to edit, line/size/EOL status bar, and word-wrap / horizontal-scroll toggle). |
 | **ZMODEM (`rz` / `sz`) & Logs** | Clean-room pure-Go ZMODEM stack: run `rz` or `sz` directly inside any remote shell to open native file/folder pickers with live progress, speed, and cancellation; optional plain-text remote session logging. |
-| **AI Agent** | Toggle docked right-hand AI Agent (`⌘I`) with multi-provider management (`+ Add Provider` for OpenAI, Claude/Anthropic with prompt caching, DeepSeek, Qwen, Kimi, Google, MiniMax, Ollama, or custom endpoints with automatic model list fetching) and one-click pane error analysis (`⌘E`); SSE streaming, live `ssh_exec` output, parallel read-only tools, structured execution plan progress bar (`update_plan`), `sftp_write`/`sftp_edit` with Unified Diff approval, `tool_output_read` paging, automatic context compaction & secret redaction, optional sharded encrypted AI history sync (`aichat.vault.json`), 3 permission levels (Auto with lexical dangerous-command guard / Confirm with inline edit & session allow / Observer), native Markdown tables, `@` mentions, and `/` slash commands. |
+| **AI Agent** | Toggle docked right-hand AI Agent (`⌘I`), terminal inline AI command bar (`⌘⇧I`), and one-click pane error analysis (`⌘E`) with multi-provider management (OpenAI, Claude/Anthropic with prompt caching, DeepSeek, Qwen, Kimi, Google, MiniMax, Ollama, custom endpoints with per-profile proxy/headers/reasoning effort/multimodal images); SSE streaming, live `ssh_exec`, background jobs (`exec_start`/`exec_poll`/`exec_stop`), `sftp_grep`/`sftp_find`, `sftp_write`/`sftp_edit` with Unified Diff approval & one-click rollback, multi-host canary batch execution, port-forward tools, per-host AI policies (`readonly`/`disabled`/`local_only`), Fail-Closed AST command guard, ANSI/Bidi output sandboxing, custom allow/deny/redact rules, slash playbooks, encrypted sharded history (`aichat.vault.json`), audit log, and bidirectional MCP Server/Client. |
 
 ## Screenshots
 
@@ -142,6 +142,7 @@ macOS uses `⌘`; Windows and Linux use `Ctrl+Shift` so terminal control keys (`
 | Move tab left / right | `⌘⌥[` / `⌘⌥]` | `Ctrl+Shift+Alt+[` / `]` |
 | Toggle dual-pane SFTP drawer | `⌘J` | `Ctrl+Shift+J` |
 | Toggle AI Agent drawer | `⌘I` | `Ctrl+Shift+I` |
+| Terminal inline AI command bar | `⌘⇧I` | `Ctrl+Alt+I` |
 | Analyze terminal output with AI | `⌘E` | `Ctrl+Shift+E` |
 | Toggle host sidebar | `⌘\` | `Ctrl+Shift+\` |
 | Save local / remote text editor buffer | `⌘S` | `Ctrl+S` |
@@ -186,7 +187,8 @@ All hosts, private keys, passwords, passphrases, TOTP secrets, proxies, port-for
 | `core/hosts` | Host, proxy, port-forward models, OS/distro detection, and route resolution (UI-free) |
 | `core/totp` | RFC 6238 TOTP code generation (UI-free) |
 | `core/zmodem` | Clean-room pure-Go ZMODEM (`rz` / `sz`) protocol implementation (UI-free) |
-| `core/ai` | OpenAI SSE streaming client, tool-calling Agent loop, and Markdown parser (UI-free) |
+| `core/ai` | OpenAI/Anthropic SSE streaming client, multimodal support, Fail-Closed AST safety guard, secret redaction, and Markdown parser (UI-free) |
+| `core/aimcp` | Pure-Go loopback JSON-RPC 2.0 MCP Server (Bearer auth) and HTTP/stdio MCP Client (UI-free) |
 | `core/telnet` / `core/serial` | Telnet protocol and cross-platform Serial port transports (UI-free) |
 | `design/` | Design tokens, colors, typography, Lucide icons, animations, and host coats |
 

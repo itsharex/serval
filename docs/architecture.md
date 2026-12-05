@@ -169,8 +169,8 @@ view()
 └── Row
     ├── sidebar                    可调整宽度、过滤主机/标签、可折叠分组、新建菜单、密钥/代理/转发/片段/AI/设置
     └── Column
-        ├── tabBar                 可横向滚动标签、+ 新建本机终端、连接中状态胶囊
-        └── workspace              broadcastBar + 窗格卡片树（paneView）+ 自适应文件抽屉 / AI Agent 抽屉（窄窗互斥），没有标签时是 emptyState
+        ├── tabBar                 可横向滚动标签、+ 新建本机终端、连接中状态胶囊、AI 运行/待批状态点
+        └── workspace              broadcastBar + 窗格卡片树（paneView，含终端行内 AI 悬浮条 `⌘⇧I`）+ 自适应文件抽屉 / AI Agent 抽屉（窄窗互斥），没有标签时是 emptyState
 浮层（按渲染顺序，后面的盖在上面）：
 hostKeyDialog → authDialog → challengeDialog → hostDialog → proxiesDialog → forwardsDialog → keysDialog → snippetsDialog → settingsDialog → setupDialog → deleteDialog → uploadConfirmDialog → folderConflictDialog → lockConfirmDialog → fileOpDialog → fileDeleteDialog → editorDialog → toasts → paletteDialog → broadcastDialog
 ```
@@ -178,6 +178,12 @@ hostKeyDialog → authDialog → challengeDialog → hostDialog → proxiesDialo
 - 浮层的状态都在 `app` 上（`a.form`、`a.keyPanel`、`a.auth`、`a.setup` …），`open` 为假时渲染函数直接返回。
 - `fresh` 标记让浮层在打开的第一帧从 `Pop` 姿态弹出。
 - 关闭浮层或锁定时清空其输入状态和密码明文显隐开关，不把输入过的秘密或显隐偏好留在内存里。
+
+### AI Agent 安全、并发与 MCP 架构
+
+- **AST Fail-Closed 安全门控与不可信输出隔离（`core/ai/safety.go`、`core/ai/sanitize.go`、`core/ai/redact.go`）**：Unix Shell 命令通过 `mvdan.cc/sh/v3` 解析 AST，解析失败一律按危险处理（Fail-Closed）；支持 Windows 规则、自定义允许/禁止正则、`IsSensitiveReadPath` 敏感路径读拦截与本机 Serval 配置/保险库目录硬阻断；工具返回前剥离 ANSI/双向控制字符并包裹 `<untrusted_tool_output>`，同时按内置与自定义规则脱敏凭据。
+- **后台长任务与多机协同（`aiagent_jobs.go`、`aiagent_tools.go`）**：`exec_start` / `exec_poll` / `exec_stop` 绑定 `a.vaultCtx` 并在关闭标签或锁定时自动取消；Windows 本地命令通过 Job Object 清理进程树；`multi_host_exec` 采用金丝雀首台试跑与逐批确认机制。
+- **操作审计与双向 MCP（`aiaudit.go`、`core/aimcp/`、`aimcp.go`）**：所有命令执行、文件修改与 MCP 调用记录脱敏后的审计条目（内存 200 条 + 可选 `0600` `ai-audit.jsonl`）；内置 MCP Server 仅监听 `127.0.0.1` 并校验 `mygo.Secrets` 中的 Bearer 令牌，外部调用写/执行类工具强制降级为原生确认卡片审批。
 
 ## 测试架构
 

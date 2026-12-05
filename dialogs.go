@@ -68,6 +68,17 @@ func installSystemDialogs(a *app) {
 		}
 		return paths[0], nil
 	}
+	a.chooseAIImage = func() (string, error) {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Title:       "选择图片附件（PNG / JPEG / WebP）",
+			DefaultPath: home,
+			ButtonLabel: "添加图片",
+		})
+		if err != nil || len(paths) == 0 {
+			return "", err
+		}
+		return paths[0], nil
+	}
 	a.openURL = func(url string) error {
 		return mygo.Shell.OpenExternal(url)
 	}

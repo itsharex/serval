@@ -4,11 +4,13 @@ import (
 	"cmp"
 	"container/list"
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io/fs"
 	"maps"
 	"math"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -264,7 +266,7 @@ type aiPanel struct {
 	plan         []aiPlanStep
 	planExpanded bool
 
-	// 工具组折叠、完整输出弹窗、Diff 放大弹窗与回滚确认
+	// 工具组折叠、完整输出弹窗、Diff 放大弹窗、审计日志与回滚确认
 	expandedToolGroups map[string]bool
 	fullOutputOpen     bool
 	fullOutputTitle    string
@@ -275,6 +277,9 @@ type aiPanel struct {
 	diffModalText      string
 	diffModalScroll    ui.ScrollState
 	rollbackTool       *aiToolRecord
+	auditOpen          bool
+	auditScroll        ui.ScrollState
+	attachedImages     []ai.ImageAttachment
 
 	// 滚动状态
 	scroll     ui.ScrollState
@@ -539,6 +544,7 @@ func (a *app) closeAISessionForTab(tabID int) {
 	if tabID <= 0 {
 		return
 	}
+	a.stopBackgroundJobsForTab(tabID)
 	if tabID == a.aiActiveTabID {
 		stopAISession(&a.ai)
 		mode := a.ai.mode
@@ -552,6 +558,8 @@ func (a *app) closeAISessionForTab(tabID int) {
 }
 
 func (a *app) stopAllAISessions() {
+	a.stopAllBackgroundJobs()
+	a.clearAIAudit()
 	stopAISession(&a.ai)
 	for id, s := range a.aiSessions {
 		stopAISession(s)
@@ -854,6 +862,7 @@ func conversationToRecord(scope string, c *aiConversation) aiChatRecord {
 	for i, m := range hist {
 		m.ReasoningContent = ""
 		m.ReasoningDetails = nil
+		m.Images = nil
 		cleanHist[i] = m
 	}
 	return aiChatRecord{
@@ -1368,9 +1377,33 @@ func (a *app) startAgentRunAt(displayQuery, promptText string, attached []string
 	a.ai.autoScroll = true
 
 	snap := a.captureAISessionSnapshot()
+	cfg := a.activeAIConfig()
+	if snap.hostAIPolicy == hosts.AIPolicyDisabled {
+		cancel()
+		a.ai.loading = false
+		a.ai.cancel = nil
+		a.ai.err = "当前主机已配置「禁止 AI 访问」策略，可在主机编辑 → 高级中修改。"
+		return
+	}
+	if snap.hostAIPolicy == hosts.AIPolicyLocalOnly && !isLoopbackAIBaseURL(cfg.BaseURL) {
+		cancel()
+		a.ai.loading = false
+		a.ai.cancel = nil
+		a.ai.err = "当前主机仅允许使用本地 AI 模型（如 Ollama 127.0.0.1），禁止发送至云端端点。"
+		return
+	}
+
 	mode := a.ai.mode
+	if snap.hostAIPolicy == hosts.AIPolicyReadOnly {
+		mode = aiModeObserver
+	}
 	redact := !a.local.DisableAIRedact
 	tags, ctxBlock := a.buildAttachedContextBlock(snap, attached, extraErr)
+	imgs := slices.Clone(a.ai.attachedImages)
+	a.ai.attachedImages = nil
+	if len(imgs) > 0 {
+		tags = append(tags, fmt.Sprintf("图片×%d", len(imgs)))
+	}
 
 	userContent := promptText
 	if ctxBlock != "" {
@@ -1385,7 +1418,6 @@ func (a *app) startAgentRunAt(displayQuery, promptText string, attached []string
 	}
 	historyStart := len(a.ai.chatHistory)
 
-	cfg := a.activeAIConfig()
 	modelName := strings.TrimSpace(cfg.Model)
 	if modelName == "" {
 		modelName = strings.TrimSpace(cfg.Name)
@@ -1430,8 +1462,11 @@ func (a *app) startAgentRunAt(displayQuery, promptText string, attached []string
 	history := make([]ai.Message, 0, len(compressed)+2)
 	history = append(history, sysMsg)
 	history = append(history, compressed...)
-	history = append(history, ai.Message{Role: "user", Content: userContent})
-	tools := agentToolDefinitions()
+	history = append(history, ai.Message{Role: "user", Content: userContent, Images: imgs})
+	tools := append(agentToolDefinitions(), a.externalMCPToolDefinitions()...)
+	allowRx, denyRx, redactRx := a.compiledAIRegexes()
+	ctxWin := a.effectiveAIContextWindow()
+	maxSteps := a.effectiveAIMaxSteps()
 
 	updateConv := func(fn func(c *aiConversation)) {
 		sess := a.aiSessionForTab(targetTabID)
@@ -1471,6 +1506,9 @@ func (a *app) startAgentRunAt(displayQuery, promptText string, attached []string
 			outputStore:    turnStore,
 			sessionAllowed: allowedProgs,
 			redact:         redact,
+			allowRegex:     allowRx,
+			denyRegex:      denyRx,
+			customRedact:   redactRx,
 		}
 		defer turnState.close()
 
@@ -1497,7 +1535,8 @@ func (a *app) startAgentRunAt(displayQuery, promptText string, attached []string
 			Client:           client,
 			Messages:         history,
 			Tools:            tools,
-			MaxSteps:         20,
+			MaxSteps:         maxSteps,
+			ContextWindow:    ctxWin,
 			EnableCompaction: true,
 			IsReadOnlyTool:   isReadOnlyAgentTool,
 			ExecuteToolStream: func(tctx context.Context, call ai.ToolCall, onProgress func(string)) (string, bool) {
@@ -1963,8 +2002,7 @@ func (a *app) aiGlobalPendingCount() (running, waiting, firstWaitingTabID int) {
 }
 
 func (a *app) aiContextUsageInfo() (used, window, pct int) {
-	cfg := a.activeAIConfig()
-	window = ai.ModelContextWindow(cfg.Model)
+	window = a.effectiveAIContextWindow()
 	if window <= 0 {
 		window = 64000
 	}
@@ -1973,6 +2011,58 @@ func (a *app) aiContextUsageInfo() (used, window, pct int) {
 		pct = min(100, max(1, used*100/window))
 	}
 	return
+}
+
+func (a *app) pickAIImageAttachment() {
+	if len(a.ai.attachedImages) >= 3 {
+		a.toast(ui.Toast{Title: "单次最多附加 3 张图片"})
+		return
+	}
+	if a.chooseAIImage == nil {
+		return
+	}
+	tabID := a.currentAITabID()
+	go func() {
+		p, err := a.chooseAIImage()
+		if err != nil || strings.TrimSpace(p) == "" {
+			return
+		}
+		ext := strings.ToLower(filepath.Ext(p))
+		var mediaType string
+		switch ext {
+		case ".png":
+			mediaType = "image/png"
+		case ".jpg", ".jpeg":
+			mediaType = "image/jpeg"
+		case ".webp":
+			mediaType = "image/webp"
+		default:
+			a.post(func() { a.toast(ui.Toast{Title: "仅支持 PNG、JPEG 或 WebP 图片"}) })
+			return
+		}
+		data, rErr := os.ReadFile(p)
+		if rErr != nil {
+			a.post(func() { a.toast(ui.Toast{Title: "读取图片失败：" + rErr.Error()}) })
+			return
+		}
+		if len(data) > 4<<20 {
+			a.post(func() { a.toast(ui.Toast{Title: "单张图片不能超过 4 MB"}) })
+			return
+		}
+		b64 := base64.StdEncoding.EncodeToString(data)
+		a.post(func() {
+			sess := a.aiSessionForTab(tabID)
+			if len(sess.attachedImages) >= 3 {
+				a.toast(ui.Toast{Title: "单次最多附加 3 张图片"})
+				return
+			}
+			sess.attachedImages = append(sess.attachedImages, ai.ImageAttachment{
+				Name:       filepath.Base(p),
+				MediaType:  mediaType,
+				DataBase64: b64,
+			})
+		})
+	}()
 }
 
 func (a *app) togglePinAIConversation(id string) {
@@ -2365,6 +2455,8 @@ func (a *app) aiDrawer(c *ui.Context, colors design.Colors, width, maxW float32)
 			})
 		})
 	}
+
+	a.aiAuditModal(c, colors)
 }
 
 func (a *app) aiPlanBar(c *ui.Context, colors design.Colors) {
@@ -2509,6 +2601,22 @@ func (a *app) aiDrawerHeader(c *ui.Context, colors design.Colors) {
 		ui.Box(c).Padding(2, 8).Radius(design.RadiusChip).Background(chipBg).Shrink(1).MinWidth(0).Children(func() {
 			ui.Text(c, targetText).FontSize(design.TextSmall).TextColor(chipFg).SingleLine().Ellipsis("…")
 		})
+		if cur := a.current(); cur != nil && cur.host.AIPolicy != "" {
+			polLabel := ""
+			polBg, polFg := colors.Chip, t.TextMuted
+			switch cur.host.AIPolicy {
+			case hosts.AIPolicyDisabled:
+				polLabel = "禁用 AI"
+				polBg, polFg = colors.DangerSoft, colors.Danger
+			case hosts.AIPolicyReadOnly:
+				polLabel = "只读"
+			case hosts.AIPolicyLocalOnly:
+				polLabel = "仅本地"
+			}
+			if polLabel != "" {
+				chip(c, polLabel, polFg, polBg)
+			}
+		}
 		if a.ai.loading {
 			ui.Row(c.Key("aiHeaderRunning")).Padding(2, 7).Gap(5).Radius(design.RadiusChip).
 				Background(t.Accent.Alpha(0.12)).AlignItems(ui.Center).Shrink(0).Children(func() {
@@ -2536,6 +2644,9 @@ func (a *app) aiDrawerHeader(c *ui.Context, colors design.Colors) {
 		if len(a.ai.turns) > 0 && !a.ai.showHistory {
 			iconButton(c.Key("aiExportBtn"), colors, "external-link", "导出排查报告", a.exportAIConversationMarkdown)
 		}
+		iconButton(c.Key("aiAuditBtn"), colors, "info", "操作审计日志", func() {
+			a.ai.auditOpen = true
+		})
 		_, globalWaiting, waitTabID := a.aiGlobalPendingCount()
 		histBtn := iconButton(c.Key("aiHistoryBtn"), colors, "history", locales.AiHistoryTitle(), func() {
 			saveActiveConversation(&a.ai)
@@ -3161,7 +3272,7 @@ func (a *app) renderStepTools(c *ui.Context, colors design.Colors, turnIdx, sIdx
 				groupKey := fmt.Sprintf("%d:%d:%d", turnIdx, sIdx, i)
 				expanded := a.ai.expandedToolGroups != nil && a.ai.expandedToolGroups[groupKey]
 				ui.Column(c).Padding(7, 10).Gap(6).Radius(design.RadiusRow).Background(colors.Hover).Border(1, colors.Hairline).Children(func() {
-					hdr := ui.ButtonBase(c.Key("aiToolGroup:"+groupKey)).OnClick(func() {
+					hdr := ui.ButtonBase(c.Key("aiToolGroup:" + groupKey)).OnClick(func() {
 						if a.ai.expandedToolGroups == nil {
 							a.ai.expandedToolGroups = map[string]bool{}
 						}
@@ -3959,10 +4070,31 @@ func aiMentionToken(q string) (start int, needle string, matched bool) {
 	return idx, strings.ToLower(tail), true
 }
 
-func matchingSlashCommands(q string) []aiSlashCommand {
+func (a *app) matchingSlashCommands(q string) []aiSlashCommand {
 	qTrim := strings.ToLower(strings.TrimSpace(q))
+	all := make([]aiSlashCommand, 0, len(aiSlashCommands)+len(a.settings.AISlashPlaybooks))
+	all = append(all, aiSlashCommands...)
+	for _, pb := range a.settings.AISlashPlaybooks {
+		cmd := strings.TrimSpace(pb.Cmd)
+		if cmd == "" {
+			continue
+		}
+		if !strings.HasPrefix(cmd, "/") {
+			cmd = "/" + cmd
+		}
+		title := strings.TrimSpace(pb.Title)
+		if title == "" {
+			title = strings.TrimPrefix(cmd, "/")
+		}
+		all = append(all, aiSlashCommand{
+			Cmd:    cmd,
+			Title:  title,
+			Desc:   "自定义剧本",
+			Prompt: pb.Prompt,
+		})
+	}
 	var out []aiSlashCommand
-	for _, sc := range aiSlashCommands {
+	for _, sc := range all {
 		if strings.HasPrefix(q, "/") && len(q) > 1 && !strings.HasPrefix(strings.ToLower(sc.Cmd), qTrim) {
 			continue
 		}
@@ -4004,7 +4136,7 @@ func (a *app) aiComposer(c *ui.Context, colors design.Colors) {
 	_, mentionNeedle, mentionMatched := aiMentionToken(p.query)
 	showSlash := p.showSlash || strings.HasPrefix(p.query, "/")
 	showMentions := p.showMentions || mentionMatched
-	slashItems := matchingSlashCommands(p.query)
+	slashItems := a.matchingSlashCommands(p.query)
 	mentionItems := matchingMentionOptions(mentionMatched, mentionNeedle)
 
 	if showSlash && len(slashItems) > 0 {
@@ -4099,8 +4231,8 @@ func (a *app) aiComposer(c *ui.Context, colors design.Colors) {
 			})
 		}
 
-		// 已附加的 @ 上下文标签
-		if len(p.attachedContexts) > 0 {
+		// 已附加的 @ 上下文标签与图片附件
+		if len(p.attachedContexts) > 0 || len(p.attachedImages) > 0 {
 			ui.Row(c).Gap(6).Wrap().Children(func() {
 				for _, id := range p.attachedContexts {
 					ctxID := id
@@ -4112,6 +4244,22 @@ func (a *app) aiComposer(c *ui.Context, colors design.Colors) {
 							ui.Icon(c, design.Icon("x")).FontSize(10).TextColor(t.Accent)
 						}).OnClick(func() {
 							a.removeAIContext(ctxID)
+						})
+					})
+				}
+				for i, img := range p.attachedImages {
+					idx := i
+					im := img
+					chip := ui.Row(c).Padding(2, 6).Gap(4).AlignItems(ui.Center).Radius(design.RadiusChip).
+						Background(colors.Chip).Border(1, colors.CardBorder)
+					chip.Children(func() {
+						ui.Text(c, "图:"+im.Name).FontSize(design.TextSmall - 0.5).TextColor(t.TextMuted).SingleLine().Ellipsis("…").MaxWidth(140)
+						ui.ButtonBase(c.Key(fmt.Sprintf("aiDropImg:%d", idx))).Label("移除图片 "+im.Name).Size(14, 14).Center().Children(func() {
+							ui.Icon(c, design.Icon("x")).FontSize(10).TextColor(colors.TextFaint)
+						}).OnClick(func() {
+							if idx < len(p.attachedImages) {
+								p.attachedImages = slices.Delete(p.attachedImages, idx, idx+1)
+							}
 						})
 					})
 				}
@@ -4144,7 +4292,7 @@ func (a *app) aiComposer(c *ui.Context, colors design.Colors) {
 					return true
 				}
 				if slashOpen {
-					items := matchingSlashCommands(cur)
+					items := a.matchingSlashCommands(cur)
 					if len(items) > 0 {
 						switch k.Key {
 						case ui.KeyUp:
@@ -4234,6 +4382,8 @@ func (a *app) aiComposer(c *ui.Context, colors design.Colors) {
 					p.showMentions = false
 					p.popupIdx = 0
 				})
+				imgBtn := iconButton(c.Key("aiAttachImgBtn"), colors, "file-plus", "附加图片（PNG/JPEG/WebP，最多 3 张）", a.pickAIImageAttachment)
+				imgBtn.Size(24, 24)
 
 				cfg := a.activeAIConfig()
 				configured := a.configuredAIProfiles()

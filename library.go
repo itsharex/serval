@@ -144,6 +144,12 @@ func (a *app) reload() {
 	a.dropStaleTunnels()
 	a.refreshTerminals()
 	a.hydrateAISessionsFromVault()
+	if a.local.AIMCPServerOn {
+		a.syncAIMCPServer()
+	}
+	if len(a.settings.AIMCPServers) > 0 {
+		a.refreshExternalMCPTools()
+	}
 }
 
 func decodeAll[T any](v *vault.Vault, kind string, out *[]T) error {
@@ -213,6 +219,7 @@ func (a *app) loadLocal() {
 	a.local = d
 	a.autoLockMinutes.Store(int32(d.AutoLockMinutes))
 	a.disableAIRedact.Store(d.DisableAIRedact)
+	a.aiAuditFile.Store(d.AIAuditFile)
 	if d.SidebarWidth > 0 {
 		a.sidebarWidth = min(max(d.SidebarWidth, 200), 360)
 	}
@@ -236,6 +243,7 @@ func (a *app) saveLocal(d deviceSettings) error {
 	a.local = d
 	a.autoLockMinutes.Store(int32(d.AutoLockMinutes))
 	a.disableAIRedact.Store(d.DisableAIRedact)
+	a.aiAuditFile.Store(d.AIAuditFile)
 	return nil
 }
 

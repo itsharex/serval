@@ -67,7 +67,9 @@ type hostForm struct {
 	keyName                          string   // 选中的私钥名称，noKey 表示不用
 	production                       bool
 	forwardAgent                     bool
-	showSSHAdv                       bool // 是否展开高级设置（发行版、验证码、Agent 转发、登录脚本）
+	aiPolicyIdx                      int    // 0: 默认, 1: 仅只读, 2: 禁止 AI, 3: 仅本地模型
+	aiNote                           string // 主机级 AI 运维备注
+	showSSHAdv                       bool   // 是否展开高级设置（发行版、验证码、Agent 转发、登录脚本、AI 策略）
 
 	// jumps 是按顺序选择的跳板机（主机名称；旧记录里直接填写的地址原样保留）。
 	// 默认不显示，点“添加跳板机”后才出现。
@@ -181,6 +183,8 @@ func (a *app) formFrom(h hosts.Host) hostForm {
 		distro:        h.Distro,
 		production:    h.Production,
 		forwardAgent:  h.ForwardAgent,
+		aiPolicyIdx:   aiPolicyToIdx(h.AIPolicy),
+		aiNote:        h.AINote,
 		passwordSaved: h.Password != "", keyName: noKey(),
 		totpSaved:      h.TOTPSecret != "",
 		jumps:          hosts.SplitJumps(h.ProxyJump),
@@ -194,7 +198,7 @@ func (a *app) formFrom(h hosts.Host) hostForm {
 	if h.DataBits != 0 && h.DataBits != 8 || (h.Parity != "" && h.Parity != "N") || (h.StopBits != 0 && h.StopBits != 1) {
 		f.showSerialAdv = true
 	}
-	if h.Distro != "" || h.TOTPSecret != "" || h.ForwardAgent || strings.TrimSpace(h.LogonScript) != "" {
+	if h.Distro != "" || h.TOTPSecret != "" || h.ForwardAgent || strings.TrimSpace(h.LogonScript) != "" || h.AIPolicy != "" || strings.TrimSpace(h.AINote) != "" {
 		f.showSSHAdv = true
 	}
 	switch h.EffectiveProtocol() {
@@ -391,6 +395,8 @@ func (a *app) buildHostFromForm(requireUniqueName bool) (hosts.Host, hosts.Host,
 		DataBits: dataBits, Parity: parity, StopBits: stopBits,
 		Tags:        parseTags(f.tagsText),
 		LogonScript: strings.TrimRight(f.logonScript, "\r\n "),
+		AIPolicy:    aiPolicyFromIdx(f.aiPolicyIdx),
+		AINote:      strings.TrimSpace(f.aiNote),
 	}
 	// 密码：新输入的覆盖；要求清除的清除；密码以外的登录方式也保留已有密码（自动模式会用到），
 	// 只有“私钥”模式用不上密码，清掉。复制来的主机沿用来源的密码。
@@ -1078,6 +1084,27 @@ func (a *app) hostDialog(c *ui.Context, colors design.Colors) {
 									Placeholder("每行一条命令，建立 SSH 终端后自动发送（可选）")
 							}).Description("适用于自动切换目录、激活环境或查看运行状态。")
 						}
+						ui.Field(c, "AI 访问策略", func() {
+							c.Key("addAIPolicy")
+							policyOpts := []string{"默认（跟随全局）", "仅只读观察", "禁止 AI 访问", "仅允许本地模型"}
+							curPolicy := policyOpts[0]
+							if f.aiPolicyIdx >= 0 && f.aiPolicyIdx < len(policyOpts) {
+								curPolicy = policyOpts[f.aiPolicyIdx]
+							}
+							if ui.Select(c, &curPolicy, policyOpts).Changed() {
+								for i, opt := range policyOpts {
+									if opt == curPolicy {
+										f.aiPolicyIdx = i
+										break
+									}
+								}
+							}
+						})
+						ui.Field(c, "AI 运维备注", func() {
+							c.Key("addAINote")
+							ui.TextArea(c, &f.aiNote).Height(56).FontSize(design.TextSmall).
+								Placeholder("记录服务器角色、关键日志路径或严禁重启的服务（随保险库加密同步）")
+						})
 					}
 				})
 			})
@@ -1106,6 +1133,32 @@ func (a *app) hostDialog(c *ui.Context, colors design.Colors) {
 	// 点击外部或按 Esc 关闭时，不把输入的密码留在内存里。
 	if !a.form.open {
 		a.closeHostForm()
+	}
+}
+
+func aiPolicyToIdx(p string) int {
+	switch p {
+	case hosts.AIPolicyReadOnly:
+		return 1
+	case hosts.AIPolicyDisabled:
+		return 2
+	case hosts.AIPolicyLocalOnly:
+		return 3
+	default:
+		return 0
+	}
+}
+
+func aiPolicyFromIdx(idx int) string {
+	switch idx {
+	case 1:
+		return hosts.AIPolicyReadOnly
+	case 2:
+		return hosts.AIPolicyDisabled
+	case 3:
+		return hosts.AIPolicyLocalOnly
+	default:
+		return hosts.AIPolicyDefault
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -447,5 +448,81 @@ func TestNewClientLocalEndpointHeaderTimeout(t *testing.T) {
 	remoteTr, ok := remoteClient.streamClient.Transport.(*http.Transport)
 	if !ok || remoteTr.ResponseHeaderTimeout != 90*time.Second {
 		t.Fatalf("远程端点 ResponseHeaderTimeout 应为 90s，实际=%v", remoteTr)
+	}
+}
+
+func TestMultimodalMessageSerialization(t *testing.T) {
+	msgs := []Message{{
+		Role:    "user",
+		Content: "分析这张截图",
+		Images: []ImageAttachment{{
+			Name:       "shot.png",
+			MediaType:  "image/png",
+			DataBase64: "iVBORw0KGgo=",
+		}},
+	}}
+
+	// 1. OpenAI Chat Completions
+	var chatBody string
+	tsChat := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var raw map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&raw)
+		b, _ := json.Marshal(raw)
+		chatBody = string(b)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
+	}))
+	defer tsChat.Close()
+	cChat := NewClient(Config{BaseURL: tsChat.URL, APIKey: "sk-test", Model: "gpt-4o"})
+	_, err := cChat.StreamChat(context.Background(), msgs, nil, func(StreamProgress) {})
+	if err != nil {
+		t.Fatalf("chat multimodal failed: %v", err)
+	}
+	if !strings.Contains(chatBody, `"type":"image_url"`) || !strings.Contains(chatBody, `data:image/png;base64,iVBORw0KGgo=`) {
+		t.Fatalf("chat body missing image_url: %s", chatBody)
+	}
+
+	// 2. OpenAI Responses API
+	var respBody string
+	tsResp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/chat/completions" {
+			http.Error(w, `{"error":{"message":"not supported in chat/completions, use /responses"}}`, http.StatusNotFound)
+			return
+		}
+		var raw map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&raw)
+		b, _ := json.Marshal(raw)
+		respBody = string(b)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"))
+	}))
+	defer tsResp.Close()
+	cResp := NewClient(Config{BaseURL: tsResp.URL, APIKey: "sk-test", Model: "gpt-5.4"})
+	_, err = cResp.StreamChat(context.Background(), msgs, nil, func(StreamProgress) {})
+	if err != nil {
+		t.Fatalf("responses multimodal failed: %v", err)
+	}
+	if !strings.Contains(respBody, `"type":"input_image"`) || !strings.Contains(respBody, `data:image/png;base64,iVBORw0KGgo=`) {
+		t.Fatalf("responses body missing input_image: %s", respBody)
+	}
+
+	// 3. Anthropic Messages API
+	var anthBody string
+	tsAnth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var raw map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&raw)
+		b, _ := json.Marshal(raw)
+		anthBody = string(b)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("event: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\nevent: message_stop\ndata: {}\n\n"))
+	}))
+	defer tsAnth.Close()
+	cAnth := NewClient(Config{BaseURL: tsAnth.URL, APIKey: "sk-ant-test", Model: "claude-sonnet-4-5", Protocol: "anthropic"})
+	_, err = cAnth.StreamChat(context.Background(), msgs, nil, func(StreamProgress) {})
+	if err != nil {
+		t.Fatalf("anthropic multimodal failed: %v", err)
+	}
+	if !strings.Contains(anthBody, `"type":"image"`) || !strings.Contains(anthBody, `"media_type":"image/png"`) || !strings.Contains(anthBody, `"data":"iVBORw0KGgo="`) {
+		t.Fatalf("anthropic body missing image block: %s", anthBody)
 	}
 }

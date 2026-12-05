@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"serval/core/ai"
+	"serval/core/aimcp"
 	"serval/core/hosts"
 	"serval/core/sshconn"
 	"serval/core/syncer"
@@ -2588,7 +2589,6 @@ func TestCachedMarkdownParsingConsistent(t *testing.T) {
 	}
 }
 
-
 func TestAISecurityVaultBlockSensitiveReadAndFreshCopyExplain(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -2674,7 +2674,6 @@ func TestAISecurityVaultBlockSensitiveReadAndFreshCopyExplain(t *testing.T) {
 		t.Fatalf("expected sensitive .env read to be blocked in observer mode, got isErr=%v out=%q", r2.isErr, r2.out)
 	}
 }
-
 
 func TestAIPhase2ApprovalFeedbackDiffAndFileRollback(t *testing.T) {
 	var seenFeedback bool
@@ -2889,5 +2888,208 @@ func TestAIPhase2ToolGroupingQueuePinForkExportAndInline(t *testing.T) {
 	h.tt.Frame()
 	if h.a.aiInline.open {
 		t.Fatalf("填入终端后应关闭行内浮条")
+	}
+}
+
+func TestAIPhase3JobsPoliciesMultiHostImagesAuditAndMCP(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
+	}))
+	defer ts.Close()
+
+	h := newHarness(t)
+	h.a.settings.AIBaseURL = ts.URL
+	h.a.settings.AIModel = "gpt-5.4"
+	h.a.settings.AIKey = "sk-test"
+	h.a.openLocalTerminal()
+	h.a.openLocalTerminal()
+	h.pump("等待两个本地终端就绪", func() bool {
+		return len(h.a.tabs) >= 2 && h.a.tabs[0].focus != nil && h.a.tabs[1].focus != nil
+	})
+	h.a.openAI()
+	h.tt.Frame()
+
+	// 1. 主机 AI 策略：disabled / local_only / readonly
+	h.a.tabs[0].host.AIPolicy = hosts.AIPolicyDisabled
+	h.a.active = 0
+	h.a.syncAITab()
+	h.a.openAI()
+	h.tt.Frame()
+	h.a.startAgentRun("test", "test", nil, "")
+	if !strings.Contains(h.a.ai.err, "禁止 AI 访问") {
+		t.Fatalf("期望 disabled 策略阻止发送，err=%q", h.a.ai.err)
+	}
+
+	h.a.tabs[0].host.AIPolicy = hosts.AIPolicyLocalOnly
+	h.a.settings.AIBaseURL = "https://api.openai.com/v1"
+	h.a.startAgentRun("test", "test", nil, "")
+	if !strings.Contains(h.a.ai.err, "仅允许使用本地 AI 模型") {
+		t.Fatalf("期望 local_only 阻止云端端点，err=%q", h.a.ai.err)
+	}
+	h.a.settings.AIBaseURL = ts.URL // httptest 监听 127.0.0.1，应放行
+
+	h.a.tabs[0].host.AIPolicy = hosts.AIPolicyReadOnly
+	h.a.ai.mode = aiModeAuto
+	h.a.startAgentRun("check", "check", nil, "")
+	h.pump("等待 readonly 策略下的运行完成", func() bool { return !h.a.ai.loading })
+	h.a.tabs[0].host.AIPolicy = hosts.AIPolicyDefault
+
+	// 2. 多模态图片在持久化记录中应剥离 base64
+	conv := &aiConversation{
+		ID: "conv-img",
+		ChatHistory: []ai.Message{{
+			Role:    "user",
+			Content: "看图",
+			Images:  []ai.ImageAttachment{{Name: "a.png", MediaType: "image/png", DataBase64: "AAA"}},
+		}},
+	}
+	rec := conversationToRecord("local", conv)
+	if len(rec.ChatHistory) != 1 || len(rec.ChatHistory[0].Images) != 0 {
+		t.Fatalf("期望持久化记录剥离 Images base64，实际=%+v", rec.ChatHistory)
+	}
+
+	// 3. 后台长任务 exec_start / exec_poll / exec_stop + sftp_grep / sftp_find
+	tmpDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(tmpDir, "app.conf"), []byte("listen 8080\nserver_name demo\n"), 0644)
+	snap := h.a.captureAISessionSnapshot()
+
+	runTool := func(name, args string) (string, bool) {
+		var out string
+		var isErr, done atomic.Bool
+		go func() {
+			o, e := h.a.executeAgentTool(context.Background(), h.a.ai.convID, h.a.ai.reqSeq, snap, aiModeAuto, nil, ai.ToolCall{
+				ID:       "call_" + name,
+				Type:     "function",
+				Function: ai.ToolCallFunction{Name: name, Arguments: args},
+			})
+			out = o
+			isErr.Store(e)
+			done.Store(true)
+		}()
+		h.pump("等待工具 "+name, func() bool { return done.Load() })
+		return out, isErr.Load()
+	}
+
+	grepOut, grepErr := runTool("sftp_grep", fmt.Sprintf(`{"path":%q,"pattern":"listen"}`, tmpDir))
+	if grepErr || !strings.Contains(grepOut, "listen 8080") {
+		t.Fatalf("sftp_grep 异常: err=%v out=%s", grepErr, grepOut)
+	}
+	findOut, findErr := runTool("sftp_find", fmt.Sprintf(`{"path":%q,"pattern":"*.conf"}`, tmpDir))
+	if findErr || !strings.Contains(findOut, "app.conf") {
+		t.Fatalf("sftp_find 异常: err=%v out=%s", findErr, findOut)
+	}
+
+	jobOut, jobErr := runTool("exec_start", `{"command":"echo bg-line-1; sleep 5; echo bg-line-2","reason":"后台任务测试"}`)
+	if jobErr || !strings.Contains(jobOut, "job_id=") {
+		t.Fatalf("exec_start 异常: err=%v out=%s", jobErr, jobOut)
+	}
+	jobID := strings.TrimPrefix(strings.Fields(strings.TrimPrefix(jobOut, "已启动后台任务 "))[0], "job_id=")
+	jobID = strings.TrimSuffix(jobID, "，可使用")
+	if idx := strings.Index(jobID, "，"); idx > 0 {
+		jobID = jobID[:idx]
+	}
+
+	// 等待第一行输出到达
+	var pollOut string
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		pollOut, _ = runTool("exec_poll", fmt.Sprintf(`{"job_id":%q}`, jobID))
+		if strings.Contains(pollOut, "bg-line-1") {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !strings.Contains(pollOut, "bg-line-1") {
+		t.Fatalf("exec_poll 未读到 bg-line-1: %s", pollOut)
+	}
+	stopOut, stopErr := runTool("exec_stop", fmt.Sprintf(`{"job_id":%q}`, jobID))
+	if stopErr || !strings.Contains(stopOut, "已发送中止信号") {
+		t.Fatalf("exec_stop 异常: err=%v out=%s", stopErr, stopOut)
+	}
+
+	// 4. 多机协同 sessions_list & multi_host_exec 金丝雀失败自动中止
+	sessOut, sessErr := runTool("sessions_list", `{}`)
+	if sessErr || !strings.Contains(sessOut, fmt.Sprintf(`"tab_id": %d`, h.a.tabs[1].id)) {
+		t.Fatalf("sessions_list 异常: err=%v out=%s", sessErr, sessOut)
+	}
+	canaryArgs := fmt.Sprintf(`{"tab_ids":[%d,%d],"command":"exit 1","reason":"测试金丝雀失败"}`, h.a.tabs[0].id, h.a.tabs[1].id)
+	var mOut string
+	var mDone atomic.Bool
+	go func() {
+		o, _ := h.a.executeAgentTool(context.Background(), h.a.ai.convID, h.a.ai.reqSeq, snap, aiModeAuto, nil, ai.ToolCall{
+			ID:       "call_multi",
+			Type:     "function",
+			Function: ai.ToolCallFunction{Name: "multi_host_exec", Arguments: canaryArgs},
+		})
+		mOut = o
+		mDone.Store(true)
+	}()
+	h.pump("等待金丝雀审批卡片出现", func() bool {
+		return h.a.ai.pendingApproval != nil
+	})
+	h.click(locales.AiApproveExec())
+	h.pump("等待金丝雀执行并中止剩余主机", func() bool { return mDone.Load() })
+	if !strings.Contains(mOut, "金丝雀主机") || !strings.Contains(mOut, "已自动中止其余 1 台执行") {
+		t.Fatalf("期望金丝雀失败自动中止剩余主机，实际=%s", mOut)
+	}
+
+	// 5. 内置 MCP Server 鉴权 + 审计日志
+	h.a.local.AIMCPServerOn = true
+	h.a.local.AIMCPPort = 0
+	h.a.syncAIMCPServer()
+	defer h.a.stopAIMCPServer()
+	addr := h.a.aiMCPServerAddr()
+	if addr == "" {
+		t.Fatalf("内置 MCP Server 启动失败")
+	}
+	mcpURL := "http://" + addr
+
+	// 无 Token 应 401
+	unauthResp, err := http.Post(mcpURL, "application/json", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	if err != nil {
+		t.Fatalf("MCP 请求失败: %v", err)
+	}
+	_ = unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("无 Token 期望 401，实际=%d", unauthResp.StatusCode)
+	}
+
+	// 带合法 Token 调用 host_info 应成功并写入审计日志
+	tok := h.a.aiMCPToken()
+	cfg := aimcp.ServerConfig{
+		ID:      "self",
+		Name:    "Serval",
+		Kind:    "http",
+		URL:     mcpURL,
+		Headers: map[string]string{"Authorization": "Bearer " + tok},
+		Enabled: true,
+	}
+	tools, err := aimcp.ListTools(context.Background(), cfg)
+	if err != nil || len(tools) == 0 {
+		t.Fatalf("MCP tools/list 失败: err=%v len=%d", err, len(tools))
+	}
+	var mcpOut string
+	var mcpIsErr, mcpDone atomic.Bool
+	go func() {
+		o, e := aimcp.CallTool(context.Background(), cfg, "host_info", json.RawMessage(`{}`))
+		mcpOut = o
+		mcpIsErr.Store(e)
+		mcpDone.Store(true)
+	}()
+	h.pump("等待 MCP host_info 完成", func() bool { return mcpDone.Load() })
+	if mcpIsErr.Load() || !strings.Contains(mcpOut, `"is_local": true`) {
+		t.Fatalf("MCP host_info 异常: err=%v out=%s", mcpIsErr.Load(), mcpOut)
+	}
+
+	entries := h.a.snapshotAIAudit()
+	if len(entries) == 0 {
+		t.Fatalf("期望操作审计日志已记录条目")
+	}
+	// 打开审计弹窗检查 UI 渲染无 panic
+	h.click("操作审计日志")
+	h.tt.Frame()
+	if !h.a.ai.auditOpen || !h.tt.HasText("AI 操作审计记录") {
+		t.Fatalf("期望审计弹窗打开并显示标题，open=%v", h.a.ai.auditOpen)
 	}
 }

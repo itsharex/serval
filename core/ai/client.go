@@ -19,6 +19,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/net/proxy"
 )
 
 var (
@@ -50,10 +52,13 @@ const DefaultModel = "gpt-5.4"
 
 // Config 是 AI 客户端配置。
 type Config struct {
-	BaseURL           string // 如 https://api.openai.com/v1 或本地 http://localhost:11434/v1
-	APIKey            string // API 访问密钥
-	Model             string // 模型名称，如 gpt-5.4, deepseek-chat, qwen3-max
-	Protocol          string // 可选协议覆盖（如 "anthropic"）
+	BaseURL           string            // 如 https://api.openai.com/v1 或本地 http://localhost:11434/v1
+	APIKey            string            // API 访问密钥
+	Model             string            // 模型名称，如 gpt-5.4, deepseek-chat, qwen3-max
+	Protocol          string            // 可选协议覆盖（如 "anthropic"）
+	ProxyURL          string            // 可选代理地址（http://、https://、socks5://）
+	Headers           map[string]string // 可选自定义 HTTP 请求头
+	ReasoningEffort   string            // 可选推理强度（"low" | "medium" | "high"）
 	Timeout           time.Duration
 	StreamIdleTimeout time.Duration // 流式读取空闲超时，默认 120s
 }
@@ -64,6 +69,9 @@ type Client struct {
 	apiKey            string
 	model             string
 	protocol          string
+	proxyURL          string
+	headers           map[string]string
+	reasoningEffort   string
 	httpClient        *http.Client
 	streamClient      *http.Client
 	streamIdleTimeout time.Duration
@@ -111,17 +119,55 @@ func NewClient(cfg Config) *Client {
 		streamIdle = 120 * time.Second
 	}
 	streamTr := sharedAIStreamTransport
+	httpTr := sharedAITransport
 	if isLocalEndpoint(baseURL) {
 		streamTr = sharedAILocalStreamTransport
 	}
+	if pURL := strings.TrimSpace(cfg.ProxyURL); pURL != "" {
+		if pu, err := url.Parse(pURL); err == nil {
+			if strings.HasPrefix(strings.ToLower(pu.Scheme), "socks5") {
+				if dialer, dErr := proxy.FromURL(pu, &net.Dialer{Timeout: 20 * time.Second, KeepAlive: 30 * time.Second}); dErr == nil {
+					if cd, ok := dialer.(proxy.ContextDialer); ok {
+						tr1 := newAITransport(0)
+						tr1.Proxy = nil
+						tr1.DialContext = cd.DialContext
+						httpTr = tr1
+						tr2 := newAITransport(90 * time.Second)
+						tr2.Proxy = nil
+						tr2.DialContext = cd.DialContext
+						streamTr = tr2
+					}
+				}
+			} else if pu.Scheme == "http" || pu.Scheme == "https" {
+				tr1 := newAITransport(0)
+				tr1.Proxy = http.ProxyURL(pu)
+				httpTr = tr1
+				tr2 := newAITransport(90 * time.Second)
+				tr2.Proxy = http.ProxyURL(pu)
+				streamTr = tr2
+			}
+		}
+	}
+	var hdrs map[string]string
+	if len(cfg.Headers) > 0 {
+		hdrs = make(map[string]string, len(cfg.Headers))
+		for k, v := range cfg.Headers {
+			if strings.TrimSpace(k) != "" {
+				hdrs[strings.TrimSpace(k)] = v
+			}
+		}
+	}
 	return &Client{
-		baseURL:  baseURL,
-		apiKey:   strings.TrimSpace(cfg.APIKey),
-		model:    model,
-		protocol: strings.TrimSpace(cfg.Protocol),
+		baseURL:         baseURL,
+		apiKey:          strings.TrimSpace(cfg.APIKey),
+		model:           model,
+		protocol:        strings.TrimSpace(cfg.Protocol),
+		proxyURL:        strings.TrimSpace(cfg.ProxyURL),
+		headers:         hdrs,
+		reasoningEffort: strings.TrimSpace(cfg.ReasoningEffort),
 		httpClient: &http.Client{
 			Timeout:   timeout,
-			Transport: sharedAITransport,
+			Transport: httpTr,
 		},
 		streamClient: &http.Client{
 			Transport: streamTr,
@@ -130,15 +176,71 @@ func NewClient(cfg Config) *Client {
 	}
 }
 
+// ImageAttachment 表示随用户消息发送的多模态图片附件（不持久化进同步库）。
+type ImageAttachment struct {
+	Name       string `json:"name,omitempty"`
+	MediaType  string `json:"media_type"`
+	DataBase64 string `json:"data_base64"`
+}
+
 // Message 代表一条聊天消息。
 type Message struct {
-	Role             string          `json:"role"` // "system", "user", "assistant", "tool"
-	Content          string          `json:"content"`
-	ReasoningContent string          `json:"reasoning_content,omitempty"`
-	ReasoningDetails json.RawMessage `json:"reasoning_details,omitempty"`
-	ToolCalls        []ToolCall      `json:"tool_calls,omitempty"`
-	ToolCallID       string          `json:"tool_call_id,omitempty"`
-	Name             string          `json:"name,omitempty"`
+	Role             string            `json:"role"` // "system", "user", "assistant", "tool"
+	Content          string            `json:"content"`
+	Images           []ImageAttachment `json:"images,omitempty"`
+	ReasoningContent string            `json:"reasoning_content,omitempty"`
+	ReasoningDetails json.RawMessage   `json:"reasoning_details,omitempty"`
+	ToolCalls        []ToolCall        `json:"tool_calls,omitempty"`
+	ToolCallID       string            `json:"tool_call_id,omitempty"`
+	Name             string            `json:"name,omitempty"`
+}
+
+// MarshalJSON 在无图片附件时保持标准纯文本序列化；有图片附件时按 OpenAI 多模态 content 数组序列化。
+func (m Message) MarshalJSON() ([]byte, error) {
+	type plainMsg struct {
+		Role             string          `json:"role"`
+		Content          any             `json:"content"`
+		ReasoningContent string          `json:"reasoning_content,omitempty"`
+		ReasoningDetails json.RawMessage `json:"reasoning_details,omitempty"`
+		ToolCalls        []ToolCall      `json:"tool_calls,omitempty"`
+		ToolCallID       string          `json:"tool_call_id,omitempty"`
+		Name             string          `json:"name,omitempty"`
+	}
+	var contentVal any = m.Content
+	if len(m.Images) > 0 && m.Role == "user" {
+		parts := make([]map[string]any, 0, 1+len(m.Images))
+		if m.Content != "" {
+			parts = append(parts, map[string]any{"type": "text", "text": m.Content})
+		}
+		for _, img := range m.Images {
+			mt := img.MediaType
+			if mt == "" {
+				mt = "image/png"
+			}
+			parts = append(parts, map[string]any{
+				"type": "image_url",
+				"image_url": map[string]string{
+					"url": "data:" + mt + ";base64," + img.DataBase64,
+				},
+			})
+		}
+		contentVal = parts
+	}
+	return json.Marshal(plainMsg{
+		Role:             m.Role,
+		Content:          contentVal,
+		ReasoningContent: m.ReasoningContent,
+		ReasoningDetails: m.ReasoningDetails,
+		ToolCalls:        m.ToolCalls,
+		ToolCallID:       m.ToolCallID,
+		Name:             m.Name,
+	})
+}
+
+func (c *Client) applyCustomHeaders(req *http.Request) {
+	for k, v := range c.headers {
+		req.Header.Set(k, v)
+	}
 }
 
 type chatRequest struct {

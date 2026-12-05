@@ -58,7 +58,19 @@ type Host struct {
 	LogonScript string `json:"logonScript,omitempty"`
 	// Bookmarks 是 SFTP 文件抽屉为这台主机收藏的常用远程目录路径。
 	Bookmarks []string `json:"bookmarks,omitempty"`
+	// AINote 是用户为这台主机编写的 AI 运维备注（环境角色、关键路径、禁止操作等）。
+	AINote string `json:"aiNote,omitempty"`
+	// AIPolicy 控制 AI 对这台主机的访问策略：""（默认）、"readonly"、"disabled"、"local_only"。
+	AIPolicy string `json:"aiPolicy,omitempty"`
 }
+
+// 主机级 AI 访问策略常量。
+const (
+	AIPolicyDefault   = ""
+	AIPolicyReadOnly  = "readonly"
+	AIPolicyDisabled  = "disabled"
+	AIPolicyLocalOnly = "local_only"
+)
 
 // 支持的连接协议常量
 const (

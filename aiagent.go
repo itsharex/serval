@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -19,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"serval/core/ai"
+	"serval/core/aimcp"
 	"serval/core/hosts"
 	"serval/core/sshconn"
 	"serval/locales"
@@ -78,6 +80,9 @@ type aiSessionSnapshot struct {
 	sftpDir         string
 	servalConfigDir string
 	monitorStats    ServerStats
+	hostAIPolicy    string
+	hostAINote      string
+	globalAIRules   string
 	client          *sshconn.Client
 }
 
@@ -117,6 +122,7 @@ func (a *app) captureAISessionSnapshot() aiSessionSnapshot {
 	if a.vault != nil && a.vault.Path() != "" {
 		snap.servalConfigDir = filepath.Dir(a.vault.Path())
 	}
+	snap.globalAIRules = strings.TrimSpace(a.settings.AIRules)
 	return snap
 }
 
@@ -141,25 +147,27 @@ func snapshotFromTab(t *tab) aiSessionSnapshot {
 		}
 	}
 	snap := aiSessionSnapshot{
-		tabID:      t.id,
-		hasTab:     true,
-		isLocal:    t.local,
-		protocol:   proto,
-		connected:  connected,
-		termAlive:  termAlive,
-		hostName:   tabLabel(t),
-		hostAddr:   t.host.Address,
-		hostPort:   t.host.Port,
-		hostUser:   t.host.User,
-		distro:     t.host.Distro,
-		production: t.host.Production,
-		jumpCount:  len(jumps),
-		jumpChain:  jumps,
-		paneCount:  panes,
-		liveUser:   user,
-		liveDir:    dir,
-		sftpDir:    t.dir,
-		client:     t.client,
+		tabID:        t.id,
+		hasTab:       true,
+		isLocal:      t.local,
+		protocol:     proto,
+		connected:    connected,
+		termAlive:    termAlive,
+		hostName:     tabLabel(t),
+		hostAddr:     t.host.Address,
+		hostPort:     t.host.Port,
+		hostUser:     t.host.User,
+		distro:       t.host.Distro,
+		production:   t.host.Production,
+		jumpCount:    len(jumps),
+		jumpChain:    jumps,
+		paneCount:    panes,
+		liveUser:     user,
+		liveDir:      dir,
+		sftpDir:      t.dir,
+		hostAIPolicy: t.host.AIPolicy,
+		hostAINote:   strings.TrimSpace(t.host.AINote),
+		client:       t.client,
 	}
 	if snap.isLocal {
 		snap.distro = localOSName()
@@ -249,6 +257,19 @@ func agentSystemPrompt(snap aiSessionSnapshot, mode aiPermissionMode) string {
 	}
 	if snap.liveDir != "" {
 		b.WriteString(fmt.Sprintf("- 当前工作目录：%s\n", snap.liveDir))
+	}
+	if snap.hostAIPolicy == hosts.AIPolicyReadOnly {
+		b.WriteString("- 主机 AI 策略：强制只读观察模式（仅允许只读探测，禁止执行变更命令或写入文件）\n")
+	}
+	if snap.globalAIRules != "" {
+		b.WriteString("\n全局用户规则（必须遵守）：\n")
+		b.WriteString(snap.globalAIRules)
+		b.WriteByte('\n')
+	}
+	if snap.hostAINote != "" {
+		b.WriteString("\n当前主机上下文备注：\n")
+		b.WriteString(snap.hostAINote)
+		b.WriteByte('\n')
 	}
 	return b.String()
 }
@@ -401,12 +422,157 @@ func agentToolDefinitions() []ai.ToolDefinition {
 				}`),
 			},
 		},
+		{
+			Type: "function",
+			Function: ai.ToolFunction{
+				Name:        "exec_start",
+				Description: "启动一个异步后台长任务（如 tail -f、大构建、服务压测），立即返回 job_id，之后可用 exec_poll 轮询输出或 exec_stop 中止。",
+				Parameters: json.RawMessage(`{
+					"type":"object",
+					"properties":{
+						"command":{"type":"string","description":"要异步运行的命令"},
+						"reason":{"type":"string","description":"任务目的（中文）"},
+						"timeout_sec":{"type":"integer","description":"最长运行秒数，默认 600，最大 1800"}
+					},
+					"required":["command"]
+				}`),
+			},
+		},
+		{
+			Type: "function",
+			Function: ai.ToolFunction{
+				Name:        "exec_poll",
+				Description: "轮询后台长任务的状态和增量输出行。",
+				Parameters: json.RawMessage(`{
+					"type":"object",
+					"properties":{
+						"job_id":{"type":"string","description":"exec_start 返回的 job_id"},
+						"offset_line":{"type":"integer","description":"起始行号（1-based），默认 1"},
+						"limit_lines":{"type":"integer","description":"读取行数，默认 80"}
+					},
+					"required":["job_id"]
+				}`),
+			},
+		},
+		{
+			Type: "function",
+			Function: ai.ToolFunction{
+				Name:        "exec_stop",
+				Description: "中止正在运行的后台长任务。",
+				Parameters: json.RawMessage(`{
+					"type":"object",
+					"properties":{"job_id":{"type":"string","description":"exec_start 返回的 job_id"}},
+					"required":["job_id"]
+				}`),
+			},
+		},
+		{
+			Type: "function",
+			Function: ai.ToolFunction{
+				Name:        "sftp_grep",
+				Description: "在目标主机目录中按关键字或正则检索文件内容（只读）。",
+				Parameters: json.RawMessage(`{
+					"type":"object",
+					"properties":{
+						"path":{"type":"string","description":"检索目录或文件路径，默认当前目录"},
+						"pattern":{"type":"string","description":"检索关键词或正则表达式"},
+						"max_results":{"type":"integer","description":"最多返回匹配行数，默认 50"}
+					},
+					"required":["pattern"]
+				}`),
+			},
+		},
+		{
+			Type: "function",
+			Function: ai.ToolFunction{
+				Name:        "sftp_find",
+				Description: "在目标主机目录中按文件名通配符查找文件（只读）。",
+				Parameters: json.RawMessage(`{
+					"type":"object",
+					"properties":{
+						"path":{"type":"string","description":"查找根目录，默认当前目录"},
+						"pattern":{"type":"string","description":"文件名通配模式（如 *.conf、nginx*）"},
+						"max_results":{"type":"integer","description":"最多返回路径数，默认 50"}
+					},
+					"required":["pattern"]
+				}`),
+			},
+		},
+		{
+			Type: "function",
+			Function: ai.ToolFunction{
+				Name:        "forward_list",
+				Description: "列出当前已配置的端口转发规则及其运行状态。",
+				Parameters:  json.RawMessage(`{"type":"object","properties":{}}`),
+			},
+		},
+		{
+			Type: "function",
+			Function: ai.ToolFunction{
+				Name:        "forward_create",
+				Description: "在当前 SSH 会话上创建并启动一条端口转发规则（需人工确认）。",
+				Parameters: json.RawMessage(`{
+					"type":"object",
+					"properties":{
+						"kind":{"type":"string","enum":["local","remote","dynamic"],"description":"转发类型：local / remote / dynamic"},
+						"listen_host":{"type":"string","description":"监听地址，默认 127.0.0.1"},
+						"listen_port":{"type":"integer","description":"监听端口"},
+						"target_host":{"type":"string","description":"目标主机（dynamic 可空）"},
+						"target_port":{"type":"integer","description":"目标端口（dynamic 可为 0）"},
+						"name":{"type":"string","description":"规则名称"},
+						"reason":{"type":"string","description":"创建原因"}
+					},
+					"required":["kind","listen_port"]
+				}`),
+			},
+		},
+		{
+			Type: "function",
+			Function: ai.ToolFunction{
+				Name:        "sessions_list",
+				Description: "列出当前打开的所有终端会话标签页（tab_id、主机名、协议、连接状态、工作目录）。",
+				Parameters:  json.RawMessage(`{"type":"object","properties":{}}`),
+			},
+		},
+		{
+			Type: "function",
+			Function: ai.ToolFunction{
+				Name:        "session_read",
+				Description: "只读读取指定 tab_id 终端标签页的近期屏幕输出。",
+				Parameters: json.RawMessage(`{
+					"type":"object",
+					"properties":{
+						"tab_id":{"type":"integer","description":"目标会话 tab_id"},
+						"lines":{"type":"integer","description":"读取末尾行数，默认 40"}
+					},
+					"required":["tab_id"]
+				}`),
+			},
+		},
+		{
+			Type: "function",
+			Function: ai.ToolFunction{
+				Name:        "multi_host_exec",
+				Description: "在多个已连接的终端会话上批量执行同一命令（先在首台金丝雀节点试跑，非只读操作需逐批人工确认）。",
+				Parameters: json.RawMessage(`{
+					"type":"object",
+					"properties":{
+						"tab_ids":{"type":"array","items":{"type":"integer"},"description":"目标会话 tab_id 列表"},
+						"command":{"type":"string","description":"要执行的命令"},
+						"reason":{"type":"string","description":"批量执行原因"},
+						"timeout_sec":{"type":"integer","description":"单机超时秒数，默认 20"}
+					},
+					"required":["tab_ids","command"]
+				}`),
+			},
+		},
 	}
 }
 
 func isReadOnlyAgentTool(tc ai.ToolCall) bool {
 	switch tc.Function.Name {
-	case "host_info", "terminal_read", "sftp_list", "sftp_read", "tool_output_read":
+	case "host_info", "terminal_read", "sftp_list", "sftp_read", "tool_output_read",
+		"exec_poll", "sftp_grep", "sftp_find", "forward_list", "sessions_list", "session_read":
 		return true
 	default:
 		return false
@@ -516,6 +682,54 @@ func summarizeToolCall(tc ai.ToolCall) (summary, argsPretty string) {
 			return "填入终端：" + strings.TrimSpace(p.Command), "$ " + strings.TrimSpace(p.Command)
 		}
 		return "填入命令到终端", argsPretty
+	case "exec_start":
+		var p struct {
+			Command string `json:"command"`
+		}
+		_ = json.Unmarshal([]byte(rawArgs), &p)
+		if p.Command != "" {
+			return "后台运行：$ " + strings.TrimSpace(p.Command), "$ " + strings.TrimSpace(p.Command)
+		}
+		return "启动后台任务", argsPretty
+	case "exec_poll":
+		var p struct {
+			JobID string `json:"job_id"`
+		}
+		_ = json.Unmarshal([]byte(rawArgs), &p)
+		return "轮询后台任务 " + p.JobID, argsPretty
+	case "exec_stop":
+		var p struct {
+			JobID string `json:"job_id"`
+		}
+		_ = json.Unmarshal([]byte(rawArgs), &p)
+		return "中止后台任务 " + p.JobID, argsPretty
+	case "sftp_grep":
+		var p struct {
+			Pattern string `json:"pattern"`
+		}
+		_ = json.Unmarshal([]byte(rawArgs), &p)
+		return "检索文件：" + p.Pattern, argsPretty
+	case "sftp_find":
+		var p struct {
+			Pattern string `json:"pattern"`
+		}
+		_ = json.Unmarshal([]byte(rawArgs), &p)
+		return "查找文件：" + p.Pattern, argsPretty
+	case "forward_list":
+		return "列出端口转发规则", argsPretty
+	case "forward_create":
+		return "创建端口转发规则", argsPretty
+	case "sessions_list":
+		return "列出已打开终端会话", argsPretty
+	case "session_read":
+		return "读取指定终端输出", argsPretty
+	case "multi_host_exec":
+		var p struct {
+			Command string `json:"command"`
+			TabIDs  []int  `json:"tab_ids"`
+		}
+		_ = json.Unmarshal([]byte(rawArgs), &p)
+		return fmt.Sprintf("批量执行（%d 台）：$ %s", len(p.TabIDs), strings.TrimSpace(p.Command)), argsPretty
 	default:
 		return tc.Function.Name, argsPretty
 	}
@@ -529,6 +743,9 @@ type aiTurnExecState struct {
 	outputStore    *ai.ToolOutputStore
 	sessionAllowed map[string]bool
 	redact         bool
+	allowRegex     []*regexp.Regexp
+	denyRegex      []*regexp.Regexp
+	customRedact   []*regexp.Regexp
 }
 
 func (st *aiTurnExecState) filesFor(client *sshconn.Client) (*sshconn.Files, error) {
@@ -594,7 +811,7 @@ func (st *aiTurnExecState) maybeRedactCount(s string) (string, int) {
 	if !st.redact || s == "" {
 		return s, 0
 	}
-	return ai.RedactSecrets(s)
+	return ai.RedactSecretsWithCustom(s, st.customRedact)
 }
 
 func (st *aiTurnExecState) maybeRedact(s string) string {
@@ -671,6 +888,14 @@ func (a *app) requestAgentApproval(ctx context.Context, tabID int, convID string
 	ch := make(chan aiApprovalDecision, 1)
 	if err := a.runMainSync(ctx, func() {
 		sess := a.aiSessionForTab(tabID)
+		if convID == "" && seq == 0 {
+			sess.open = true
+			if reason != "" && !strings.HasPrefix(reason, "[外部 MCP]") {
+				reason = "[外部 MCP] " + reason
+			} else if reason == "" {
+				reason = "[外部 MCP] 外部 AI 客户端请求执行"
+			}
+		}
 		_, hasSuspicious := ai.EscapeSuspiciousForDisplay(cmd)
 		ap := &aiApproval{
 			seq:             seq,
@@ -702,7 +927,7 @@ func (a *app) requestAgentApproval(ctx context.Context, tabID int, convID string
 			}
 			return
 		}
-		if seq != sess.reqSeq {
+		if !(convID == "" && seq == 0) && seq != sess.reqSeq {
 			ch <- aiApprovalDecision{}
 			return
 		}
@@ -745,6 +970,7 @@ func (a *app) refreshAISnapshot(ctx context.Context, snap aiSessionSnapshot) aiS
 		updated = snapshotFromTab(t)
 		updated.activeForwards = a.activeForwardsForTab(t.id)
 		updated.servalConfigDir = snap.servalConfigDir
+		updated.globalAIRules = strings.TrimSpace(a.settings.AIRules)
 		if !t.local && t.monitorOpen {
 			updated.monitorStats = t.stats
 		}
@@ -832,7 +1058,14 @@ func (a *app) executeAgentTool(ctx context.Context, convID string, seq uint64, s
 
 func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uint64, snap aiSessionSnapshot, mode aiPermissionMode, turnState *aiTurnExecState, toolRec *aiToolRecord, tc ai.ToolCall, onProgress func(string)) (string, bool) {
 	if turnState == nil {
-		turnState = &aiTurnExecState{outputStore: ai.NewToolOutputStore(), redact: !a.disableAIRedact.Load()}
+		allowRx, denyRx, redactRx := a.compiledAIRegexes()
+		turnState = &aiTurnExecState{
+			outputStore:  ai.NewToolOutputStore(),
+			redact:       !a.disableAIRedact.Load(),
+			allowRegex:   allowRx,
+			denyRegex:    denyRx,
+			customRedact: redactRx,
+		}
 		defer turnState.close()
 	}
 	snap = a.refreshAISnapshot(ctx, snap)
@@ -945,15 +1178,20 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 		risk := ai.AnalyzeExecCommand(cmd, ai.SafetyOptions{
 			IsWindows:  snap.isLocal && runtime.GOOS == "windows",
 			Production: snap.production,
+			AllowRegex: turnState.allowRegex,
+			DenyRegex:  turnState.denyRegex,
 		})
 		if risk.Level == ai.RiskBlocked {
+			a.recordAIAudit(aiAuditEntry{Host: snap.hostName, Mode: mode.label(), Tool: "ssh_exec", ApprovedBy: "blocked", Summary: cmd, Outcome: "error"})
 			return "命令命中安全禁止规则，已拦截：" + strings.Join(risk.Reasons, "；"), true
 		}
 		dangerous := risk.Level == ai.RiskDangerous
 		allowScope := risk.AllowScope
 		sessionGranted := allowScope != "" && !snap.production && turnState.isAllowedProg(allowScope)
 		needConfirm := dangerous || (!sessionGranted && (mode == aiModeConfirm || (snap.production && risk.Level != ai.RiskReadOnly)))
+		approvedBy := "auto"
 		if needConfirm {
+			approvedBy = "user"
 			reasons := append([]string(nil), risk.Reasons...)
 			if snap.production {
 				reasons = append(reasons, "目标为生产环境主机")
@@ -967,6 +1205,7 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 				return "等待确认已取消", true
 			}
 			if !dec.approved {
+				a.recordAIAudit(aiAuditEntry{Host: snap.hostName, Mode: mode.label(), Tool: "ssh_exec", ApprovedBy: "denied", Summary: cmd, Outcome: "error"})
 				if toolRec != nil {
 					_ = a.runMainSync(ctx, func() { toolRec.Status = toolDenied })
 				}
@@ -1051,13 +1290,26 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 			res, err = snap.client.ExecContextStream(execCtx, remoteCmd, 256<<10, emitChunk)
 		}
 		if err != nil {
+			a.recordAIAudit(aiAuditEntry{Host: snap.hostName, Mode: mode.label(), Tool: "ssh_exec", ApprovedBy: approvedBy, Summary: cmd, Outcome: "error"})
 			partial := formatExecResultWithStore(res, turnState)
+			if detectInteractivePrompt(res.Stdout + "\n" + res.Stderr) {
+				partial += "\n[提示] 检测到命令可能正在等待交互输入（如密码或 [y/N]），请使用 `terminal_insert` 填入交互终端执行。"
+			}
 			if strings.TrimSpace(res.Stdout) != "" || strings.TrimSpace(res.Stderr) != "" {
 				return "命令执行失败：" + err.Error() + "\n[已采集的部分输出]\n" + partial, true
 			}
 			return "命令执行失败：" + err.Error(), true
 		}
-		return formatExecResultWithStore(res, turnState), res.ExitCode != 0
+		outcome := "ok"
+		if res.ExitCode != 0 {
+			outcome = "error"
+		}
+		a.recordAIAudit(aiAuditEntry{Host: snap.hostName, Mode: mode.label(), Tool: "ssh_exec", ApprovedBy: approvedBy, Summary: cmd, Outcome: outcome})
+		formatted := formatExecResultWithStore(res, turnState)
+		if detectInteractivePrompt(res.Stdout + "\n" + res.Stderr) {
+			formatted += "\n[提示] 检测到命令可能正在等待交互输入，建议改用 `terminal_insert` 填入交互终端。"
+		}
+		return formatted, res.ExitCode != 0
 
 	case "sftp_list":
 		if !snap.hasTab || !snap.connected {
@@ -1282,8 +1534,10 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 		}
 
 		if err := afs.WriteAtomic(ctx, p, []byte(params.Content), expectExists, expectSize, expectUnix, fileMode); err != nil {
+			a.recordAIAudit(aiAuditEntry{Host: snap.hostName, Mode: mode.label(), Tool: "sftp_write", ApprovedBy: "user", Summary: p, Outcome: "error"})
 			return fmt.Sprintf("写入%s文件失败：%v", afs.Label(), err), true
 		}
+		a.recordAIAudit(aiAuditEntry{Host: snap.hostName, Mode: mode.label(), Tool: "sftp_write", ApprovedBy: "user", Summary: p, Outcome: "ok"})
 		if toolRec != nil && (!expectExists || before != "" || expectSize == 0) {
 			rb := &aiFileRollback{
 				Path:    p,
@@ -1392,8 +1646,10 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 		}
 
 		if err := afs.WriteAtomic(ctx, p, []byte(after), true, expectSize, expectUnix, 0); err != nil {
+			a.recordAIAudit(aiAuditEntry{Host: snap.hostName, Mode: mode.label(), Tool: "sftp_edit", ApprovedBy: "user", Summary: p, Outcome: "error"})
 			return fmt.Sprintf("保存%s文件失败：%v", afs.Label(), err), true
 		}
+		a.recordAIAudit(aiAuditEntry{Host: snap.hostName, Mode: mode.label(), Tool: "sftp_edit", ApprovedBy: "user", Summary: p, Outcome: "ok"})
 		if toolRec != nil {
 			rb := &aiFileRollback{
 				Path:    p,
@@ -1529,7 +1785,164 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 		}
 		return "已将命令安全填入终端输入区（未按回车执行）：" + cmd, false
 
+	case "exec_start":
+		var params struct {
+			Command    string `json:"command"`
+			Reason     string `json:"reason"`
+			TimeoutSec int    `json:"timeout_sec"`
+		}
+		if err := json.Unmarshal([]byte(tc.Function.Arguments), &params); err != nil {
+			return "参数解析失败：" + err.Error(), true
+		}
+		cmd := strings.TrimSpace(params.Command)
+		if cmd == "" {
+			return "command 不能为空", true
+		}
+		if !snap.hasTab || !snap.connected || snap.protocol == hosts.ProtocolTelnet || snap.protocol == hosts.ProtocolSerial {
+			return "当前会话不支持后台异步任务。", true
+		}
+		if mode == aiModeObserver {
+			return "当前权限模式为「只读观察」，已阻止启动后台任务。", true
+		}
+		if localCmdTargetsServalVault(snap, cmd) {
+			return "出于安全策略，禁止 AI 访问 Serval 配置与加密保险库目录。", true
+		}
+		risk := ai.AnalyzeExecCommand(cmd, ai.SafetyOptions{
+			IsWindows:  snap.isLocal && runtime.GOOS == "windows",
+			Production: snap.production,
+			AllowRegex: turnState.allowRegex,
+			DenyRegex:  turnState.denyRegex,
+		})
+		if risk.Level == ai.RiskBlocked {
+			a.recordAIAudit(aiAuditEntry{Host: snap.hostName, Mode: mode.label(), Tool: "exec_start", ApprovedBy: "blocked", Summary: cmd, Outcome: "error"})
+			return "命令命中安全禁止规则，已拦截：" + strings.Join(risk.Reasons, "；"), true
+		}
+		dangerous := risk.Level == ai.RiskDangerous
+		needConfirm := dangerous || mode == aiModeConfirm || (snap.production && risk.Level != ai.RiskReadOnly)
+		approvedBy := "auto"
+		if needConfirm {
+			approvedBy = "user"
+			dec, err := a.requestAgentApproval(ctx, snap.tabID, convID, seq, toolRec, approvalExec, cmd, params.Reason, snap.hostName, "", "", "", dangerous, snap.production, risk.Reasons...)
+			if err != nil || !dec.approved {
+				a.recordAIAudit(aiAuditEntry{Host: snap.hostName, Mode: mode.label(), Tool: "exec_start", ApprovedBy: "denied", Summary: cmd, Outcome: "error"})
+				return "已取消启动后台任务。", true
+			}
+			if edited := strings.TrimSpace(dec.editedCmd); edited != "" {
+				cmd = edited
+			}
+		}
+		timeout := time.Duration(params.TimeoutSec) * time.Second
+		jobID, err := a.startBackgroundJob(snap, cmd, timeout)
+		if err != nil {
+			a.recordAIAudit(aiAuditEntry{Host: snap.hostName, Mode: mode.label(), Tool: "exec_start", ApprovedBy: approvedBy, Summary: cmd, Outcome: "error"})
+			return "启动后台任务失败：" + err.Error(), true
+		}
+		a.recordAIAudit(aiAuditEntry{Host: snap.hostName, Mode: mode.label(), Tool: "exec_start", ApprovedBy: approvedBy, Summary: cmd, Outcome: "ok"})
+		return fmt.Sprintf("已启动后台任务 job_id=%s，可使用 exec_poll 轮询输出或 exec_stop 中止。", jobID), false
+
+	case "exec_poll":
+		var params struct {
+			JobID      string `json:"job_id"`
+			OffsetLine int    `json:"offset_line"`
+			LimitLines int    `json:"limit_lines"`
+		}
+		if err := json.Unmarshal([]byte(tc.Function.Arguments), &params); err != nil {
+			return "参数解析失败：" + err.Error(), true
+		}
+		return a.pollBackgroundJob(params.JobID, params.OffsetLine, params.LimitLines, turnState.redact)
+
+	case "exec_stop":
+		var params struct {
+			JobID string `json:"job_id"`
+		}
+		if err := json.Unmarshal([]byte(tc.Function.Arguments), &params); err != nil {
+			return "参数解析失败：" + err.Error(), true
+		}
+		return a.stopBackgroundJob(params.JobID)
+
+	case "sftp_grep":
+		var params struct {
+			Path       string `json:"path"`
+			Pattern    string `json:"pattern"`
+			MaxResults int    `json:"max_results"`
+		}
+		if err := json.Unmarshal([]byte(tc.Function.Arguments), &params); err != nil {
+			return "参数解析失败：" + err.Error(), true
+		}
+		if strings.TrimSpace(params.Pattern) == "" {
+			return "pattern 不能为空", true
+		}
+		if !snap.hasTab || !snap.connected || snap.protocol == hosts.ProtocolTelnet || snap.protocol == hosts.ProtocolSerial {
+			return "当前会话不支持文件内容检索。", true
+		}
+		maxRes := params.MaxResults
+		if maxRes <= 0 || maxRes > 200 {
+			maxRes = 50
+		}
+		return a.execAgentSFTPGrep(ctx, convID, seq, snap, turnState, toolRec, params.Path, params.Pattern, maxRes)
+
+	case "sftp_find":
+		var params struct {
+			Path       string `json:"path"`
+			Pattern    string `json:"pattern"`
+			MaxResults int    `json:"max_results"`
+		}
+		if err := json.Unmarshal([]byte(tc.Function.Arguments), &params); err != nil {
+			return "参数解析失败：" + err.Error(), true
+		}
+		if strings.TrimSpace(params.Pattern) == "" {
+			return "pattern 不能为空", true
+		}
+		if !snap.hasTab || !snap.connected || snap.protocol == hosts.ProtocolTelnet || snap.protocol == hosts.ProtocolSerial {
+			return "当前会话不支持文件查找。", true
+		}
+		maxRes := params.MaxResults
+		if maxRes <= 0 || maxRes > 200 {
+			maxRes = 50
+		}
+		return a.execAgentSFTPFind(ctx, snap, turnState, params.Path, params.Pattern, maxRes)
+
+	case "forward_list":
+		return a.execAgentForwardList(ctx, snap)
+
+	case "forward_create":
+		return a.execAgentForwardCreate(ctx, convID, seq, snap, mode, toolRec, tc.Function.Arguments)
+
+	case "sessions_list":
+		return a.execAgentSessionsList(ctx)
+
+	case "session_read":
+		var params struct {
+			TabID int `json:"tab_id"`
+			Lines int `json:"lines"`
+		}
+		if err := json.Unmarshal([]byte(tc.Function.Arguments), &params); err != nil {
+			return "参数解析失败：" + err.Error(), true
+		}
+		return a.execAgentSessionRead(ctx, turnState, params.TabID, params.Lines)
+
+	case "multi_host_exec":
+		return a.execAgentMultiHostExec(ctx, convID, seq, snap, mode, turnState, toolRec, tc.Function.Arguments)
+
 	default:
+		if ext, ok := a.findExternalMCPTool(tc.Function.Name); ok {
+			if mode == aiModeObserver {
+				return "当前权限模式为「只读观察」，已阻止调用外部 MCP 工具。", true
+			}
+			dec, err := a.requestAgentApproval(ctx, snap.tabID, convID, seq, toolRec, approvalExec, tc.Function.Name+" "+tc.Function.Arguments, "调用外部 MCP 工具 ("+ext.Server.Name+")", ext.Server.Name, "", "", "", false, snap.production)
+			if err != nil || !dec.approved {
+				a.recordAIAudit(aiAuditEntry{Source: "mcp", Host: snap.hostName, Mode: mode.label(), Tool: tc.Function.Name, ApprovedBy: "denied", Summary: tc.Function.Arguments, Outcome: "error"})
+				return "用户拒绝调用外部 MCP 工具。", true
+			}
+			out, isErr := aimcp.CallTool(ctx, ext.Server, ext.Spec.Name, json.RawMessage(tc.Function.Arguments))
+			outcome := "ok"
+			if isErr {
+				outcome = "error"
+			}
+			a.recordAIAudit(aiAuditEntry{Source: "mcp", Host: snap.hostName, Mode: mode.label(), Tool: tc.Function.Name, ApprovedBy: "user", Summary: tc.Function.Arguments, Outcome: outcome})
+			redacted, _ := turnState.maybeRedactCount(out)
+			return ai.WrapUntrustedOutput("mcp:"+tc.Function.Name, redacted), isErr
+		}
 		return "未知工具：" + tc.Function.Name, true
 	}
 }

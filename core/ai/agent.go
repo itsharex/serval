@@ -62,12 +62,13 @@ func (u *Usage) Add(other Usage) {
 }
 
 type streamChatRequest struct {
-	Model         string           `json:"model"`
-	Messages      []Message        `json:"messages"`
-	Tools         []ToolDefinition `json:"tools,omitempty"`
-	Temperature   float32          `json:"temperature,omitempty"`
-	Stream        bool             `json:"stream"`
-	StreamOptions *streamOptions   `json:"stream_options,omitempty"`
+	Model           string           `json:"model"`
+	Messages        []Message        `json:"messages"`
+	Tools           []ToolDefinition `json:"tools,omitempty"`
+	Temperature     float32          `json:"temperature,omitempty"`
+	ReasoningEffort string           `json:"reasoning_effort,omitempty"`
+	Stream          bool             `json:"stream"`
+	StreamOptions   *streamOptions   `json:"stream_options,omitempty"`
 }
 
 type streamOptions struct {
@@ -477,10 +478,11 @@ func (c *Client) streamChatWithRetry(ctx context.Context, messages []Message, to
 func (c *Client) doStreamChat(ctx context.Context, messages []Message, tools []ToolDefinition, includeUsage bool, onProgress func(StreamProgress)) (*StreamResult, int, error) {
 	// 不强行传入 temperature，避免 gpt-5*/o3/o4 等仅接受默认采样参数的模型返回 HTTP 400。
 	reqPayload := streamChatRequest{
-		Model:    c.model,
-		Messages: messages,
-		Tools:    tools,
-		Stream:   true,
+		Model:           c.model,
+		Messages:        messages,
+		Tools:           tools,
+		ReasoningEffort: c.reasoningEffort,
+		Stream:          true,
 	}
 	if includeUsage {
 		reqPayload.StreamOptions = &streamOptions{IncludeUsage: true}
@@ -503,6 +505,7 @@ func (c *Client) doStreamChat(ctx context.Context, messages []Message, tools []T
 	if c.apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+c.apiKey)
 	}
+	c.applyCustomHeaders(req)
 
 	resp, err := c.streamHTTPClient().Do(req)
 	if err != nil {
@@ -1364,11 +1367,33 @@ func (c *Client) doResponses(ctx context.Context, messages []Message, tools []To
 				instParts = append(instParts, s)
 			}
 		case "user":
-			inputItems = append(inputItems, map[string]any{
-				"type":    "message",
-				"role":    "user",
-				"content": m.Content,
-			})
+			if len(m.Images) > 0 {
+				parts := make([]map[string]any, 0, 1+len(m.Images))
+				if m.Content != "" {
+					parts = append(parts, map[string]any{"type": "input_text", "text": m.Content})
+				}
+				for _, img := range m.Images {
+					mt := img.MediaType
+					if mt == "" {
+						mt = "image/png"
+					}
+					parts = append(parts, map[string]any{
+						"type":      "input_image",
+						"image_url": "data:" + mt + ";base64," + img.DataBase64,
+					})
+				}
+				inputItems = append(inputItems, map[string]any{
+					"type":    "message",
+					"role":    "user",
+					"content": parts,
+				})
+			} else {
+				inputItems = append(inputItems, map[string]any{
+					"type":    "message",
+					"role":    "user",
+					"content": m.Content,
+				})
+			}
 		case "assistant":
 			if strings.TrimSpace(m.Content) != "" {
 				inputItems = append(inputItems, map[string]any{
@@ -1432,6 +1457,7 @@ func (c *Client) doResponses(ctx context.Context, messages []Message, tools []To
 	if c.apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+c.apiKey)
 	}
+	c.applyCustomHeaders(req)
 
 	hc := c.httpClient
 	if stream {

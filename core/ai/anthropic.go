@@ -39,9 +39,16 @@ type anthropicCacheControl struct {
 	Type string `json:"type"`
 }
 
+type anthropicImageSource struct {
+	Type      string `json:"type"`
+	MediaType string `json:"media_type"`
+	Data      string `json:"data"`
+}
+
 type anthropicContentBlock struct {
 	Type         string                 `json:"type"`
 	Text         string                 `json:"text,omitempty"`
+	Source       *anthropicImageSource  `json:"source,omitempty"`
 	Thinking     string                 `json:"thinking,omitempty"`
 	Signature    string                 `json:"signature,omitempty"`
 	ID           string                 `json:"id,omitempty"`
@@ -122,14 +129,30 @@ func buildAnthropicPayload(model string, messages []Message, tools []ToolDefinit
 				})
 			}
 		case "user":
+			for _, img := range m.Images {
+				mt := img.MediaType
+				if mt == "" {
+					mt = "image/png"
+				}
+				appendToRole("user", anthropicContentBlock{
+					Type: "image",
+					Source: &anthropicImageSource{
+						Type:      "base64",
+						MediaType: mt,
+						Data:      img.DataBase64,
+					},
+				})
+			}
 			txt := m.Content
-			if txt == "" {
+			if txt == "" && len(m.Images) == 0 {
 				txt = " "
 			}
-			appendToRole("user", anthropicContentBlock{
-				Type: "text",
-				Text: txt,
-			})
+			if txt != "" {
+				appendToRole("user", anthropicContentBlock{
+					Type: "text",
+					Text: txt,
+				})
+			}
 		case "assistant":
 			var blocks []anthropicContentBlock
 			if len(m.ReasoningDetails) > 0 {
@@ -237,6 +260,7 @@ func (c *Client) setAnthropicHeaders(req *http.Request) {
 	if c.apiKey != "" {
 		req.Header.Set("x-api-key", c.apiKey)
 	}
+	c.applyCustomHeaders(req)
 }
 
 func (c *Client) doAnthropicStream(ctx context.Context, messages []Message, tools []ToolDefinition, onProgress func(StreamProgress)) (*StreamResult, error) {
