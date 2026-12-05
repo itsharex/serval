@@ -206,6 +206,7 @@ type app struct {
 	update         updateModel
 	// lastCopiedText 记录最近一次从终端复制的文字，供 AI 报错分析直接引用。
 	lastCopiedText string
+	lastCopiedAt   time.Time
 	restore        restorePanel
 	setup          setupSheet
 	unlock         unlockState
@@ -524,6 +525,7 @@ func (a *app) lockVault() {
 	a.filesActiveTabID = 0
 	a.lastDrawer = ""
 	a.lastCopiedText = ""
+	a.lastCopiedAt = time.Time{}
 	if a.probeCancel != nil {
 		a.probeCancel()
 		a.probeCancel = nil
@@ -1483,6 +1485,7 @@ func (a *app) createTerminal(t *tab, p *pane, conn shellConn, shell *sshconn.She
 			a.post(func() {
 				if strings.TrimSpace(text) != "" {
 					a.lastCopiedText = text
+					a.lastCopiedAt = time.Now()
 				}
 				a.copied(by)
 			})

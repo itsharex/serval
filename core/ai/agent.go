@@ -367,27 +367,48 @@ func (t *idleTimeoutReader) Stop() {
 	}
 }
 
-func isRetryableStreamError(err error) bool {
+func isRetryableStreamError(err error) (bool, time.Duration) {
 	if err == nil || errors.Is(err, context.Canceled) {
-		return false
+		return false, 0
 	}
-	return errors.Is(err, ErrStreamInterrupted)
+	if errors.Is(err, ErrStreamInterrupted) {
+		return true, 0
+	}
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		switch apiErr.StatusCode {
+		case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout, 529:
+			return true, apiErr.RetryAfter
+		}
+	}
+	return false, 0
 }
 
 // StreamChat 发起支持流式 SSE、推理思考与工具调用的 Chat Completions 请求。
 // 若兼容性端点返回非流式 JSON 或仅支持 OpenAI Responses API，会自动平滑回退。
-func (c *Client) retryStream(ctx context.Context, emittedAny *atomic.Bool, fn func() (*StreamResult, int, error)) (*StreamResult, int, error) {
-	backoffs := []time.Duration{300 * time.Millisecond, 900 * time.Millisecond}
+func (c *Client) retryStream(ctx context.Context, emittedAny *atomic.Bool, onRetry func(attempt int, wait time.Duration, err error), fn func() (*StreamResult, int, error)) (*StreamResult, int, error) {
+	backoffs := []time.Duration{800 * time.Millisecond, 2400 * time.Millisecond}
 	var res *StreamResult
 	var status int
 	var err error
 	for attempt := 0; attempt <= len(backoffs); attempt++ {
 		res, status, err = fn()
-		if err == nil || emittedAny.Load() || ctx.Err() != nil || !isRetryableStreamError(err) || attempt == len(backoffs) {
+		if err == nil || emittedAny.Load() || ctx.Err() != nil || attempt == len(backoffs) {
 			break
 		}
+		retryable, hintWait := isRetryableStreamError(err)
+		if !retryable {
+			break
+		}
+		wait := backoffs[attempt]
+		if hintWait > wait {
+			wait = hintWait
+		}
+		if onRetry != nil {
+			onRetry(attempt+1, wait, err)
+		}
 		c.closeIdleConnections()
-		timer := time.NewTimer(backoffs[attempt])
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -399,6 +420,10 @@ func (c *Client) retryStream(ctx context.Context, emittedAny *atomic.Bool, fn fu
 }
 
 func (c *Client) StreamChat(ctx context.Context, messages []Message, tools []ToolDefinition, onProgress func(StreamProgress)) (*StreamResult, error) {
+	return c.streamChatWithRetry(ctx, messages, tools, onProgress, nil)
+}
+
+func (c *Client) streamChatWithRetry(ctx context.Context, messages []Message, tools []ToolDefinition, onProgress func(StreamProgress), onRetry func(attempt int, wait time.Duration, err error)) (*StreamResult, error) {
 	if c.apiKey == "" && !isLocalEndpoint(c.baseURL) {
 		return nil, ErrNoAPIKey
 	}
@@ -418,7 +443,7 @@ func (c *Client) StreamChat(ctx context.Context, messages []Message, tools []Too
 	}
 
 	if c.useAnthropic() {
-		aRes, _, aErr := c.retryStream(ctx, &emittedAny, func() (*StreamResult, int, error) {
+		aRes, _, aErr := c.retryStream(ctx, &emittedAny, onRetry, func() (*StreamResult, int, error) {
 			r, e := c.doAnthropicStream(ctx, messages, tools, wrappedProgress)
 			return r, 0, e
 		})
@@ -427,7 +452,7 @@ func (c *Client) StreamChat(ctx context.Context, messages []Message, tools []Too
 
 	prepared := prepareMessagesForProvider(c.baseURL, c.model, messages)
 
-	res, status, err := c.retryStream(ctx, &emittedAny, func() (*StreamResult, int, error) {
+	res, status, err := c.retryStream(ctx, &emittedAny, onRetry, func() (*StreamResult, int, error) {
 		r, st, e := c.doStreamChat(ctx, prepared, tools, true, wrappedProgress)
 		if e != nil && st == http.StatusBadRequest && !emittedAny.Load() && strings.Contains(strings.ToLower(e.Error()), "stream_options") {
 			// 部分旧版 OpenAI 兼容网关不支持 stream_options，收到相关 400 时回退重试一次。
@@ -437,7 +462,7 @@ func (c *Client) StreamChat(ctx context.Context, messages []Message, tools []Too
 	})
 
 	if err != nil && shouldFallbackToResponses(status, err) {
-		rRes, rStatus, rErr := c.retryStream(ctx, &emittedAny, func() (*StreamResult, int, error) {
+		rRes, rStatus, rErr := c.retryStream(ctx, &emittedAny, onRetry, func() (*StreamResult, int, error) {
 			return c.doResponses(ctx, prepared, tools, true, wrappedProgress)
 		})
 		if rErr == nil {
@@ -487,7 +512,7 @@ func (c *Client) doStreamChat(ctx context.Context, messages []Message, tools []T
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		return nil, resp.StatusCode, parseAPIError(resp.StatusCode, body, c.apiKey)
+		return nil, resp.StatusCode, parseAPIResponseError(resp, body, c.apiKey)
 	}
 
 	idleReader, idleTimedOut := newIdleTimeoutReader(resp.Body, c.streamIdleTimeout, stepCancel)
@@ -918,6 +943,7 @@ const (
 	EventToolDone
 	EventStepDone
 	EventCompacted
+	EventRetrying
 )
 
 // AgentEvent 描述单次 Agent 循环回调给上层的状态变化。
@@ -931,6 +957,7 @@ type AgentEvent struct {
 	ToolOutput      string
 	ToolError       bool
 	CompactedNotice string
+	RetryNotice     string
 	StepUsage       Usage
 	TotalUsage      Usage
 }
@@ -1035,7 +1062,7 @@ func RunAgent(ctx context.Context, cfg AgentRunConfig) (*AgentRunResult, error) 
 		var res *StreamResult
 		var err error
 		for attempt := 0; attempt < 2; attempt++ {
-			res, err = cfg.Client.StreamChat(ctx, msgs, cfg.Tools, func(p StreamProgress) {
+			res, err = cfg.Client.streamChatWithRetry(ctx, msgs, cfg.Tools, func(p StreamProgress) {
 				runningTotal := totalUsage
 				runningTotal.Add(p.Usage)
 				emit(AgentEvent{
@@ -1045,6 +1072,23 @@ func RunAgent(ctx context.Context, cfg AgentRunConfig) (*AgentRunResult, error) 
 					ThinkingSeconds: p.ThinkingSeconds,
 					Content:         p.Content,
 					TotalUsage:      runningTotal,
+				})
+			}, func(retryAttempt int, wait time.Duration, rErr error) {
+				sec := max(int(wait.Round(time.Second).Seconds()), 1)
+				reason := "网络流中断"
+				var apiErr *APIError
+				if errors.As(rErr, &apiErr) {
+					if apiErr.StatusCode == http.StatusTooManyRequests {
+						reason = "服务限流 (429)"
+					} else {
+						reason = fmt.Sprintf("服务繁忙 (%d)", apiErr.StatusCode)
+					}
+				}
+				emit(AgentEvent{
+					Kind:        EventRetrying,
+					Step:        step,
+					RetryNotice: fmt.Sprintf("%s，%ds 后自动第 %d 次重试…", reason, sec, retryAttempt),
+					TotalUsage:  totalUsage,
 				})
 			})
 			if err != nil && attempt == 0 && cfg.EnableCompaction && IsContextOverflowError(err) && ctx.Err() == nil {
@@ -1401,7 +1445,7 @@ func (c *Client) doResponses(ctx context.Context, messages []Message, tools []To
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		return nil, resp.StatusCode, parseAPIError(resp.StatusCode, body, c.apiKey)
+		return nil, resp.StatusCode, parseAPIResponseError(resp, body, c.apiKey)
 	}
 
 	var bodyReader io.Reader = resp.Body

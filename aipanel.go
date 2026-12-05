@@ -34,14 +34,15 @@ const (
 )
 
 type aiToolRecord struct {
-	ID        string
-	Name      string
-	Summary   string
-	Args      string
-	Output    string
-	Status    aiToolStatus
-	Expanded  bool
-	StartedAt time.Time
+	ID            string
+	Name          string
+	Summary       string
+	Args          string
+	Output        string
+	Status        aiToolStatus
+	Expanded      bool
+	RedactedCount int
+	StartedAt     time.Time
 }
 
 type aiStepRecord struct {
@@ -68,6 +69,7 @@ type aiTurn struct {
 	historyStart    int
 	reachedMax      bool
 	compactedNotice string
+	retryNotice     string
 
 	// 兼容字段：从最终回答同步提取的主解释与可执行命令块
 	explanation string
@@ -86,23 +88,26 @@ type aiApprovalDecision struct {
 	approved     bool
 	editedCmd    string
 	allowSession bool
+	feedback     string
 }
 
 type aiApproval struct {
-	seq        uint64
-	tool       *aiToolRecord
-	kind       aiApprovalKind
-	command    string
-	reason     string
-	target     string
-	diff       string
-	filePath   string
-	baseProg   string
-	editing    bool
-	dangerous  bool
-	production bool
-	answer     chan aiApprovalDecision
-	scroll     ui.ScrollState
+	seq             uint64
+	tool            *aiToolRecord
+	kind            aiApprovalKind
+	command         string
+	reason          string
+	target          string
+	diff            string
+	filePath        string
+	baseProg        string
+	editing         bool
+	dangerous       bool
+	production      bool
+	riskReasons     []string
+	suspiciousChars bool
+	answer          chan aiApprovalDecision
+	scroll          ui.ScrollState
 }
 
 type aiPlanStatus string
@@ -1077,11 +1082,14 @@ func (a *app) openAIExplain(errorText string) {
 	}
 }
 
-// openAIExplainFromActivePane 从最近复制内容或当前活动终端屏幕提取报错文本并启动分析。
+// openAIExplainFromActivePane 从最近 15 秒内复制的内容或当前活动终端屏幕提取报错文本并启动分析。
 func (a *app) openAIExplainFromActivePane() {
-	text := strings.TrimSpace(a.lastCopiedText)
+	var text string
+	if !a.lastCopiedAt.IsZero() && time.Since(a.lastCopiedAt) <= 15*time.Second {
+		text = strings.TrimSpace(a.lastCopiedText)
+	}
 	if text == "" {
-		text = a.captureActiveTerminalTail(60)
+		text = a.captureActiveTerminalTail(80)
 	}
 	a.openAIExplain(text)
 }
@@ -1246,7 +1254,11 @@ func (a *app) startAgentRunAt(displayQuery, promptText string, attached []string
 	}
 
 	client := a.aiClient()
-	ctx, cancel := context.WithCancel(context.Background())
+	parentCtx := a.vaultCtx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	ctx, cancel := context.WithCancel(parentCtx)
 
 	a.ai.reqSeq++
 	seq := a.ai.reqSeq
@@ -1405,10 +1417,22 @@ func (a *app) startAgentRunAt(displayQuery, promptText string, attached []string
 							}
 						})
 					})
+				case ai.EventRetrying:
+					notice := ev.RetryNotice
+					a.post(func() {
+						updateConv(func(c *aiConversation) {
+							if turnIdx < len(c.Turns) {
+								c.Turns[turnIdx].retryNotice = notice
+							}
+						})
+					})
 				case ai.EventStepStart:
 					stepNum := ev.Step
 					a.post(func() {
 						updateConv(func(c *aiConversation) {
+							if turnIdx < len(c.Turns) {
+								c.Turns[turnIdx].retryNotice = ""
+							}
 							_ = ensureStep(c, stepNum)
 						})
 					})
@@ -2393,6 +2417,9 @@ func (a *app) renderAITurn(c *ui.Context, colors design.Colors, turnIdx int, tur
 				activeApproval = a.ai.pendingApproval
 			}
 			phase, kind := aiTurnActivityStatus(turn, activeApproval)
+			if turn.retryNotice != "" && activeApproval == nil {
+				phase = turn.retryNotice
+			}
 			ui.Row(c.Key(fmt.Sprintf("aiTurnStatus:%d", turnIdx))).Padding(7, 10).Gap(8).AlignItems(ui.Center).
 				Radius(design.RadiusRow).Background(t.Accent.Alpha(0.08)).Border(1, t.Accent.Alpha(0.22)).Children(func() {
 				switch kind {
@@ -2947,6 +2974,16 @@ func (a *app) aiApprovalCard(c *ui.Context, colors design.Colors, ap *aiApproval
 		if ap.reason != "" {
 			ui.Text(c, ap.reason).FontSize(design.TextSmall).TextColor(t.TextMuted)
 		}
+		if len(ap.riskReasons) > 0 || ap.suspiciousChars {
+			ui.Row(c).Gap(4).Wrap().Children(func() {
+				if ap.suspiciousChars {
+					chip(c, "含隐藏控制字符", colors.Danger, colors.DangerSoft)
+				}
+				for _, rr := range ap.riskReasons {
+					chip(c, rr, colors.Danger, colors.DangerSoft)
+				}
+			})
+		}
 		if ap.filePath != "" {
 			ui.Text(c, ap.filePath).FontSize(design.TextSmall - 0.5).Font(design.FontTerminal).TextColor(t.Accent).SingleLine().Ellipsis("…")
 		}
@@ -2981,7 +3018,11 @@ func (a *app) aiApprovalCard(c *ui.Context, colors design.Colors, ap *aiApproval
 								}
 							})
 						default:
-							ui.Text(c, ap.command).FontSize(design.TextSmall).Font(design.FontTerminal).Selectable()
+							displayCmd := ap.command
+							if esc, susp := ai.EscapeSuspiciousForDisplay(ap.command); susp {
+								displayCmd = esc
+							}
+							ui.Text(c, displayCmd).FontSize(design.TextSmall).Font(design.FontTerminal).Selectable()
 						}
 					})
 				})

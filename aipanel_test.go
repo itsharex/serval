@@ -1407,7 +1407,7 @@ func TestAIInPlaceRetryCopyAnswerAndNonShellCodeBlock(t *testing.T) {
 			return
 		}
 		if failFirst.Swap(false) {
-			http.Error(w, `{"error":{"message":"temporary upstream error"}}`, http.StatusBadGateway)
+			http.Error(w, `{"error":{"message":"temporary upstream error"}}`, http.StatusInternalServerError)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -2585,5 +2585,92 @@ func TestCachedMarkdownParsingConsistent(t *testing.T) {
 	i2 := cachedParseInlineMarkdown("这是 **加粗** 和 `code`")
 	if len(i1) != len(i2) || len(i1) == 0 {
 		t.Fatalf("行内 Markdown 缓存结果不一致: %+v vs %+v", i1, i2)
+	}
+}
+
+
+func TestAISecurityVaultBlockSensitiveReadAndFreshCopyExplain(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{
+				"message": map[string]any{"role": "assistant", "content": "done"},
+			}},
+		})
+	}))
+	defer ts.Close()
+
+	h := newHarness(t)
+	h.a.settings.AIBaseURL = ts.URL
+	h.a.settings.AIModel = "gpt-4o"
+	h.a.setAIKey("test-sk")
+	h.a.openLocalTerminal()
+
+	// 1. 验证过期剪贴板（>15s）不会在 ⌘E 时误替代终端当前输出，新鲜剪贴板才会触发分析
+	h.a.lastCopiedText = "OLD_STALE_CLIPBOARD"
+	h.a.lastCopiedAt = time.Now().Add(-2 * time.Minute)
+	h.a.openAIExplainFromActivePane()
+	if strings.Contains(h.a.ai.contextError, "OLD_STALE_CLIPBOARD") {
+		t.Fatalf("expected stale clipboard not to be used")
+	}
+	h.a.lastCopiedText = "FRESH_ERROR_LINE"
+	h.a.lastCopiedAt = time.Now()
+	h.a.openAIExplainFromActivePane()
+
+	h.pump("等待完成", func() bool {
+		return !h.a.ai.loading && len(h.a.ai.turns) > 0 && !h.a.ai.turns[0].running
+	})
+
+	// 2. 验证直接调用 sftp_read 读取保险库目录被硬拒绝（必须在后台 goroutine 中调用以配合 a.post 主线程调度）
+	snap := h.a.captureAISessionSnapshot()
+	type toolRes struct {
+		out   string
+		isErr bool
+	}
+	ch1 := make(chan toolRes, 1)
+	go func() {
+		out, isErr := h.a.executeAgentTool(context.Background(), h.a.ai.convID, h.a.ai.reqSeq, snap, aiModeAuto, nil, ai.ToolCall{
+			ID:       "v1",
+			Type:     "function",
+			Function: ai.ToolCallFunction{Name: "sftp_read", Arguments: fmt.Sprintf(`{"path":%q}`, h.a.vault.Path())},
+		})
+		ch1 <- toolRes{out, isErr}
+	}()
+	var r1 toolRes
+	h.pump("等待 vault 拦截结果", func() bool {
+		select {
+		case r1 = <-ch1:
+			return true
+		default:
+			return false
+		}
+	})
+	if !r1.isErr || !strings.Contains(r1.out, "禁止 AI") {
+		t.Fatalf("expected Serval vault path to be blocked, got isErr=%v out=%q", r1.isErr, r1.out)
+	}
+
+	// 3. 验证只读观察模式下读取敏感文件（.env）被阻止
+	envPath := filepath.Join(t.TempDir(), ".env")
+	_ = os.WriteFile(envPath, []byte("SECRET=123456\n"), 0600)
+	ch2 := make(chan toolRes, 1)
+	go func() {
+		out, isErr := h.a.executeAgentTool(context.Background(), h.a.ai.convID, h.a.ai.reqSeq, snap, aiModeObserver, nil, ai.ToolCall{
+			ID:       "v2",
+			Type:     "function",
+			Function: ai.ToolCallFunction{Name: "sftp_read", Arguments: fmt.Sprintf(`{"path":%q}`, envPath)},
+		})
+		ch2 <- toolRes{out, isErr}
+	}()
+	var r2 toolRes
+	h.pump("等待敏感文件拦截结果", func() bool {
+		select {
+		case r2 = <-ch2:
+			return true
+		default:
+			return false
+		}
+	})
+	if !r2.isErr || !strings.Contains(r2.out, "敏感") {
+		t.Fatalf("expected sensitive .env read to be blocked in observer mode, got isErr=%v out=%q", r2.isErr, r2.out)
 	}
 }

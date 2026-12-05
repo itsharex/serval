@@ -2227,8 +2227,12 @@ func (a *app) fetchAIModels(manual bool) {
 		APIKey:  key,
 		Timeout: 8 * time.Second,
 	})
+	parentCtx := a.vaultCtx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		ctx, cancel := context.WithTimeout(parentCtx, 8*time.Second)
 		models, err := client.ListModels(ctx)
 		cancel()
 		a.post(func() {
@@ -2523,8 +2527,12 @@ func (a *app) renderAIProfileEditor(c *ui.Context, colors design.Colors) {
 			key := p.aiKey
 			manualModel := p.aiManualModel
 			cachedModels := append([]string(nil), p.aiModels...)
+			parentCtx := a.vaultCtx
+			if parentCtx == nil {
+				parentCtx = context.Background()
+			}
 			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				ctx, cancel := context.WithTimeout(parentCtx, 15*time.Second)
 				defer cancel()
 				probeClient := ai.NewClient(ai.Config{
 					BaseURL: baseURL,

@@ -6,17 +6,28 @@ import (
 )
 
 var (
-	rePEMPrivateKey = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
-	reAWSAccessKey  = regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`)
-	reAnthropicKey  = regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_-]{20,}\b`)
-	reOpenAIKey     = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{20,}\b`)
-	reGitHubToken   = regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b`)
-	reGitLabToken   = regexp.MustCompile(`\bglpat-[A-Za-z0-9_-]{20,}\b`)
-	reSlackToken    = regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9-]{10,}\b`)
-	reGoogleAPIKey  = regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}\b`)
-	reAuthHeader    = regexp.MustCompile(`(?i)\b(Authorization\s*:\s*(?:Bearer|Basic)\s+)([^\s"';]+)`)
-	reURLCreds      = regexp.MustCompile(`\b([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)([^/\s@]{3,})(@)`)
-	reSensitiveKV   = regexp.MustCompile(`(?im)\b([A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|API_KEY|APIKEY|ACCESS_KEY|SECRET_KEY|ACCESS_TOKEN|AUTH_TOKEN|PRIVATE_KEY|JWT_SECRET|DB_PASS|REDIS_PASS)[A-Z0-9_]*)\s*([=:])\s*("([^"\r\n]{6,})"|'([^'\r\n]{6,})'|([^\s"'#;,\r\n]{6,}))`)
+	rePEMPrivateKey   = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+	rePGPPrivateKey   = regexp.MustCompile(`(?s)-----BEGIN PGP PRIVATE KEY BLOCK-----.*?-----END PGP PRIVATE KEY BLOCK-----`)
+	reAWSAccessKey    = regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)
+	reAliyunAccessKey = regexp.MustCompile(`\bLTAI[A-Za-z0-9]{12,24}\b`)
+	reTencentKey      = regexp.MustCompile(`\bAKID[A-Za-z0-9]{20,40}\b`)
+	reAnthropicKey    = regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_-]{20,}\b`)
+	reOpenAIKey       = regexp.MustCompile(`\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}\b`)
+	reStripeKey       = regexp.MustCompile(`\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b`)
+	reGitHubToken     = regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b`)
+	reGitLabToken     = regexp.MustCompile(`\bglpat-[A-Za-z0-9_-]{20,}\b`)
+	reNpmToken        = regexp.MustCompile(`\bnpm_[A-Za-z0-9]{20,}\b`)
+	rePyPIToken       = regexp.MustCompile(`\bpypi-[A-Za-z0-9_-]{20,}\b`)
+	reHFToken         = regexp.MustCompile(`\bhf_[A-Za-z0-9]{20,}\b`)
+	reSlackToken      = regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9-]{10,}\b`)
+	reGoogleAPIKey    = regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}\b`)
+	reJWT             = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
+	reAuthHeader      = regexp.MustCompile(`(?i)\b(Authorization\s*:\s*(?:Bearer|Basic|Token)\s+)([^\s"';]+)`)
+	reURLCreds        = regexp.MustCompile(`\b([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)([^/\s@]{3,})(@)`)
+	reKubeCertData    = regexp.MustCompile(`(?im)^(\s*(?:client-key-data|client-certificate-data|token)\s*:\s*)(\S+)$`)
+	reJSONPrivKey     = regexp.MustCompile(`(?i)("(?:private_key|client_secret|secret_key|access_token|refresh_token)"\s*:\s*")([^"\r\n]{8,})(")`)
+	reNetrcPass       = regexp.MustCompile(`(?im)(\bmachine\s+\S+.*?\bpassword\s+)(\S+)`)
+	reSensitiveKV     = regexp.MustCompile(`(?im)\b([A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|API_KEY|APIKEY|ACCESS_KEY|SECRET_KEY|ACCESS_TOKEN|AUTH_TOKEN|REFRESH_TOKEN|PRIVATE_KEY|JWT_SECRET|DB_PASS|REDIS_PASS)[A-Z0-9_]*)\s*([=:])\s*("([^"\r\n]{6,})"|'([^'\r\n]{6,})'|([^\s"'#;,\r\n]{6,}))`)
 )
 
 func isIgnoredSecretValue(v string) bool {
@@ -38,6 +49,11 @@ func isIgnoredSecretValue(v string) bool {
 // RedactSecrets 对发送给模型的文本执行常见私钥、API Token、URL 凭据与敏感键值对脱敏。
 // 返回脱敏后的文本以及替换次数。
 func RedactSecrets(s string) (string, int) {
+	return RedactSecretsWithCustom(s, nil)
+}
+
+// RedactSecretsWithCustom 在内置规则基础上额外应用用户自定义的脱敏正则表达式。
+func RedactSecretsWithCustom(s string, customPatterns []*regexp.Regexp) (string, int) {
 	if s == "" {
 		return "", 0
 	}
@@ -50,13 +66,21 @@ func RedactSecrets(s string) (string, int) {
 	}
 
 	out := replaceAll(rePEMPrivateKey, s, "[已脱敏:PRIVATE_KEY]")
+	out = replaceAll(rePGPPrivateKey, out, "[已脱敏:PGP_KEY]")
 	out = replaceAll(reAWSAccessKey, out, "[已脱敏:AWS_KEY]")
+	out = replaceAll(reAliyunAccessKey, out, "[已脱敏:ALIYUN_KEY]")
+	out = replaceAll(reTencentKey, out, "[已脱敏:TENCENT_KEY]")
 	out = replaceAll(reAnthropicKey, out, "[已脱敏:API_KEY]")
 	out = replaceAll(reOpenAIKey, out, "[已脱敏:API_KEY]")
+	out = replaceAll(reStripeKey, out, "[已脱敏:STRIPE_KEY]")
 	out = replaceAll(reGitHubToken, out, "[已脱敏:GH_TOKEN]")
 	out = replaceAll(reGitLabToken, out, "[已脱敏:GL_TOKEN]")
+	out = replaceAll(reNpmToken, out, "[已脱敏:NPM_TOKEN]")
+	out = replaceAll(rePyPIToken, out, "[已脱敏:PYPI_TOKEN]")
+	out = replaceAll(reHFToken, out, "[已脱敏:HF_TOKEN]")
 	out = replaceAll(reSlackToken, out, "[已脱敏:SLACK_TOKEN]")
 	out = replaceAll(reGoogleAPIKey, out, "[已脱敏:GOOGLE_KEY]")
+	out = replaceAll(reJWT, out, "[已脱敏:JWT]")
 
 	out = reAuthHeader.ReplaceAllStringFunc(out, func(m string) string {
 		sub := reAuthHeader.FindStringSubmatch(m)
@@ -74,6 +98,33 @@ func RedactSecrets(s string) (string, int) {
 		}
 		count++
 		return sub[1] + "[已脱敏]" + sub[3]
+	})
+
+	out = reKubeCertData.ReplaceAllStringFunc(out, func(m string) string {
+		sub := reKubeCertData.FindStringSubmatch(m)
+		if len(sub) != 3 || isIgnoredSecretValue(sub[2]) {
+			return m
+		}
+		count++
+		return sub[1] + "[已脱敏]"
+	})
+
+	out = reJSONPrivKey.ReplaceAllStringFunc(out, func(m string) string {
+		sub := reJSONPrivKey.FindStringSubmatch(m)
+		if len(sub) != 4 || isIgnoredSecretValue(sub[2]) {
+			return m
+		}
+		count++
+		return sub[1] + "[已脱敏]" + sub[3]
+	})
+
+	out = reNetrcPass.ReplaceAllStringFunc(out, func(m string) string {
+		sub := reNetrcPass.FindStringSubmatch(m)
+		if len(sub) != 3 || isIgnoredSecretValue(sub[2]) {
+			return m
+		}
+		count++
+		return sub[1] + "[已脱敏]"
 	})
 
 	out = reSensitiveKV.ReplaceAllStringFunc(out, func(m string) string {
@@ -98,6 +149,13 @@ func RedactSecrets(s string) (string, int) {
 		count++
 		return key + sep + quote + "[已脱敏]" + quote
 	})
+
+	for _, re := range customPatterns {
+		if re == nil {
+			continue
+		}
+		out = replaceAll(re, out, "[已脱敏:自定义]")
+	}
 
 	return out, count
 }

@@ -93,7 +93,7 @@ func execLocalCommandStream(ctx context.Context, command, dir string, maxBytes i
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 
-	err := cmd.Run()
+	err := runLocalShellCommand(ctx, cmd)
 	res := sshconn.ExecResult{
 		Stdout:    stdout.String(),
 		Stderr:    stderr.String(),

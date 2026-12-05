@@ -802,3 +802,38 @@ func TestStreamChatResponsesFallbackRetriesOnStaleEOF(t *testing.T) {
 		t.Fatalf("unexpected /responses retry result: content=%q attempts=%d", res.Content, respAttempts.Load())
 	}
 }
+
+
+func TestRunAgentRetries429WithEvent(t *testing.T) {
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := attempts.Add(1)
+		if n == 1 {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":{"message":"rate limit"}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"recovered"}}]}`))
+	}))
+	defer srv.Close()
+
+	var sawRetry bool
+	client := NewClient(Config{BaseURL: srv.URL, APIKey: "sk-test", Model: "gpt-4o"})
+	res, err := RunAgent(context.Background(), AgentRunConfig{
+		Client:   client,
+		Messages: []Message{{Role: "user", Content: "hi"}},
+		OnEvent: func(ev AgentEvent) {
+			if ev.Kind == EventRetrying && strings.Contains(ev.RetryNotice, "429") {
+				sawRetry = true
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("expected 429 retry to succeed, got %v", err)
+	}
+	if !sawRetry || res.FinalText != "recovered" {
+		t.Fatalf("expected retry event and recovered text, got sawRetry=%v text=%q", sawRetry, res.FinalText)
+	}
+}

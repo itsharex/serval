@@ -271,7 +271,7 @@ func (c *Client) doAnthropicStream(ctx context.Context, messages []Message, tool
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		return nil, parseAPIError(resp.StatusCode, body, c.apiKey)
+		return nil, parseAPIResponseError(resp, body, c.apiKey)
 	}
 
 	idleReader, idleTimedOut := newIdleTimeoutReader(resp.Body, c.streamIdleTimeout, stepCancel)

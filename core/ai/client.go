@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -179,6 +180,7 @@ func isLocalEndpoint(baseURL string) bool {
 type APIError struct {
 	StatusCode int
 	Message    string
+	RetryAfter time.Duration
 }
 
 func (e *APIError) Error() string {
@@ -240,6 +242,33 @@ func extractErrorMessageFromEnvelope(raw json.RawMessage) string {
 		}
 	}
 	return ""
+}
+
+func parseRetryAfterHeader(h http.Header) time.Duration {
+	if h == nil {
+		return 0
+	}
+	raw := strings.TrimSpace(h.Get("Retry-After"))
+	if raw == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(raw); err == nil && secs > 0 {
+		return min(time.Duration(secs)*time.Second, 15*time.Second)
+	}
+	if t, err := http.ParseTime(raw); err == nil {
+		if d := time.Until(t); d > 0 {
+			return min(d, 15*time.Second)
+		}
+	}
+	return 0
+}
+
+func parseAPIResponseError(resp *http.Response, body []byte, secret string) error {
+	err := parseAPIError(resp.StatusCode, body, secret)
+	if apiErr, ok := err.(*APIError); ok {
+		apiErr.RetryAfter = parseRetryAfterHeader(resp.Header)
+	}
+	return err
 }
 
 func parseAPIError(status int, body []byte, secret string) error {

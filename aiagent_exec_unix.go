@@ -19,3 +19,7 @@ func newLocalShellCommand(ctx context.Context, command string) *exec.Cmd {
 	}
 	return cmd
 }
+
+func runLocalShellCommand(_ context.Context, cmd *exec.Cmd) error {
+	return cmd.Run()
+}
