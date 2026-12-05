@@ -106,7 +106,8 @@ flowchart TB
 ### core/engine/ 与 core/ai/ 安全/流式核心
 
 - **`core/engine/`**：无 `mygo` 依赖的后台引擎层，包含远程监控指标解析（`monitor.go`）、缓冲节流会话日志（`sessionlog.go`）与基于保险库的主机信任存储（`trust.go`），便于未来移动端（gomobile）复用与独立竞态测试。
-- **`core/ai/`**：`shell_ast.go` 提供基于 POSIX Shell 抽象语法树的安全分析（支撑 `IsDangerousCommand` / `IsDangerousExecCommand` / `IsReadOnlyProbeCommand` 穿透 `if`/`for`/`while`/子 shell/重定向/ANSI-C 引号）；`sse.go` 统一 OpenAI Chat/Responses 与 Anthropic SSE 流扫描与 30ms 节流。
+- **`core/ai/`**：`safety.go` 基于 `mvdan.cc/sh/v3/syntax`（BSD-3）提供完整 Bash/POSIX AST 安全分析（支撑 `IsDangerousCommand` / `IsDangerousExecCommand` / `IsReadOnlyProbeCommand` 穿透函数、heredoc、`[[ ... ]]`、`if`/`for`/`while`/子 shell/重定向/ANSI-C 引号）；`markdown.go` 基于 `github.com/yuin/goldmark`（MIT）解析 CommonMark + GFM 表格；`diff.go` 基于 `github.com/hexops/gotextdiff`（BSD-3）生成 Myers Unified Diff；`sse.go` 统一 OpenAI Chat/Responses 与 Anthropic SSE 流扫描与 30ms 节流。
+- **`core/serial/`**：基于 `go.bug.st/serial`（BSD-3，纯 Go 无 CGO）提供跨平台串口通信与端口枚举。
 - **质量护城河**：`core/ai`、`core/telnet`、`core/zmodem` 与 `core/vault` 均配有 Go Fuzzing 目标与 CRDT 三方收敛属性测试；`core/vault`、`core/zmodem`、`core/sshconn` 与根包配有吞吐与帧渲染基准测试（`go test -bench=... -benchmem`）。
 
 ### design/

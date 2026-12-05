@@ -7,10 +7,13 @@ tool github.com/egoist/mygo/cmd/mygo
 require (
 	github.com/creack/pty v1.1.24
 	github.com/egoist/mygo v0.11.1
+	github.com/hexops/gotextdiff v1.0.3
 	github.com/pkg/sftp v1.13.13
+	github.com/yuin/goldmark v1.8.7
+	go.bug.st/serial v1.8.0
 	golang.org/x/crypto v0.59.0
 	golang.org/x/net v0.63.0
-	golang.org/x/sys v0.50.0
+	mvdan.cc/sh/v3 v3.15.0
 )
 
 require (
@@ -23,5 +26,6 @@ require (
 	github.com/ulikunitz/xz v0.5.15 // indirect
 	go.digitalxero.dev/rpm v0.3.4 // indirect
 	golang.org/x/image v0.46.0 // indirect
+	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 )

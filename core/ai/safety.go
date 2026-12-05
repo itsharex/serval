@@ -1,30 +1,171 @@
 package ai
 
 import (
+	"bytes"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
+
+	"mvdan.cc/sh/v3/syntax"
 )
 
-// IsDangerousCommand 通过 POSIX Shell AST 解析识别可能造成系统破坏、数据丢失、意外关机或含隐蔽换行的危险命令。
-// 相比简单子串匹配，能区分 `grep reboot log` 等安全查询与真正的高危调用，并能穿透 if/for/while/子shell/命令组。
+func parseBashScript(script string) (*syntax.File, error) {
+	p := syntax.NewParser(syntax.Variant(syntax.LangBash))
+	return p.Parse(strings.NewReader(script), "")
+}
+
+func decodeANSICWord(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			esc := s[i+1]
+			switch esc {
+			case 'n':
+				b.WriteByte('\n')
+				i++
+			case 'r':
+				b.WriteByte('\r')
+				i++
+			case 't':
+				b.WriteByte('\t')
+				i++
+			case '\\', '\'', '"':
+				b.WriteByte(esc)
+				i++
+			case 'x':
+				if i+3 < len(s) {
+					if v, err := strconv.ParseUint(s[i+2:i+4], 16, 8); err == nil {
+						b.WriteByte(byte(v))
+						i += 3
+						continue
+					}
+				}
+				b.WriteByte(esc)
+				i++
+			default:
+				b.WriteByte(esc)
+				i++
+			}
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+func unescapeShellLit(s string) string {
+	if !strings.ContainsRune(s, '\\') {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			b.WriteByte(s[i+1])
+			i++
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+func wordPartToString(part syntax.WordPart) string {
+	switch p := part.(type) {
+	case *syntax.Lit:
+		return unescapeShellLit(p.Value)
+	case *syntax.SglQuoted:
+		if p.Dollar {
+			return decodeANSICWord(p.Value)
+		}
+		return p.Value
+	case *syntax.DblQuoted:
+		var b strings.Builder
+		for _, sub := range p.Parts {
+			b.WriteString(wordPartToString(sub))
+		}
+		return b.String()
+	default:
+		var buf bytes.Buffer
+		_ = syntax.NewPrinter().Print(&buf, part)
+		return buf.String()
+	}
+}
+
+func wordToString(w *syntax.Word) string {
+	if w == nil {
+		return ""
+	}
+	var b strings.Builder
+	for _, part := range w.Parts {
+		b.WriteString(wordPartToString(part))
+	}
+	return b.String()
+}
+
+func wordHasSubst(w *syntax.Word) bool {
+	if w == nil {
+		return false
+	}
+	found := false
+	syntax.Walk(w, func(n syntax.Node) bool {
+		if found {
+			return false
+		}
+		switch n.(type) {
+		case *syntax.CmdSubst, *syntax.ProcSubst, *syntax.ArithmExp:
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
+}
+
+func isDigitsOrDash(s string) bool {
+	if s == "-" {
+		return true
+	}
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isWriteSyntaxRedir(r *syntax.Redirect) bool {
+	if r == nil {
+		return false
+	}
+	switch r.Op {
+	case syntax.RdrOut, syntax.AppOut, syntax.RdrClob, syntax.RdrAll, syntax.AppAll, syntax.RdrInOut:
+		return true
+	case syntax.DplOut:
+		return !isDigitsOrDash(wordToString(r.Word))
+	}
+	return false
+}
+
+// IsDangerousCommand 通过 mvdan.cc/sh/v3/syntax 完整 Bash AST 识别高危命令，
+// 能穿透函数、heredoc、if/for/while/子shell/命令组与引号转义。
 func IsDangerousCommand(cmd string) bool {
 	trimmed := strings.TrimSpace(cmd)
 	if trimmed == "" {
 		return false
 	}
-
-	// 含有换行符的多行指令，粘贴到终端存在首行自动触发执行的风险
 	if strings.ContainsAny(trimmed, "\r\n") {
 		return true
 	}
-
 	return isDangerousScriptAST(trimmed, 0)
 }
 
 // IsDangerousExecCommand 判断 ssh_exec 传入的命令是否高危。
-// 与 IsDangerousCommand 不同，ssh_exec 是非交互执行，不会因粘贴换行自动回车，
-// 因此按 POSIX 语义折叠续行（\\\n -> ""）后使用 Shell AST 对整段脚本（含多行 if/for/while 等结构）做安全检查。
+// 折叠 POSIX 续行（\\\n -> ""）后使用完整 Bash AST 对整段脚本做安全检查。
 func IsDangerousExecCommand(cmd string) bool {
 	trimmed := strings.TrimSpace(cmd)
 	if trimmed == "" {
@@ -39,76 +180,55 @@ func isDangerousScriptAST(script string, depth int) bool {
 	if depth > 16 {
 		return true
 	}
-	// Fork 炸弹
 	if strings.Contains(script, ":(){") && strings.Contains(script, ":|:&") {
 		return true
 	}
 
-	list, _ := ParseShellAST(script)
-	if list == nil {
+	file, _ := parseBashScript(script)
+	if file == nil {
 		return false
 	}
 
 	dangerous := false
-	checkWordSubs := func(w ShellWord) {
-		for _, sub := range w.Substitutions {
-			if isDangerousScriptAST(sub, depth+1) {
-				dangerous = true
-				return
-			}
-		}
-	}
-	checkRedirects := func(redirs []ShellRedirect) {
-		for _, r := range redirs {
-			checkWordSubs(r.Target)
-			if !r.DupFD && isWriteRedirectOp(r.Op) && isDangerousTargetPath(r.Target.Value) {
-				dangerous = true
-			}
-		}
-	}
+	pipeDownstream := map[*syntax.Stmt]bool{}
 
-	WalkShellAST(list, func(node ShellNode, inPipelineAfterFirst bool) bool {
-		if dangerous {
+	syntax.Walk(file, func(node syntax.Node) bool {
+		if dangerous || node == nil {
 			return false
 		}
 		switch n := node.(type) {
-		case SubshellNode:
-			checkRedirects(n.Redirects)
-		case BraceGroupNode:
-			checkRedirects(n.Redirects)
-		case CompoundNode:
-			for _, w := range n.HeaderWords {
-				checkWordSubs(w)
+		case *syntax.BinaryCmd:
+			if n.Op == syntax.Pipe || n.Op == syntax.PipeAll {
+				if n.Y != nil {
+					pipeDownstream[n.Y] = true
+				}
 			}
-			checkRedirects(n.Redirects)
-		case SimpleCommand:
-			for _, a := range n.Assignments {
-				checkWordSubs(a)
+		case *syntax.Stmt:
+			for _, r := range n.Redirs {
+				if isWriteSyntaxRedir(r) && isDangerousTargetPath(wordToString(r.Word)) {
+					dangerous = true
+					return false
+				}
 			}
-			for _, w := range n.Words {
-				checkWordSubs(w)
+			if call, ok := n.Cmd.(*syntax.CallExpr); ok && pipeDownstream[n] {
+				tokens := callExprTokens(call)
+				idx := skipCommandWrappers(tokens)
+				if idx < len(tokens) {
+					prog := normalizeProgName(tokens[idx])
+					if isShellProg(prog) || isInterpreterProg(prog) {
+						dangerous = true
+						return false
+					}
+				}
 			}
-			checkRedirects(n.Redirects)
-			if dangerous {
-				return false
-			}
-			tokens := make([]string, 0, len(n.Assignments)+len(n.Words))
-			for _, a := range n.Assignments {
-				tokens = append(tokens, a.Value)
-			}
-			for _, w := range n.Words {
-				tokens = append(tokens, w.Value)
-			}
+		case *syntax.CallExpr:
+			tokens := callExprTokens(n)
 			idx := skipCommandWrappers(tokens)
 			if idx >= len(tokens) {
 				return true
 			}
 			prog := normalizeProgName(tokens[idx])
 			args := tokens[idx+1:]
-			if inPipelineAfterFirst && (isShellProg(prog) || isInterpreterProg(prog)) {
-				dangerous = true
-				return false
-			}
 			if isShellProg(prog) {
 				if body, ok := extractShellInlineCmd(args); ok && isDangerousScriptAST(body, depth+1) {
 					dangerous = true
@@ -136,16 +256,20 @@ func isDangerousScriptAST(script string, depth int) bool {
 	return dangerous
 }
 
-func isWriteRedirectOp(op string) bool {
-	switch op {
-	case ">", ">>", ">|", "&>", "&>>", "<>":
-		return true
+func callExprTokens(call *syntax.CallExpr) []string {
+	tokens := make([]string, 0, len(call.Assigns)+len(call.Args))
+	for _, a := range call.Assigns {
+		var buf bytes.Buffer
+		_ = syntax.NewPrinter().Print(&buf, a)
+		tokens = append(tokens, buf.String())
 	}
-	return false
+	for _, w := range call.Args {
+		tokens = append(tokens, wordToString(w))
+	}
+	return tokens
 }
 
 // IsReadOnlyProbeCommand 判断命令是否属于纯只读系统探测命令（无文件重定向、无命令/进程替换、无复合控制流且每段均为只读白名单）。
-// 用于在生产环境主机的「自动执行」模式下放行常规只读诊断，同时对写操作/服务变更强制弹窗确认。
 func IsReadOnlyProbeCommand(cmd string) bool {
 	segments, ok := parseSimpleSegmentsAST(cmd)
 	if !ok {
@@ -185,47 +309,62 @@ func parseSimpleSegmentsAST(cmd string) ([][]string, bool) {
 	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n") {
 		return nil, false
 	}
-	list, err := ParseShellAST(trimmed)
-	if err != nil || list == nil || len(list.Items) == 0 {
+	file, err := parseBashScript(trimmed)
+	if err != nil || file == nil || len(file.Stmts) == 0 {
 		return nil, false
 	}
+
 	var out [][]string
-	for _, item := range list.Items {
-		if item.Pipeline == nil || len(item.Pipeline.Commands) == 0 {
-			return nil, false
+	var walkStmt func(st *syntax.Stmt) bool
+	walkStmt = func(st *syntax.Stmt) bool {
+		if st == nil || st.Background || st.Negated || st.Coprocess {
+			return false
 		}
-		for _, node := range item.Pipeline.Commands {
-			sc, ok := node.(SimpleCommand)
-			if !ok {
-				return nil, false
+		for _, r := range st.Redirs {
+			if r.Hdoc != nil || wordHasSubst(r.Word) {
+				return false
 			}
-			for _, r := range sc.Redirects {
-				if len(r.Target.Substitutions) > 0 {
-					return nil, false
-				}
-				if !r.DupFD && isWriteRedirectOp(r.Op) {
-					if !(r.FD == "2" && r.Target.Value == "/dev/null") {
-						return nil, false
-					}
+			if isWriteSyntaxRedir(r) {
+				if !(r.N != nil && r.N.Value == "2" && wordToString(r.Word) == "/dev/null") {
+					return false
 				}
 			}
-			if len(sc.Words) == 0 {
-				return nil, false
+		}
+		switch c := st.Cmd.(type) {
+		case *syntax.CallExpr:
+			if len(c.Args) == 0 {
+				return false
 			}
-			tokens := make([]string, 0, len(sc.Assignments)+len(sc.Words))
-			for _, a := range sc.Assignments {
-				if len(a.Substitutions) > 0 {
-					return nil, false
+			tokens := make([]string, 0, len(c.Assigns)+len(c.Args))
+			for _, a := range c.Assigns {
+				if wordHasSubst(a.Value) {
+					return false
 				}
-				tokens = append(tokens, a.Value)
+				var buf bytes.Buffer
+				_ = syntax.NewPrinter().Print(&buf, a)
+				tokens = append(tokens, buf.String())
 			}
-			for _, w := range sc.Words {
-				if len(w.Substitutions) > 0 {
-					return nil, false
+			for _, w := range c.Args {
+				if wordHasSubst(w) {
+					return false
 				}
-				tokens = append(tokens, w.Value)
+				tokens = append(tokens, wordToString(w))
 			}
 			out = append(out, tokens)
+			return true
+		case *syntax.BinaryCmd:
+			if c.Op != syntax.Pipe && c.Op != syntax.AndStmt && c.Op != syntax.OrStmt {
+				return false
+			}
+			return walkStmt(c.X) && walkStmt(c.Y)
+		default:
+			return false
+		}
+	}
+
+	for _, st := range file.Stmts {
+		if !walkStmt(st) {
+			return nil, false
 		}
 	}
 	if len(out) == 0 {

@@ -5,7 +5,13 @@ package serial
 
 import (
 	"errors"
+	"fmt"
 	"io"
+	"sort"
+	"strconv"
+	"strings"
+
+	gserial "go.bug.st/serial"
 )
 
 var (
@@ -83,7 +89,118 @@ func (p *Port) Close() error {
 	return p.rwc.Close()
 }
 
-// Resize 实现 shellConn 接口。串口为物理物理字符流，无需窗口重置协议。
+// Resize 实现 shellConn 接口。串口为物理字符流，无需窗口重置协议。
 func (p *Port) Resize(cols, rows int) error {
 	return nil
+}
+
+// Open 按给定参数打开本地串口设备，底层由 go.bug.st/serial 跨平台实现（纯 Go，无需 CGO）。
+func Open(cfg Config) (*Port, error) {
+	name := strings.TrimSpace(cfg.Name)
+	if name == "" {
+		return nil, fmt.Errorf("%w: 串口名称不能为空", ErrInvalidConfig)
+	}
+	if cfg.BaudRate == 0 {
+		cfg.BaudRate = 115200
+	}
+	if cfg.BaudRate < 0 {
+		return nil, ErrUnsupportedBaudRate
+	}
+	if cfg.DataBits == 0 {
+		cfg.DataBits = 8
+	}
+	if cfg.DataBits < 5 || cfg.DataBits > 8 {
+		return nil, fmt.Errorf("%w: 数据位必须为 5~8", ErrInvalidConfig)
+	}
+
+	var parity gserial.Parity
+	switch cfg.Parity {
+	case "", ParityNone:
+		parity = gserial.NoParity
+	case ParityOdd:
+		parity = gserial.OddParity
+	case ParityEven:
+		parity = gserial.EvenParity
+	case ParityMark:
+		parity = gserial.MarkParity
+	case ParitySpace:
+		parity = gserial.SpaceParity
+	default:
+		return nil, fmt.Errorf("%w: 不支持的校验位 %q", ErrInvalidConfig, cfg.Parity)
+	}
+
+	var stopBits gserial.StopBits
+	switch cfg.StopBits {
+	case 0, StopBits1:
+		stopBits = gserial.OneStopBit
+	case StopBits1_5:
+		stopBits = gserial.OnePointFiveStopBits
+	case StopBits2:
+		stopBits = gserial.TwoStopBits
+	default:
+		return nil, fmt.Errorf("%w: 不支持的停止位 %d", ErrInvalidConfig, cfg.StopBits)
+	}
+
+	port, err := gserial.Open(name, &gserial.Mode{
+		BaudRate: cfg.BaudRate,
+		DataBits: cfg.DataBits,
+		Parity:   parity,
+		StopBits: stopBits,
+	})
+	if err != nil {
+		return nil, mapSerialError(err)
+	}
+	return &Port{rwc: port}, nil
+}
+
+// ListPorts 枚举当前系统可用串口，按自然序排序返回。
+func ListPorts() []string {
+	ports, err := gserial.GetPortsList()
+	if err != nil || len(ports) == 0 {
+		return nil
+	}
+	sortPortNames(ports)
+	return ports
+}
+
+func sortPortNames(ports []string) {
+	sort.Slice(ports, func(i, j int) bool {
+		ni, okI := parseCOMNumber(ports[i])
+		nj, okJ := parseCOMNumber(ports[j])
+		if okI && okJ && ni != nj {
+			return ni < nj
+		}
+		return ports[i] < ports[j]
+	})
+}
+
+func parseCOMNumber(name string) (int, bool) {
+	up := strings.ToUpper(strings.TrimSpace(name))
+	if !strings.HasPrefix(up, "COM") {
+		return 0, false
+	}
+	n, err := strconv.Atoi(strings.TrimPrefix(up, "COM"))
+	if err != nil {
+		return 0, false
+	}
+	return n, true
+}
+
+func mapSerialError(err error) error {
+	var pe *gserial.PortError
+	if errors.As(err, &pe) {
+		switch pe.Code() {
+		case gserial.PortNotFound:
+			return fmt.Errorf("%w: %v", ErrNotFound, err)
+		case gserial.PermissionDenied:
+			return fmt.Errorf("%w: %v", ErrPermission, err)
+		case gserial.PortBusy:
+			return fmt.Errorf("%w: %v", ErrBusy, err)
+		case gserial.InvalidSpeed:
+			return fmt.Errorf("%w: %v", ErrUnsupportedBaudRate, err)
+		case gserial.InvalidDataBits, gserial.InvalidParity, gserial.InvalidStopBits, gserial.InvalidSerialPort:
+			return fmt.Errorf("%w: %v", ErrInvalidConfig, err)
+		}
+	}
+	return err
 }

@@ -51,4 +51,16 @@ func TestParseMarkdown(t *testing.T) {
 	if len(spans) != 4 || spans[1].Kind != SpanBold || spans[1].Text != "4 vCPU" || spans[3].Kind != SpanCode || spans[3].Text != "free -h" {
 		t.Fatalf("unexpected inline spans: %+v", spans)
 	}
+
+	// CommonMark 行内嵌套反引号与链接边界用例
+	nested := ParseInlineMarkdown("使用 `` echo `uname` `` 或查看 [文档](https://example.com)")
+	var sawNestedCode bool
+	for _, sp := range nested {
+		if sp.Kind == SpanCode && sp.Text == "echo `uname`" {
+			sawNestedCode = true
+		}
+	}
+	if !sawNestedCode {
+		t.Fatalf("expected CommonMark nested backtick code span, got %+v", nested)
+	}
 }

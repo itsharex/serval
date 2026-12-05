@@ -153,4 +153,21 @@ func TestSafetyASTCompoundAndQuotes(t *testing.T) {
 	if !IsReadOnlyProbeCommand("cat /var/log/syslog 2>/dev/null | tail -n 20") {
 		t.Fatal("expected stderr /dev/null redirect in read-only probe to be allowed")
 	}
+
+	// Bash 专有语法（函数、非引号 heredoc 替换、引号 heredoc 字面量、[[ ... ]]）
+	if !IsDangerousCommand("f() { rm -rf /; }; f") {
+		t.Fatal("expected Bash function wrapping rm -rf / to be blocked")
+	}
+	if !IsDangerousExecCommand("cat <<EOF\n$(rm -rf /)\nEOF") {
+		t.Fatal("expected unquoted heredoc command substitution to be blocked")
+	}
+	if IsDangerousExecCommand("cat <<'EOF'\n$(rm -rf /)\nEOF") {
+		t.Fatal("expected single-quoted heredoc literal not to be flagged dangerous")
+	}
+	if !IsDangerousCommand("[[ -f /etc/hosts ]] && rm -rf /") {
+		t.Fatal("expected [[ ... ]] && rm -rf / to be blocked")
+	}
+	if IsReadOnlyProbeCommand("[[ -f /etc/hosts ]] && ls") {
+		t.Fatal("expected [[ ... ]] conditional to be rejected by IsReadOnlyProbeCommand")
+	}
 }

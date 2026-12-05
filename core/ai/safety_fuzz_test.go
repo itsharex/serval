@@ -28,7 +28,7 @@ func FuzzSafetyAST(f *testing.F) {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, cmd string) {
-		_, _ = ParseShellAST(cmd)
+		_, _ = parseBashScript(cmd)
 		d1 := IsDangerousCommand(cmd)
 		d2 := IsDangerousExecCommand(cmd)
 		ro := IsReadOnlyProbeCommand(cmd)

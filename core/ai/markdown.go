@@ -1,7 +1,14 @@
 package ai
 
 import (
+	"bytes"
 	"strings"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/extension"
+	east "github.com/yuin/goldmark/extension/ast"
+	"github.com/yuin/goldmark/text"
 )
 
 // BlockKind 表示解析后的 Markdown 块类型。
@@ -45,279 +52,221 @@ type InlineSpan struct {
 	Text string
 }
 
-// ParseMarkdown 将模型输出的 Markdown 文本解析为结构化块，支持标题、列表、代码块、表格、引用与分割线。
+var mdParser = goldmark.New(goldmark.WithExtensions(extension.Table)).Parser()
+
+// ParseMarkdown 基于 goldmark（CommonMark + GFM Table）将模型输出的 Markdown 文本解析为结构化块。
 func ParseMarkdown(input string) []MarkdownBlock {
-	if strings.TrimSpace(input) == "" {
+	normalized := strings.ReplaceAll(input, "\r\n", "\n")
+	if strings.TrimSpace(normalized) == "" {
 		return nil
 	}
-	lines := strings.Split(strings.ReplaceAll(input, "\r\n", "\n"), "\n")
+	src := []byte(normalized)
+	doc := mdParser.Parse(text.NewReader(src))
+
 	var blocks []MarkdownBlock
-	var paraLines []string
-
-	flushPara := func() {
-		if len(paraLines) == 0 {
-			return
-		}
-		text := strings.TrimSpace(strings.Join(paraLines, "\n"))
-		paraLines = nil
-		if text != "" {
-			blocks = append(blocks, MarkdownBlock{Kind: BlockParagraph, Text: text})
-		}
-	}
-
-	for i := 0; i < len(lines); {
-		line := lines[i]
-		trimmed := strings.TrimSpace(line)
-
-		// 1. 围栏代码块
-		if strings.HasPrefix(trimmed, "```") {
-			flushPara()
-			lang := strings.TrimSpace(strings.TrimPrefix(trimmed, "```"))
-			i++
-			var codeLines []string
-			for i < len(lines) {
-				if strings.HasPrefix(strings.TrimSpace(lines[i]), "```") {
-					i++
-					break
-				}
-				codeLines = append(codeLines, lines[i])
-				i++
+	for child := doc.FirstChild(); child != nil; child = child.NextSibling() {
+		switch n := child.(type) {
+		case *ast.Heading:
+			level := min(max(n.Level, 1), 4)
+			if txt := extractNodeLinesJoined(n, src, " "); txt != "" {
+				blocks = append(blocks, MarkdownBlock{Kind: BlockHeading, Level: level, Text: txt})
 			}
+		case *ast.Paragraph:
+			if txt := extractNodeLinesJoined(n, src, " "); txt != "" {
+				blocks = append(blocks, MarkdownBlock{Kind: BlockParagraph, Text: txt})
+			}
+		case *ast.FencedCodeBlock:
+			code := strings.TrimRight(extractRawLines(n.Lines(), src), "\n")
 			blocks = append(blocks, MarkdownBlock{
 				Kind: BlockCode,
-				Lang: lang,
-				Code: strings.TrimRight(strings.Join(codeLines, "\n"), "\n"),
+				Lang: strings.TrimSpace(string(n.Language(src))),
+				Code: code,
 			})
-			continue
-		}
-
-		// 2. 空行分段
-		if trimmed == "" {
-			flushPara()
-			i++
-			continue
-		}
-
-		// 3. 分割线
-		if isDividerLine(trimmed) {
-			flushPara()
+		case *ast.CodeBlock:
+			code := strings.TrimRight(extractRawLines(n.Lines(), src), "\n")
+			blocks = append(blocks, MarkdownBlock{Kind: BlockCode, Code: code})
+		case *ast.Blockquote:
+			if txt := extractContainerText(n, src); txt != "" {
+				blocks = append(blocks, MarkdownBlock{Kind: BlockQuote, Text: txt})
+			}
+		case *ast.ThematicBreak:
 			blocks = append(blocks, MarkdownBlock{Kind: BlockDivider})
-			i++
-			continue
-		}
-
-		// 4. 标题 (# ~ ####)
-		if level, heading, ok := parseHeadingLine(trimmed); ok {
-			flushPara()
-			blocks = append(blocks, MarkdownBlock{Kind: BlockHeading, Level: level, Text: heading})
-			i++
-			continue
-		}
-
-		// 5. GFM 表格 (表头行 + 分隔行)
-		if i+1 < len(lines) && looksLikeTableRow(trimmed) && isTableSeparator(lines[i+1]) {
-			flushPara()
-			headers := splitTableRow(trimmed)
-			i += 2
+		case *ast.List:
+			var items []string
+			collectListItems(n, src, 0, &items)
+			if len(items) > 0 {
+				blocks = append(blocks, MarkdownBlock{
+					Kind:    BlockList,
+					Ordered: n.IsOrdered(),
+					Items:   items,
+				})
+			}
+		case *east.Table:
+			var headers []string
 			var rows [][]string
-			for i < len(lines) {
-				rTrim := strings.TrimSpace(lines[i])
-				if rTrim == "" || !looksLikeTableRow(rTrim) {
-					break
+			for row := n.FirstChild(); row != nil; row = row.NextSibling() {
+				switch r := row.(type) {
+				case *east.TableHeader:
+					headers = extractTableRow(r, src)
+				case *east.TableRow:
+					rows = append(rows, extractTableRow(r, src))
 				}
-				cells := splitTableRow(rTrim)
-				for len(cells) < len(headers) {
-					cells = append(cells, "")
-				}
-				if len(cells) > len(headers) && len(headers) > 0 {
-					cells = cells[:len(headers)]
-				}
-				rows = append(rows, cells)
-				i++
 			}
-			blocks = append(blocks, MarkdownBlock{
-				Kind:    BlockTable,
-				Headers: headers,
-				Rows:    rows,
-			})
-			continue
-		}
-
-		// 6. 引用块
-		if strings.HasPrefix(trimmed, ">") {
-			flushPara()
-			var quotes []string
-			for i < len(lines) {
-				qTrim := strings.TrimSpace(lines[i])
-				if !strings.HasPrefix(qTrim, ">") {
-					break
-				}
-				quotes = append(quotes, strings.TrimSpace(strings.TrimPrefix(qTrim, ">")))
-				i++
+			if len(headers) > 0 || len(rows) > 0 {
+				blocks = append(blocks, MarkdownBlock{
+					Kind:    BlockTable,
+					Headers: headers,
+					Rows:    rows,
+				})
 			}
-			blocks = append(blocks, MarkdownBlock{
-				Kind: BlockQuote,
-				Text: strings.Join(quotes, "\n"),
-			})
-			continue
 		}
-
-		// 7. 无序/有序列表
-		if ordered, item, ok := parseListItemLine(trimmed); ok {
-			flushPara()
-			items := []string{item}
-			i++
-			for i < len(lines) {
-				nextTrim := strings.TrimSpace(lines[i])
-				if nextTrim == "" {
-					break
-				}
-				nextOrd, nextItem, ok := parseListItemLine(nextTrim)
-				if !ok || nextOrd != ordered {
-					break
-				}
-				items = append(items, nextItem)
-				i++
-			}
-			blocks = append(blocks, MarkdownBlock{
-				Kind:    BlockList,
-				Ordered: ordered,
-				Items:   items,
-			})
-			continue
-		}
-
-		paraLines = append(paraLines, line)
-		i++
 	}
-	flushPara()
 	return blocks
 }
 
-func isDividerLine(s string) bool {
-	if len(s) < 3 {
-		return false
+func extractRawLines(lines *text.Segments, src []byte) string {
+	if lines == nil || lines.Len() == 0 {
+		return ""
 	}
-	ch := s[0]
-	if ch != '-' && ch != '*' && ch != '_' {
-		return false
+	var b strings.Builder
+	for i := 0; i < lines.Len(); i++ {
+		seg := lines.At(i)
+		b.Write(seg.Value(src))
 	}
-	count := 0
-	for i := 0; i < len(s); i++ {
-		if s[i] == ' ' {
-			continue
-		}
-		if s[i] != ch {
-			return false
-		}
-		count++
-	}
-	return count >= 3
+	return b.String()
 }
 
-func parseHeadingLine(s string) (int, string, bool) {
-	level := 0
-	for level < len(s) && s[level] == '#' {
-		level++
+func extractNodeLinesJoined(n ast.Node, src []byte, sep string) string {
+	lines := n.Lines()
+	if lines == nil || lines.Len() == 0 {
+		return ""
 	}
-	if level == 0 || level > 4 || level >= len(s) || s[level] != ' ' {
-		return 0, "", false
+	var parts []string
+	for i := 0; i < lines.Len(); i++ {
+		seg := lines.At(i)
+		part := strings.TrimSpace(string(seg.Value(src)))
+		if part != "" {
+			parts = append(parts, part)
+		}
 	}
-	return level, strings.TrimSpace(s[level+1:]), true
+	return strings.Join(parts, sep)
 }
 
-func parseListItemLine(s string) (ordered bool, text string, ok bool) {
-	if len(s) >= 2 && (s[0] == '-' || s[0] == '*' || s[0] == '+') && s[1] == ' ' {
-		return false, strings.TrimSpace(s[2:]), true
+func extractContainerText(parent ast.Node, src []byte) string {
+	var parts []string
+	for c := parent.FirstChild(); c != nil; c = c.NextSibling() {
+		if txt := extractNodeLinesJoined(c, src, " "); txt != "" {
+			parts = append(parts, txt)
+		} else if sub := extractContainerText(c, src); sub != "" {
+			parts = append(parts, sub)
+		}
 	}
-	dot := strings.IndexByte(s, '.')
-	if dot > 0 && dot <= 3 && dot+1 < len(s) && s[dot+1] == ' ' {
-		for i := 0; i < dot; i++ {
-			if s[i] < '0' || s[i] > '9' {
-				return false, "", false
+	return strings.Join(parts, "\n")
+}
+
+func collectListItems(list *ast.List, src []byte, depth int, out *[]string) {
+	prefix := strings.Repeat("  ", depth)
+	for li := list.FirstChild(); li != nil; li = li.NextSibling() {
+		var itemParts []string
+		for c := li.FirstChild(); c != nil; c = c.NextSibling() {
+			if subList, ok := c.(*ast.List); ok {
+				if len(itemParts) > 0 {
+					*out = append(*out, prefix+strings.Join(itemParts, " "))
+					itemParts = nil
+				}
+				collectListItems(subList, src, depth+1, out)
+				continue
+			}
+			if txt := extractNodeLinesJoined(c, src, " "); txt != "" {
+				itemParts = append(itemParts, txt)
 			}
 		}
-		return true, strings.TrimSpace(s[dot+2:]), true
-	}
-	return false, "", false
-}
-
-func looksLikeTableRow(s string) bool {
-	return strings.Contains(s, "|")
-}
-
-func isTableSeparator(s string) bool {
-	trimmed := strings.TrimSpace(s)
-	if !strings.Contains(trimmed, "|") || !strings.Contains(trimmed, "-") {
-		return false
-	}
-	cells := splitTableRow(trimmed)
-	if len(cells) == 0 {
-		return false
-	}
-	for _, c := range cells {
-		c = strings.TrimSpace(c)
-		c = strings.TrimPrefix(c, ":")
-		c = strings.TrimSuffix(c, ":")
-		if len(c) < 1 {
-			return false
-		}
-		for i := 0; i < len(c); i++ {
-			if c[i] != '-' {
-				return false
-			}
+		if len(itemParts) > 0 {
+			*out = append(*out, prefix+strings.Join(itemParts, " "))
 		}
 	}
-	return true
 }
 
-func splitTableRow(s string) []string {
-	s = strings.TrimSpace(s)
-	s = strings.TrimPrefix(s, "|")
-	s = strings.TrimSuffix(s, "|")
-	parts := strings.Split(s, "|")
-	out := make([]string, len(parts))
-	for i, p := range parts {
-		out[i] = strings.TrimSpace(p)
+func extractTableRow(row ast.Node, src []byte) []string {
+	var cells []string
+	for cell := row.FirstChild(); cell != nil; cell = cell.NextSibling() {
+		cells = append(cells, strings.TrimSpace(extractNodeLinesJoined(cell, src, " ")))
 	}
-	return out
+	return cells
 }
 
-// ParseInlineMarkdown 解析行内 **加粗** 与 `代码` 标记。
+// ParseInlineMarkdown 基于 goldmark 解析行内 **加粗** 与 `代码` 标记。
 func ParseInlineMarkdown(s string) []InlineSpan {
 	if s == "" {
 		return nil
 	}
-	var out []InlineSpan
-	i := 0
-	plainStart := 0
-	flushPlain := func(end int) {
-		if end > plainStart {
-			out = append(out, InlineSpan{Kind: SpanPlain, Text: s[plainStart:end]})
+	src := []byte(s)
+	doc := mdParser.Parse(text.NewReader(src))
+
+	var spans []InlineSpan
+	push := func(kind InlineKind, txt string) {
+		if txt == "" {
+			return
 		}
+		if kind == SpanPlain && len(spans) > 0 && spans[len(spans)-1].Kind == SpanPlain {
+			spans[len(spans)-1].Text += txt
+			return
+		}
+		spans = append(spans, InlineSpan{Kind: kind, Text: txt})
 	}
 
-	for i < len(s) {
-		if s[i] == '`' {
-			if closeIdx := strings.IndexByte(s[i+1:], '`'); closeIdx > 0 {
-				flushPlain(i)
-				out = append(out, InlineSpan{Kind: SpanCode, Text: s[i+1 : i+1+closeIdx]})
-				i = i + 1 + closeIdx + 1
-				plainStart = i
-				continue
-			}
+	_ = ast.Walk(doc, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
 		}
-		if i+1 < len(s) && s[i] == '*' && s[i+1] == '*' {
-			if closeIdx := strings.Index(s[i+2:], "**"); closeIdx > 0 {
-				flushPlain(i)
-				out = append(out, InlineSpan{Kind: SpanBold, Text: s[i+2 : i+2+closeIdx]})
-				i = i + 2 + closeIdx + 2
-				plainStart = i
-				continue
+		switch n := node.(type) {
+		case *ast.CodeSpan:
+			push(SpanCode, string(n.Text(src)))
+			return ast.WalkSkipChildren, nil
+		case *ast.Emphasis:
+			if n.Level == 2 {
+				push(SpanBold, collectPlainInlineText(n, src))
+				return ast.WalkSkipChildren, nil
 			}
+		case *ast.Text:
+			push(SpanPlain, string(n.Segment.Value(src)))
+			if n.SoftLineBreak() {
+				push(SpanPlain, " ")
+			}
+		case *ast.String:
+			push(SpanPlain, string(n.Value))
+		case *ast.AutoLink:
+			push(SpanPlain, string(n.URL(src)))
+			return ast.WalkSkipChildren, nil
 		}
-		i++
+		return ast.WalkContinue, nil
+	})
+
+	if len(spans) == 0 {
+		return []InlineSpan{{Kind: SpanPlain, Text: s}}
 	}
-	flushPlain(len(s))
-	return out
+	return spans
+}
+
+func collectPlainInlineText(node ast.Node, src []byte) string {
+	var buf bytes.Buffer
+	_ = ast.Walk(node, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		switch t := n.(type) {
+		case *ast.CodeSpan:
+			buf.Write(t.Text(src))
+			return ast.WalkSkipChildren, nil
+		case *ast.Text:
+			buf.Write(t.Segment.Value(src))
+			if t.SoftLineBreak() {
+				buf.WriteByte(' ')
+			}
+		case *ast.String:
+			buf.Write(t.Value)
+		}
+		return ast.WalkContinue, nil
+	})
+	return buf.String()
 }
