@@ -159,3 +159,45 @@ func RedactSecretsWithCustom(s string, customPatterns []*regexp.Regexp) (string,
 
 	return out, count
 }
+
+// RedactMessagesWithFunc 使用自定义脱敏函数对消息切片做深拷贝脱敏（覆盖正文、推理与工具参数）。
+func RedactMessagesWithFunc(msgs []Message, fn func(string) (string, int)) ([]Message, int) {
+	if fn == nil || len(msgs) == 0 {
+		return msgs, 0
+	}
+	total := 0
+	out := make([]Message, len(msgs))
+	for i, m := range msgs {
+		if m.Content != "" {
+			c, n := fn(m.Content)
+			m.Content = c
+			total += n
+		}
+		if m.ReasoningContent != "" {
+			r, n := fn(m.ReasoningContent)
+			m.ReasoningContent = r
+			total += n
+		}
+		if len(m.ToolCalls) > 0 {
+			tcs := make([]ToolCall, len(m.ToolCalls))
+			copy(tcs, m.ToolCalls)
+			for j := range tcs {
+				if tcs[j].Function.Arguments != "" {
+					a, n := fn(tcs[j].Function.Arguments)
+					tcs[j].Function.Arguments = a
+					total += n
+				}
+			}
+			m.ToolCalls = tcs
+		}
+		out[i] = m
+	}
+	return out, total
+}
+
+// RedactMessages 使用内置与自定义正则对整组消息做统一出站脱敏。
+func RedactMessages(msgs []Message, customPatterns []*regexp.Regexp) ([]Message, int) {
+	return RedactMessagesWithFunc(msgs, func(s string) (string, int) {
+		return RedactSecretsWithCustom(s, customPatterns)
+	})
+}

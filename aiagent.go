@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -59,31 +60,77 @@ func (m aiPermissionMode) description() string {
 
 // aiSessionSnapshot 在主线程启动 Agent 前抓取当前目标终端/主机的只读快照，避免后台协程直接触碰 app 字段。
 type aiSessionSnapshot struct {
-	tabID           int
-	hasTab          bool
-	isLocal         bool
-	protocol        string // "local", "ssh", "telnet", "serial"
-	connected       bool
-	termAlive       bool
-	hostName        string
-	hostAddr        string
-	hostPort        int
-	hostUser        string
-	distro          string
-	production      bool
-	jumpCount       int
-	jumpChain       []string
-	activeForwards  []string
-	paneCount       int
-	liveUser        string
-	liveDir         string
-	sftpDir         string
-	servalConfigDir string
-	monitorStats    ServerStats
-	hostAIPolicy    string
-	hostAINote      string
-	globalAIRules   string
-	client          *sshconn.Client
+	tabID              int
+	paneID             int
+	paneIndex          int
+	paneClosed         bool
+	hasTab             bool
+	isLocal            bool
+	protocol           string // "local", "ssh", "telnet", "serial"
+	connected          bool
+	termAlive          bool
+	hostName           string
+	hostAddr           string
+	hostPort           int
+	hostUser           string
+	distro             string
+	production         bool
+	jumpCount          int
+	jumpChain          []string
+	activeForwards     []string
+	paneCount          int
+	liveUser           string
+	liveDir            string
+	sftpDir            string
+	servalConfigDir    string
+	monitorStats       ServerStats
+	hostAIPolicy       string
+	hostAINote         string
+	globalAIRules      string
+	minimalTopology    bool
+	liveMode           aiPermissionMode
+	takeover           bool
+	liveSessionAllowed map[string]bool
+	client             *sshconn.Client
+	pinnedClient       *sshconn.Client
+	connectionChanged  bool
+}
+
+func paneLeafIndexAndFind(root *pane, paneID int) (found *pane, index int, total int) {
+	var walk func(n *pane)
+	walk = func(n *pane) {
+		if n == nil {
+			return
+		}
+		if n.first == nil && n.second == nil {
+			total++
+			if paneID > 0 && n.id == paneID {
+				found = n
+				index = total
+			}
+			return
+		}
+		walk(n.first)
+		walk(n.second)
+	}
+	walk(root)
+	return
+}
+
+func isUnknownDisconnectErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	low := strings.ToLower(err.Error())
+	for _, needle := range []string{"eof", "broken pipe", "connection reset", "use of closed network connection", "session closed", "timeout"} {
+		if strings.Contains(low, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *app) activeForwardsForTab(tabID int) []string {
@@ -113,12 +160,24 @@ func (a *app) activeForwardsForTab(tabID int) []string {
 func (a *app) captureAISessionSnapshot() aiSessionSnapshot {
 	cur := a.current()
 	snap := snapshotFromTab(cur)
+	snap.pinnedClient = snap.client
 	if cur != nil {
 		snap.activeForwards = a.activeForwardsForTab(cur.id)
 		if !cur.local && cur.monitorOpen {
 			snap.monitorStats = cur.stats
 		}
+		if sess := a.aiSessionForTab(cur.id); sess != nil {
+			snap.liveMode = sess.mode
+			snap.takeover = sess.takeover
+			if conv := sess.convByID(sess.convID); conv != nil && len(conv.SessionAllowedProgs) > 0 {
+				snap.liveSessionAllowed = maps.Clone(conv.SessionAllowedProgs)
+			}
+		}
 	}
+	if snap.hostAIPolicy == hosts.AIPolicyReadOnly {
+		snap.liveMode = aiModeObserver
+	}
+	snap.minimalTopology = a.local.AIMinimalContext || snap.production
 	if a.vault != nil && a.vault.Path() != "" {
 		snap.servalConfigDir = filepath.Dir(a.vault.Path())
 	}
@@ -130,24 +189,64 @@ func snapshotFromTab(t *tab) aiSessionSnapshot {
 	if t == nil {
 		return aiSessionSnapshot{}
 	}
-	user, dir := paneUserAndDir(t, t.focus)
+	focusID := 0
+	if t.focus != nil {
+		focusID = t.focus.id
+	}
+	return snapshotFromTabPane(t, focusID)
+}
+
+func snapshotFromTabPane(t *tab, pinnedPaneID int) aiSessionSnapshot {
+	if t == nil {
+		return aiSessionSnapshot{}
+	}
+	targetPane := t.focus
+	paneIdx, paneTotal := 0, 0
+	paneClosed := false
+	if t.root != nil {
+		lookupID := pinnedPaneID
+		if lookupID <= 0 && t.focus != nil {
+			lookupID = t.focus.id
+		}
+		found, idx, total := paneLeafIndexAndFind(t.root, lookupID)
+		paneTotal = total
+		if pinnedPaneID > 0 {
+			if found != nil {
+				targetPane = found
+				paneIdx = idx
+			} else {
+				targetPane = nil
+				paneClosed = true
+			}
+		} else {
+			paneIdx = idx
+		}
+	}
+	if paneTotal <= 0 {
+		paneTotal = 1
+	}
+	if paneIdx <= 0 && targetPane != nil {
+		paneIdx = 1
+	}
+	user, dir := paneUserAndDir(t, targetPane)
 	proto := strings.ToLower(strings.TrimSpace(t.host.Protocol))
 	if t.local {
 		proto = "local"
 	} else if proto == "" {
 		proto = hosts.ProtocolSSH
 	}
-	termAlive := t.focus != nil && t.focus.term != nil && !t.focus.ended
+	termAlive := targetPane != nil && targetPane.term != nil && !targetPane.ended
 	connected := t.local || t.client != nil || ((proto == hosts.ProtocolTelnet || proto == hosts.ProtocolSerial) && termAlive)
 	jumps := hosts.SplitJumps(t.host.ProxyJump)
-	panes := 1
-	if t.root != nil {
-		if n := t.root.leaves(); n > 0 {
-			panes = n
-		}
+	actualPaneID := pinnedPaneID
+	if actualPaneID <= 0 && targetPane != nil {
+		actualPaneID = targetPane.id
 	}
 	snap := aiSessionSnapshot{
 		tabID:        t.id,
+		paneID:       actualPaneID,
+		paneIndex:    paneIdx,
+		paneClosed:   paneClosed,
 		hasTab:       true,
 		isLocal:      t.local,
 		protocol:     proto,
@@ -161,7 +260,7 @@ func snapshotFromTab(t *tab) aiSessionSnapshot {
 		production:   t.host.Production,
 		jumpCount:    len(jumps),
 		jumpChain:    jumps,
-		paneCount:    panes,
+		paneCount:    paneTotal,
 		liveUser:     user,
 		liveDir:      dir,
 		sftpDir:      t.dir,
@@ -202,7 +301,7 @@ func agentSystemPrompt(snap aiSessionSnapshot, mode aiPermissionMode) string {
 	b.WriteString("3. 当 `ssh_exec` 或 `sftp_read` 返回结果被截断并附带 `handle_id` 时，可使用 `tool_output_read` 按行号分页或关键词检索完整输出，不要盲目重跑耗时命令。\n")
 	b.WriteString("4. 如果某次工具调用被权限模式拒绝或用户拒绝，尊重该结果并改用只读方法或给出建议命令，不要反复重试被拒命令。\n")
 	b.WriteString("5. 对于需要 3 步及以上的复杂排查、部署或修复任务，先调用 `update_plan` 建立结构化执行计划并在每一步完成后更新状态。\n")
-	b.WriteString("6. 使用清晰的中文 Markdown 总结结果：对比/概览类信息优先使用 Markdown 表格（如 `| 项目 | 配置 |`），关键命令放在 ```bash 代码块中，异常项给出明确建议。\n")
+	b.WriteString("6. 使用清晰的中文 Markdown 总结结果：重要结论需标注证据来源（如 `[窗格 #1 · ssh_exec]`），明确区分「已确认」与「待查」；若执行了配置或服务变更，分别说明「配置已写入」与「服务已恢复」的验证状态；对比/概览类信息优先使用 Markdown 表格，关键命令放在 ```bash 代码块中。\n")
 	if locales.AiSubmit() == "Send" {
 		b.WriteString("   (Language preference: respond to the user in clear English unless the user writes in another language.)\n")
 	}
@@ -237,7 +336,11 @@ func agentSystemPrompt(snap aiSessionSnapshot, mode aiPermissionMode) string {
 		if !snap.connected {
 			state = "未连接"
 		}
-		b.WriteString(fmt.Sprintf("- 目标主机：%s (%s@%s:%d)，状态：%s", snap.hostName, snap.liveUser, snap.hostAddr, port, state))
+		if snap.minimalTopology {
+			b.WriteString(fmt.Sprintf("- 目标主机：%s，状态：%s", snap.hostName, state))
+		} else {
+			b.WriteString(fmt.Sprintf("- 目标主机：%s (%s@%s:%d)，状态：%s", snap.hostName, snap.liveUser, snap.hostAddr, port, state))
+		}
 		if snap.distro != "" {
 			b.WriteString("，系统：" + snap.distro)
 		}
@@ -245,15 +348,17 @@ func agentSystemPrompt(snap aiSessionSnapshot, mode aiPermissionMode) string {
 			b.WriteString("，【生产环境】")
 		}
 		b.WriteString("\n")
-		if len(snap.jumpChain) > 0 {
-			b.WriteString("- 跳板机链路：" + strings.Join(snap.jumpChain, " -> ") + "\n")
-		}
-		if len(snap.activeForwards) > 0 {
-			b.WriteString("- 活动端口转发：" + strings.Join(snap.activeForwards, "; ") + "\n")
+		if !snap.minimalTopology {
+			if len(snap.jumpChain) > 0 {
+				b.WriteString("- 跳板机链路：" + strings.Join(snap.jumpChain, " -> ") + "\n")
+			}
+			if len(snap.activeForwards) > 0 {
+				b.WriteString("- 活动端口转发：" + strings.Join(snap.activeForwards, "; ") + "\n")
+			}
 		}
 	}
-	if snap.paneCount > 1 {
-		b.WriteString(fmt.Sprintf("- 当前标签分屏窗格数：%d\n", snap.paneCount))
+	if snap.paneCount > 1 && snap.paneIndex > 0 {
+		b.WriteString(fmt.Sprintf("- 当前绑定窗格：窗格 #%d（共 %d 个分屏窗格）\n", snap.paneIndex, snap.paneCount))
 	}
 	if snap.liveDir != "" {
 		b.WriteString(fmt.Sprintf("- 当前工作目录：%s\n", snap.liveDir))
@@ -967,10 +1072,23 @@ func (a *app) refreshAISnapshot(ctx context.Context, snap aiSessionSnapshot) aiS
 		if t == nil {
 			return
 		}
-		updated = snapshotFromTab(t)
+		updated = snapshotFromTabPane(t, snap.paneID)
+		updated.pinnedClient = snap.pinnedClient
+		updated.connectionChanged = snap.pinnedClient != nil && updated.client != snap.pinnedClient
 		updated.activeForwards = a.activeForwardsForTab(t.id)
 		updated.servalConfigDir = snap.servalConfigDir
 		updated.globalAIRules = strings.TrimSpace(a.settings.AIRules)
+		updated.minimalTopology = a.local.AIMinimalContext || updated.production
+		if sess := a.aiSessionForTab(t.id); sess != nil {
+			updated.liveMode = sess.mode
+			updated.takeover = sess.takeover
+			if conv := sess.convByID(sess.convID); conv != nil && len(conv.SessionAllowedProgs) > 0 {
+				updated.liveSessionAllowed = maps.Clone(conv.SessionAllowedProgs)
+			}
+		}
+		if updated.hostAIPolicy == hosts.AIPolicyReadOnly {
+			updated.liveMode = aiModeObserver
+		}
 		if !t.local && t.monitorOpen {
 			updated.monitorStats = t.stats
 		}
@@ -1069,6 +1187,12 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 		defer turnState.close()
 	}
 	snap = a.refreshAISnapshot(ctx, snap)
+	if snap.liveMode > mode {
+		mode = snap.liveMode
+	}
+	if snap.hostAIPolicy == hosts.AIPolicyReadOnly {
+		mode = aiModeObserver
+	}
 
 	switch tc.Function.Name {
 	case "host_info":
@@ -1121,17 +1245,33 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 			lines = 200
 		}
 		var text, user, dir string
-		var found bool
+		var found, closed bool
 		if err := a.runMainSync(ctx, func() {
 			t := a.targetTabForSnapshot(snap)
-			if t == nil || t.focus == nil || t.focus.term == nil {
+			if t == nil {
+				return
+			}
+			var targetPane *pane
+			if snap.paneID > 0 && t.root != nil {
+				targetPane, _, _ = paneLeafIndexAndFind(t.root, snap.paneID)
+				if targetPane == nil {
+					closed = true
+					return
+				}
+			} else {
+				targetPane = t.focus
+			}
+			if targetPane == nil || targetPane.term == nil {
 				return
 			}
 			found = true
-			user, dir = paneUserAndDir(t, t.focus)
-			text = captureTermTail(t.focus.term.Text(), lines)
+			user, dir = paneUserAndDir(t, targetPane)
+			text = captureTermTail(targetPane.term.Text(), lines)
 		}); err != nil {
 			return "读取终端超时或已取消", true
+		}
+		if closed {
+			return "已绑定的终端窗格已关闭，操作已中止，避免误读其他分屏窗格。", true
 		}
 		if !found {
 			return "当前没有可用的活动终端窗格。", true
@@ -1168,6 +1308,12 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 		if !snap.isLocal && snap.client == nil {
 			return "当前 SSH 客户端尚未就绪或已断开，无法执行命令。", true
 		}
+		if !snap.isLocal && snap.connectionChanged {
+			return "当前标签页的 SSH 连接已发生变更（重连），为避免在非预期连接上执行操作，请重新发起确认。", true
+		}
+		if snap.takeover {
+			return "用户已人工接管终端，Agent 已暂停派发命令；如需继续请点击「交回 AI」。", true
+		}
 		if mode == aiModeObserver {
 			return "当前权限模式为「只读观察」，已阻止执行命令。如需执行请提示用户切换到「确认执行」或「自动执行」。", true
 		}
@@ -1187,7 +1333,7 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 		}
 		dangerous := risk.Level == ai.RiskDangerous
 		allowScope := risk.AllowScope
-		sessionGranted := allowScope != "" && !snap.production && turnState.isAllowedProg(allowScope)
+		sessionGranted := allowScope != "" && !snap.production && turnState.isAllowedProg(allowScope) && (snap.liveSessionAllowed == nil || snap.liveSessionAllowed[allowScope])
 		needConfirm := dangerous || (!sessionGranted && (mode == aiModeConfirm || (snap.production && risk.Level != ai.RiskReadOnly)))
 		approvedBy := "auto"
 		if needConfirm {
@@ -1215,7 +1361,24 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 				return "用户拒绝执行该命令。", true
 			}
 			if edited := strings.TrimSpace(dec.editedCmd); edited != "" && edited != cmd {
+				if localCmdTargetsServalVault(snap, edited) {
+					a.recordAIAudit(aiAuditEntry{Host: snap.hostName, Mode: mode.label(), Tool: "ssh_exec", ApprovedBy: "blocked", Summary: edited, Outcome: "error"})
+					return "编辑后的命令命中 Serval 配置/保险库保护规则，已拦截。", true
+				}
+				editedRisk := ai.AnalyzeExecCommand(edited, ai.SafetyOptions{
+					IsWindows:  snap.isLocal && runtime.GOOS == "windows",
+					Production: snap.production,
+					AllowRegex: turnState.allowRegex,
+					DenyRegex:  turnState.denyRegex,
+				})
+				if editedRisk.Level == ai.RiskBlocked {
+					a.recordAIAudit(aiAuditEntry{Host: snap.hostName, Mode: mode.label(), Tool: "ssh_exec", ApprovedBy: "blocked", Summary: edited, Outcome: "error"})
+					return "编辑后的命令命中安全禁止规则，已拦截：" + strings.Join(editedRisk.Reasons, "；"), true
+				}
+				wasDangerous := dangerous
 				cmd = edited
+				allowScope = editedRisk.AllowScope
+				dangerous = editedRisk.Level == ai.RiskDangerous
 				if toolRec != nil {
 					_ = a.runMainSync(ctx, func() {
 						toolRec.Summary = "$ " + cmd
@@ -1225,6 +1388,13 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 							toolRec.Args = "$ " + cmd
 						}
 					})
+				}
+				if !wasDangerous && dangerous {
+					dec2, err2 := a.requestAgentApproval(ctx, snap.tabID, convID, seq, toolRec, approvalExec, cmd, "编辑后的命令包含高危操作，请二次确认", target, "", "", allowScope, true, snap.production, editedRisk.Reasons...)
+					if err2 != nil || !dec2.approved {
+						a.recordAIAudit(aiAuditEntry{Host: snap.hostName, Mode: mode.label(), Tool: "ssh_exec", ApprovedBy: "denied", Summary: cmd, Outcome: "error"})
+						return "用户取消执行编辑后的高危命令。", true
+					}
 				}
 			}
 			if dec.allowSession && !dangerous && allowScope != "" && !snap.production {
@@ -1291,14 +1461,21 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 		}
 		if err != nil {
 			a.recordAIAudit(aiAuditEntry{Host: snap.hostName, Mode: mode.label(), Tool: "ssh_exec", ApprovedBy: approvedBy, Summary: cmd, Outcome: "error"})
+			unknownPrefix := ""
+			if risk.Level != ai.RiskReadOnly && isUnknownDisconnectErr(err) {
+				unknownPrefix = "[结果未知] 命令已派发但连接中断或超时，远端状态可能已变更，请先只读检查再决定是否重做。\n"
+				if toolRec != nil {
+					_ = a.runMainSync(ctx, func() { toolRec.Status = toolUnknown })
+				}
+			}
 			partial := formatExecResultWithStore(res, turnState)
 			if detectInteractivePrompt(res.Stdout + "\n" + res.Stderr) {
 				partial += "\n[提示] 检测到命令可能正在等待交互输入（如密码或 [y/N]），请使用 `terminal_insert` 填入交互终端执行。"
 			}
 			if strings.TrimSpace(res.Stdout) != "" || strings.TrimSpace(res.Stderr) != "" {
-				return "命令执行失败：" + err.Error() + "\n[已采集的部分输出]\n" + partial, true
+				return unknownPrefix + "命令执行失败：" + err.Error() + "\n[已采集的部分输出]\n" + partial, true
 			}
-			return "命令执行失败：" + err.Error(), true
+			return unknownPrefix + "命令执行失败：" + err.Error(), true
 		}
 		outcome := "ok"
 		if res.ExitCode != 0 {
@@ -1533,8 +1710,20 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 			}
 		}
 
+		if !snap.isLocal && snap.connectionChanged {
+			return "当前标签页的 SSH 连接已发生变更（重连），为避免在非预期连接上写入文件，请重新发起确认。", true
+		}
+		if snap.takeover {
+			return "用户已人工接管终端，Agent 已暂停派发文件写入；如需继续请点击「交回 AI」。", true
+		}
 		if err := afs.WriteAtomic(ctx, p, []byte(params.Content), expectExists, expectSize, expectUnix, fileMode); err != nil {
 			a.recordAIAudit(aiAuditEntry{Host: snap.hostName, Mode: mode.label(), Tool: "sftp_write", ApprovedBy: "user", Summary: p, Outcome: "error"})
+			if isUnknownDisconnectErr(err) {
+				if toolRec != nil {
+					_ = a.runMainSync(ctx, func() { toolRec.Status = toolUnknown })
+				}
+				return fmt.Sprintf("[结果未知] 写入%s文件过程中连接中断或超时（%v），请先检查远端文件状态后再决定是否重做。", afs.Label(), err), true
+			}
 			return fmt.Sprintf("写入%s文件失败：%v", afs.Label(), err), true
 		}
 		a.recordAIAudit(aiAuditEntry{Host: snap.hostName, Mode: mode.label(), Tool: "sftp_write", ApprovedBy: "user", Summary: p, Outcome: "ok"})
@@ -1645,8 +1834,20 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 			_ = a.runMainSync(ctx, func() { toolRec.Status = toolRunning })
 		}
 
+		if !snap.isLocal && snap.connectionChanged {
+			return "当前标签页的 SSH 连接已发生变更（重连），为避免在非预期连接上编辑文件，请重新发起确认。", true
+		}
+		if snap.takeover {
+			return "用户已人工接管终端，Agent 已暂停派发文件编辑；如需继续请点击「交回 AI」。", true
+		}
 		if err := afs.WriteAtomic(ctx, p, []byte(after), true, expectSize, expectUnix, 0); err != nil {
 			a.recordAIAudit(aiAuditEntry{Host: snap.hostName, Mode: mode.label(), Tool: "sftp_edit", ApprovedBy: "user", Summary: p, Outcome: "error"})
+			if isUnknownDisconnectErr(err) {
+				if toolRec != nil {
+					_ = a.runMainSync(ctx, func() { toolRec.Status = toolUnknown })
+				}
+				return fmt.Sprintf("[结果未知] 编辑%s文件过程中连接中断或超时（%v），请先检查远端文件状态后再决定是否重做。", afs.Label(), err), true
+			}
 			return fmt.Sprintf("保存%s文件失败：%v", afs.Label(), err), true
 		}
 		a.recordAIAudit(aiAuditEntry{Host: snap.hostName, Mode: mode.label(), Tool: "sftp_edit", ApprovedBy: "user", Summary: p, Outcome: "ok"})
@@ -1771,16 +1972,35 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 				cmd = edited
 			}
 		}
-		var pasted bool
+		if snap.takeover {
+			return "用户已人工接管终端，已暂停填入命令。", true
+		}
+		var pasted, closed bool
 		if err := a.runMainSync(ctx, func() {
 			t := a.targetTabForSnapshot(snap)
-			if t == nil || t.focus == nil || t.focus.term == nil {
+			if t == nil {
+				return
+			}
+			var targetPane *pane
+			if snap.paneID > 0 && t.root != nil {
+				targetPane, _, _ = paneLeafIndexAndFind(t.root, snap.paneID)
+				if targetPane == nil {
+					closed = true
+					return
+				}
+			} else {
+				targetPane = t.focus
+			}
+			if targetPane == nil || targetPane.term == nil {
 				return
 			}
 			safe := strings.NewReplacer("\r", "", "\n", "").Replace(cmd)
-			t.focus.term.Paste(safe)
+			targetPane.term.Paste(safe)
 			pasted = true
 		}); err != nil || !pasted {
+			if closed {
+				return "已绑定的终端窗格已关闭，操作已中止。", true
+			}
 			return "当前没有活动的终端窗格。", true
 		}
 		return "已将命令安全填入终端输入区（未按回车执行）：" + cmd, false
@@ -1800,6 +2020,12 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 		}
 		if !snap.hasTab || !snap.connected || snap.protocol == hosts.ProtocolTelnet || snap.protocol == hosts.ProtocolSerial {
 			return "当前会话不支持后台异步任务。", true
+		}
+		if !snap.isLocal && snap.connectionChanged {
+			return "当前标签页的 SSH 连接已发生变更（重连），请重新发起确认。", true
+		}
+		if snap.takeover {
+			return "用户已人工接管终端，Agent 已暂停启动后台任务。", true
 		}
 		if mode == aiModeObserver {
 			return "当前权限模式为「只读观察」，已阻止启动后台任务。", true
@@ -1926,6 +2152,9 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 
 	default:
 		if ext, ok := a.findExternalMCPTool(tc.Function.Name); ok {
+			if snap.takeover {
+				return "用户已人工接管终端，已暂停调用外部 MCP 工具。", true
+			}
 			if mode == aiModeObserver {
 				return "当前权限模式为「只读观察」，已阻止调用外部 MCP 工具。", true
 			}

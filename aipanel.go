@@ -37,6 +37,7 @@ const (
 	toolDone
 	toolError
 	toolDenied
+	toolUnknown
 )
 
 type aiFileRollback struct {
@@ -58,6 +59,8 @@ type aiToolRecord struct {
 	Status        aiToolStatus
 	Expanded      bool
 	RedactedCount int
+	StepNum       int
+	PaneLabel     string
 	Rollback      *aiFileRollback
 	StartedAt     time.Time
 }
@@ -72,21 +75,23 @@ type aiStepRecord struct {
 }
 
 type aiTurn struct {
-	query           string
-	prompt          string
-	attachedIDs     []string
-	extraErr        string
-	contextTags     []string
-	steps           []*aiStepRecord
-	usage           ai.Usage
-	running         bool
-	startedAt       time.Time
-	modelName       string
-	err             string
-	historyStart    int
-	reachedMax      bool
-	compactedNotice string
-	retryNotice     string
+	query             string
+	prompt            string
+	attachedIDs       []string
+	extraErr          string
+	contextTags       []string
+	steps             []*aiStepRecord
+	usage             ai.Usage
+	running           bool
+	startedAt         time.Time
+	modelName         string
+	err               string
+	historyStart      int
+	reachedMax        bool
+	compactedNotice   string
+	retryNotice       string
+	hadMutatingTool   bool
+	hasUnknownOutcome bool
 
 	// 兼容字段：从最终回答同步提取的主解释与可执行命令块
 	explanation string
@@ -169,6 +174,8 @@ type aiConversation struct {
 	PendingApproval     *aiApproval
 	OutputStore         *ai.ToolOutputStore
 	SessionAllowedProgs map[string]bool
+	ProviderID          string
+	Takeover            bool
 	ScrollY             float32
 }
 
@@ -247,13 +254,19 @@ type aiPanel struct {
 	convSeq       int
 
 	// @ 上下文引用、/ 快捷命令、队列与输入历史
-	attachedContexts []string // "terminal", "host", "sftp", "clipboard", "snippets", "monitor"
-	queuedPrompts    []string
-	inputHistory     []string
-	inputHistIdx     int
-	showMentions     bool
-	showSlash        bool
-	popupIdx         int
+	attachedContexts   []string // "terminal", "host", "sftp", "clipboard", "snippets", "monitor"
+	queuedPrompts      []string
+	inputHistory       []string
+	inputHistIdx       int
+	showMentions       bool
+	showSlash          bool
+	popupIdx           int
+	providerID         string
+	takeover           bool
+	contextSource      string
+	showSendPreview    bool
+	prevConvSummary    string
+	providerSwitchFrom string
 
 	// 历史会话行内重命名状态
 	renamingConvID  string
@@ -341,6 +354,12 @@ var aiSlashCommands = []aiSlashCommand{
 		Desc:   "检查系统日志与常见服务异常记录",
 		Prompt: "请检查这台主机最近的系统与服务错误日志，定位是否有明显异常或告警。",
 		Attach: []string{"host"},
+	},
+	{
+		Cmd:    "/diff-hosts",
+		Title:  "对比多机差异",
+		Desc:   "只读对比已打开终端会话的系统配置或目录差异",
+		Prompt: "请调用 sessions_list 与 session_read / 只读检查，对比当前已打开的多个主机终端会话的关键配置或状态差异，并在表格中注明每条差异来自哪台主机。",
 	},
 	{
 		Cmd:       "/compact",
@@ -604,6 +623,8 @@ func (c *aiConversation) syncFromPanel(s *aiPanel) {
 	c.QueuedPrompts = s.queuedPrompts
 	c.InputHistory = s.inputHistory
 	c.PendingApproval = s.pendingApproval
+	c.ProviderID = s.providerID
+	c.Takeover = s.takeover
 	c.ScrollY = s.scroll.Y
 }
 
@@ -625,6 +646,8 @@ func (s *aiPanel) syncFromConv(c *aiConversation) {
 	s.queuedPrompts = c.QueuedPrompts
 	s.inputHistory = c.InputHistory
 	s.pendingApproval = c.PendingApproval
+	s.providerID = c.ProviderID
+	s.takeover = c.Takeover
 }
 
 func saveActiveConversation(s *aiPanel) {
@@ -1159,15 +1182,47 @@ func (a *app) openAIExplain(errorText string) {
 	}
 }
 
-// openAIExplainFromActivePane 从最近 15 秒内复制的内容或当前活动终端屏幕提取报错文本并启动分析。
+// openAIExplainFromActivePane 从当前同窗格近期复制内容或当前活动终端屏幕提取报错文本并启动分析。
 func (a *app) openAIExplainFromActivePane() {
-	var text string
-	if !a.lastCopiedAt.IsZero() && time.Since(a.lastCopiedAt) <= 15*time.Second {
+	cur := a.current()
+	tabID, paneID, paneIdx, paneTotal := 0, 0, 1, 1
+	if cur != nil {
+		tabID = cur.id
+		if cur.focus != nil {
+			paneID = cur.focus.id
+		}
+		if cur.root != nil && paneID > 0 {
+			_, idx, total := paneLeafIndexAndFind(cur.root, paneID)
+			if total > 0 {
+				paneTotal = total
+			}
+			if idx > 0 {
+				paneIdx = idx
+			}
+		}
+	}
+	paneName := "当前窗格"
+	if paneTotal > 1 {
+		paneName = fmt.Sprintf("窗格 #%d", paneIdx)
+	}
+
+	var text, src string
+	sameTab := a.lastCopiedTabID == 0 || (tabID > 0 && a.lastCopiedTabID == tabID)
+	samePane := a.lastCopiedPaneID == 0 || (paneID > 0 && a.lastCopiedPaneID == paneID)
+	if !a.lastCopiedAt.IsZero() && time.Since(a.lastCopiedAt) <= 15*time.Second && sameTab && samePane {
 		text = strings.TrimSpace(a.lastCopiedText)
+		if text != "" {
+			src = paneName + " · 最近复制"
+		}
 	}
 	if text == "" {
 		text = a.captureActiveTerminalTail(80)
+		if text != "" {
+			src = paneName + " · 末尾 80 行"
+		}
 	}
+	a.openAI()
+	a.ai.contextSource = src
 	a.openAIExplain(text)
 }
 
@@ -1343,6 +1398,10 @@ func (a *app) startAgentRun(displayQuery, promptText string, attached []string, 
 }
 
 func (a *app) startAgentRunAt(displayQuery, promptText string, attached []string, extraErr string, replaceTurnIdx int) {
+	a.startAgentRunAtWithMode(displayQuery, promptText, attached, extraErr, replaceTurnIdx, nil)
+}
+
+func (a *app) startAgentRunAtWithMode(displayQuery, promptText string, attached []string, extraErr string, replaceTurnIdx int, overrideMode *aiPermissionMode) {
 	a.syncAITab()
 	targetTabID := a.currentAITabID()
 	a.ai.showHistory = false
@@ -1362,6 +1421,11 @@ func (a *app) startAgentRunAt(displayQuery, promptText string, attached []string
 		a.ai.pendingApproval = nil
 	}
 
+	cfg := a.activeAIConfig()
+	if curConv := a.ai.convByID(a.ai.convID); curConv != nil && curConv.ProviderID != "" && cfg.ID != "" && curConv.ProviderID != cfg.ID && len(a.ai.chatHistory) > 0 {
+		a.isolateConversationOnProviderChange(curConv.ProviderID, cfg.ID)
+	}
+
 	client := a.aiClient()
 	parentCtx := a.vaultCtx
 	if parentCtx == nil {
@@ -1377,7 +1441,6 @@ func (a *app) startAgentRunAt(displayQuery, promptText string, attached []string
 	a.ai.autoScroll = true
 
 	snap := a.captureAISessionSnapshot()
-	cfg := a.activeAIConfig()
 	if snap.hostAIPolicy == hosts.AIPolicyDisabled {
 		cancel()
 		a.ai.loading = false
@@ -1394,11 +1457,18 @@ func (a *app) startAgentRunAt(displayQuery, promptText string, attached []string
 	}
 
 	mode := a.ai.mode
+	if overrideMode != nil {
+		mode = *overrideMode
+	}
 	if snap.hostAIPolicy == hosts.AIPolicyReadOnly {
 		mode = aiModeObserver
 	}
 	redact := !a.local.DisableAIRedact
+	allowRx, denyRx, redactRx := a.compiledAIRegexes()
 	tags, ctxBlock := a.buildAttachedContextBlock(snap, attached, extraErr)
+	if a.ai.contextSource != "" && extraErr != "" {
+		tags = append([]string{a.ai.contextSource}, tags...)
+	}
 	imgs := slices.Clone(a.ai.attachedImages)
 	a.ai.attachedImages = nil
 	if len(imgs) > 0 {
@@ -1409,6 +1479,17 @@ func (a *app) startAgentRunAt(displayQuery, promptText string, attached []string
 	if ctxBlock != "" {
 		userContent = ctxBlock + "\n\n用户请求：" + promptText
 	}
+	if redact {
+		redactedUser, nRedacted := ai.RedactSecretsWithCustom(userContent, redactRx)
+		userContent = redactedUser
+		if nRedacted > 0 {
+			tags = append(tags, fmt.Sprintf("已脱敏 %d 处", nRedacted))
+		}
+		displayQuery, _ = ai.RedactSecretsWithCustom(displayQuery, redactRx)
+	}
+	a.ai.providerID = cfg.ID
+	a.ai.prevConvSummary = ""
+	a.ai.providerSwitchFrom = ""
 
 	if replaceTurnIdx >= 0 && replaceTurnIdx < len(a.ai.turns) {
 		hs := a.ai.turns[replaceTurnIdx].historyStart
@@ -1464,7 +1545,9 @@ func (a *app) startAgentRunAt(displayQuery, promptText string, attached []string
 	history = append(history, compressed...)
 	history = append(history, ai.Message{Role: "user", Content: userContent, Images: imgs})
 	tools := append(agentToolDefinitions(), a.externalMCPToolDefinitions()...)
-	allowRx, denyRx, redactRx := a.compiledAIRegexes()
+	if cfg.ToolsUnsupported {
+		tools = nil
+	}
 	ctxWin := a.effectiveAIContextWindow()
 	maxSteps := a.effectiveAIMaxSteps()
 
@@ -1602,12 +1685,19 @@ func (a *app) startAgentRunAt(displayQuery, promptText string, attached []string
 					})
 				case ai.EventToolStart:
 					summary, args := summarizeToolCall(ev.ToolCall)
+					paneLbl := "主窗格"
+					if snap.paneCount > 1 && snap.paneIndex > 0 {
+						paneLbl = fmt.Sprintf("窗格 #%d", snap.paneIndex)
+					}
+					mutating := !isReadOnlyAgentTool(ev.ToolCall)
 					rec := &aiToolRecord{
 						ID:        ev.ToolCall.ID,
 						Name:      ev.ToolCall.Function.Name,
 						Summary:   summary,
 						Args:      args,
 						Status:    toolRunning,
+						StepNum:   ev.Step,
+						PaneLabel: paneLbl,
 						StartedAt: time.Now(),
 					}
 					mu.Lock()
@@ -1621,6 +1711,9 @@ func (a *app) startAgentRunAt(displayQuery, promptText string, attached []string
 								return
 							}
 							s.Tools = append(s.Tools, rec)
+							if mutating && turnIdx < len(c.Turns) {
+								c.Turns[turnIdx].hadMutatingTool = true
+							}
 						})
 					})
 				case ai.EventToolProgress:
@@ -1647,12 +1740,14 @@ func (a *app) startAgentRunAt(displayQuery, promptText string, attached []string
 								return
 							}
 							rec.Output = out
-							if rec.Status != toolDenied {
+							if rec.Status != toolDenied && rec.Status != toolUnknown {
 								if isErr {
 									rec.Status = toolError
 								} else {
 									rec.Status = toolDone
 								}
+							} else if rec.Status == toolUnknown && turnIdx < len(c.Turns) {
+								c.Turns[turnIdx].hasUnknownOutcome = true
 							}
 						})
 					})
@@ -2063,6 +2158,81 @@ func (a *app) pickAIImageAttachment() {
 			})
 		})
 	}()
+}
+
+func (a *app) toggleAITakeover() {
+	a.syncAITab()
+	a.ai.takeover = !a.ai.takeover
+	if c := a.ai.convByID(a.ai.convID); c != nil {
+		c.Takeover = a.ai.takeover
+	}
+	if a.ai.takeover {
+		if a.ai.pendingApproval != nil {
+			a.resolveAgentApproval(a.ai.pendingApproval, aiApprovalDecision{
+				approved: false,
+				feedback: "用户已人工接管终端",
+			})
+		}
+		if t := a.current(); t != nil && t.focus != nil {
+			t.focus.termHandle.Focus()
+		}
+		a.toast(ui.Toast{Title: "已人工接管终端，AI 写入已暂停"})
+	} else {
+		a.toast(ui.Toast{Title: "已交回 AI 继续辅助"})
+	}
+}
+
+func buildRedactedConversationSummary(turns []aiTurn, redactFn func(string) (string, int)) string {
+	if len(turns) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("以下是之前会话的脱敏摘要（供继续排查参考）：\n")
+	start := max(0, len(turns)-4)
+	for i := start; i < len(turns); i++ {
+		tr := turns[i]
+		q := strings.TrimSpace(tr.query)
+		if redactFn != nil && q != "" {
+			q, _ = redactFn(q)
+		}
+		ans := strings.TrimSpace(turnAnswerText(&tr))
+		if redactFn != nil && ans != "" {
+			ans, _ = redactFn(ans)
+		}
+		if len([]rune(ans)) > 220 {
+			ans = string([]rune(ans)[:220]) + "…"
+		}
+		if q != "" {
+			b.WriteString("- 问：" + q + "\n")
+		}
+		if ans != "" {
+			b.WriteString("  答：" + ans + "\n")
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func (a *app) isolateConversationOnProviderChange(oldProviderID, newProviderID string) {
+	if oldProviderID == "" || newProviderID == "" || oldProviderID == newProviderID {
+		return
+	}
+	a.syncAITab()
+	if len(a.ai.chatHistory) == 0 && len(a.ai.turns) == 0 {
+		a.ai.providerID = newProviderID
+		return
+	}
+	var redactFn func(string) (string, int)
+	if !a.disableAIRedact.Load() {
+		_, _, redactRx := a.compiledAIRegexes()
+		redactFn = func(s string) (string, int) {
+			return ai.RedactSecretsWithCustom(s, redactRx)
+		}
+	}
+	summary := buildRedactedConversationSummary(a.ai.turns, redactFn)
+	a.newAIConversation()
+	a.ai.providerID = newProviderID
+	a.ai.prevConvSummary = summary
+	a.ai.providerSwitchFrom = oldProviderID
 }
 
 func (a *app) togglePinAIConversation(id string) {
@@ -2589,6 +2759,11 @@ func (a *app) aiDrawerHeader(c *ui.Context, colors design.Colors) {
 		isProd := false
 		if cur := a.current(); cur != nil {
 			targetText = tabLabel(cur)
+			if cur.root != nil && cur.focus != nil {
+				if _, pIdx, pTotal := paneLeafIndexAndFind(cur.root, cur.focus.id); pTotal > 1 && pIdx > 0 {
+					targetText += fmt.Sprintf(" · 窗格 #%d", pIdx)
+				}
+			}
 			if cur.host.Production {
 				isProd = true
 			}
@@ -2600,6 +2775,22 @@ func (a *app) aiDrawerHeader(c *ui.Context, colors design.Colors) {
 		}
 		ui.Box(c).Padding(2, 8).Radius(design.RadiusChip).Background(chipBg).Shrink(1).MinWidth(0).Children(func() {
 			ui.Text(c, targetText).FontSize(design.TextSmall).TextColor(chipFg).SingleLine().Ellipsis("…")
+		})
+		modeShort := "自动"
+		modeBg, modeFg := colors.Chip, t.TextMuted
+		switch a.ai.mode {
+		case aiModeObserver:
+			modeShort = "只读"
+			modeBg, modeFg = t.Accent.Alpha(0.12), t.Accent
+		case aiModeConfirm:
+			modeShort = "需确认"
+		default:
+			if isProd {
+				modeBg, modeFg = colors.DangerSoft, colors.Danger
+			}
+		}
+		ui.Box(c.Key("aiHeaderModePill")).Padding(2, 6).Radius(design.RadiusChip).Background(modeBg).Shrink(0).Children(func() {
+			ui.Text(c, modeShort).FontSize(design.TextSmall - 1).FontWeight(500).TextColor(modeFg).NoWrap()
 		})
 		if cur := a.current(); cur != nil && cur.host.AIPolicy != "" {
 			polLabel := ""
@@ -2858,8 +3049,31 @@ func (a *app) aiMessageStream(c *ui.Context, colors design.Colors) {
 
 				if p.contextError != "" && len(p.turns) == 0 {
 					ui.Column(c).Padding(10).Gap(6).Radius(design.RadiusRow).Background(colors.Hover).Border(1, colors.Hairline).Children(func() {
-						ui.Text(c, "已捕获终端输出上下文").FontSize(design.TextSmall).FontWeight(600).TextColor(t.Accent)
+						title := "已捕获终端输出上下文"
+						if p.contextSource != "" {
+							title += " · " + p.contextSource
+						}
+						ui.Text(c, title).FontSize(design.TextSmall).FontWeight(600).TextColor(t.Accent)
 						ui.Text(c, p.contextError).FontSize(design.TextSmall).Font(design.FontTerminal).TextColor(t.TextMuted).Selectable()
+					})
+				}
+
+				if p.prevConvSummary != "" && len(p.turns) == 0 {
+					ui.Row(c.Key("aiProviderSwitchBanner")).Padding(8, 10).Gap(8).AlignItems(ui.Center).Radius(design.RadiusRow).
+						Background(t.Accent.Alpha(0.08)).Border(1, t.Accent.Alpha(0.24)).Children(func() {
+						ui.Text(c, "已切换模型服务商，已开启新会话防止旧历史外发。").FontSize(design.TextSmall).TextColor(t.Text).Grow(1).MinWidth(0)
+						ui.Button(c.Key("aiMigrateSummaryBtn"), "迁入脱敏摘要").Height(24).Padding(0, 8).Shrink(0).OnClick(func() {
+							p.query = p.prevConvSummary
+							p.prevConvSummary = ""
+						})
+					})
+				}
+
+				if p.takeover {
+					ui.Row(c.Key("aiTakeoverBanner")).Padding(8, 10).Gap(8).AlignItems(ui.Center).Radius(design.RadiusRow).
+						Background(colors.DangerSoft).Border(1, colors.Danger.Alpha(0.35)).Children(func() {
+						ui.Text(c, "已人工接管终端（Agent 已暂停派发命令与写入）").FontSize(design.TextSmall).FontWeight(500).TextColor(colors.Danger).Grow(1).MinWidth(0)
+						ui.Button(c.Key("aiResumeFromTakeoverBtn"), "交回 AI").Height(24).Padding(0, 8).Shrink(0).OnClick(a.toggleAITakeover)
 					})
 				}
 
@@ -2914,10 +3128,18 @@ func (a *app) aiWelcomeView(c *ui.Context, colors design.Colors) {
 			})
 		})
 		if len(a.configuredAIProfiles()) == 0 {
-			ui.Row(c).Padding(8, 10).Gap(8).AlignItems(ui.Center).Radius(design.RadiusRow).Background(colors.Hover).Border(1, colors.Hairline).Children(func() {
-				ui.Text(c, "尚未配置 AI 模型密钥，点击右侧配置后即可开始对话。").
-					FontSize(design.TextSmall).TextColor(t.TextMuted).Grow(1).MinWidth(0)
-				ui.Button(c.Key("aiWelcomeSettingsBtn"), "前往配置模型").Height(26).Padding(0, 10).Shrink(0).OnClick(a.openAISettings)
+			ui.Column(c).Padding(10).Gap(8).Radius(design.RadiusRow).Background(colors.Hover).Border(1, colors.Hairline).Children(func() {
+				ui.Text(c, "尚未配置 AI 模型。可连接本机 Ollama（离线可用）或添加云端服务商：").
+					FontSize(design.TextSmall).TextColor(t.TextMuted)
+				ui.Row(c).Gap(8).Children(func() {
+					ui.Button(c.Key("aiOnboardOllamaBtn"), "使用本地 Ollama").Height(26).Padding(0, 10).OnClick(func() {
+						a.openAISettings()
+						if pr, ok := aiPresetByID("ollama"); ok {
+							a.addOrEditAIProvider(pr)
+						}
+					})
+					ui.Button(c.Key("aiOnboardCloudBtn"), "连接服务商").Height(26).Padding(0, 10).OnClick(a.openAISettings)
+				})
 			})
 		}
 		ui.Text(c, "常用快捷排查：").
@@ -3196,9 +3418,22 @@ func (a *app) renderAITurn(c *ui.Context, colors design.Colors, turnIdx int, tur
 							if turnIdx == len(a.ai.turns)-1 {
 								replaceIdx = turnIdx
 							}
-							ui.Button(c.Key(fmt.Sprintf("aiRetryTurn:%d", turnIdx)), locales.AiRetry()).Height(24).Padding(0, 10).OnClick(func() {
-								a.startAgentRunAt(retryQuery, retryPrompt, retryAtt, retryExtra, replaceIdx)
-							})
+							if turn.hadMutatingTool || turn.hasUnknownOutcome {
+								ui.Button(c.Key(fmt.Sprintf("aiRetryExplain:%d", turnIdx)), "仅重生成解释").Height(24).Padding(0, 10).OnClick(func() {
+									obs := aiModeObserver
+									a.startAgentRunAtWithMode(retryQuery, retryPrompt, retryAtt, retryExtra, replaceIdx, &obs)
+								})
+								if turn.hasUnknownOutcome {
+									ui.Button(c.Key(fmt.Sprintf("aiCheckStateBtn:%d", turnIdx)), "先检查远端状态").Height(24).Padding(0, 10).OnClick(func() {
+										obs := aiModeObserver
+										a.startAgentRunAtWithMode("检查上次中断操作的远端实际状态", "上次操作过程中连接中断导致结果未知，请仅使用只读工具检查目标文件/服务当前实际状态，不要重复执行变更。", nil, "", -1, &obs)
+									})
+								}
+							} else {
+								ui.Button(c.Key(fmt.Sprintf("aiRetryTurn:%d", turnIdx)), locales.AiRetry()).Height(24).Padding(0, 10).OnClick(func() {
+									a.startAgentRunAt(retryQuery, retryPrompt, retryAtt, retryExtra, replaceIdx)
+								})
+							}
 						}
 						if turn.reachedMax && turnIdx == len(a.ai.turns)-1 {
 							ui.PrimaryButton(c.Key("aiContinueBtn"), "继续执行").Height(24).Padding(0, 10).OnClick(func() {
@@ -3326,6 +3561,9 @@ func (a *app) renderToolCard(c *ui.Context, colors design.Colors, turnIdx, sIdx,
 	case toolDenied:
 		dotColor = colors.Danger
 		statusText = "已拒绝"
+	case toolUnknown:
+		dotColor = colors.Danger
+		statusText = "结果未知"
 	}
 
 	ui.Column(c).Padding(7, 10).Gap(6).Radius(design.RadiusRow).Background(colors.Hover).Border(1, colors.Hairline).Children(func() {
@@ -3342,6 +3580,9 @@ func (a *app) renderToolCard(c *ui.Context, colors design.Colors, turnIdx, sIdx,
 					loading.Pulse(c, loading.Options{Size: 12, Color: t.Accent}).Label("等待确认").Shrink(0)
 				default:
 					ui.Box(c).Size(7, 7).Radius(4).Background(dotColor).Shrink(0)
+				}
+				if tool.PaneLabel != "" {
+					ui.Text(c, tool.PaneLabel).FontSize(design.TextSmall - 1).TextColor(colors.TextFaint).Shrink(0)
 				}
 				ui.Text(c, tool.Summary).FontSize(design.TextSmall).Font(design.FontTerminal).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
 				ui.Text(c, statusText).FontSize(design.TextSmall - 1).TextColor(colors.TextFaint).FontFeatures("tnum").Shrink(0)
@@ -4266,6 +4507,52 @@ func (a *app) aiComposer(c *ui.Context, colors design.Colors) {
 			})
 		}
 
+		// 外发去向与脱敏状态提示条
+		cfgHdr := a.activeAIConfig()
+		destKind := "外部端点"
+		if isLoopbackAIBaseURL(cfgHdr.BaseURL) {
+			destKind = "本地模型"
+		}
+		destLabel := fmt.Sprintf("发送至：%s", destKind)
+		if cfgHdr.Model != "" {
+			destLabel += " (" + cfgHdr.Model + ")"
+		}
+		redactTag := "脱敏开"
+		if a.local.DisableAIRedact {
+			redactTag = "脱敏关"
+		}
+		ui.Row(c).Padding(0, 2).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, destLabel+" · "+redactTag).FontSize(design.TextSmall - 1).TextColor(colors.TextFaint).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+			if strings.TrimSpace(p.query) != "" || len(p.attachedContexts) > 0 || p.contextError != "" {
+				ui.ButtonBase(c.Key("aiPreviewOutboundBtn")).Padding(1, 5).Radius(4).OnClick(func() {
+					p.showSendPreview = !p.showSendPreview
+				}).Children(func() {
+					lbl := "预览外发"
+					if p.showSendPreview {
+						lbl = "收起预览"
+					}
+					ui.Text(c, lbl).FontSize(design.TextSmall - 1).TextColor(t.Accent).NoWrap()
+				})
+			}
+		})
+		if p.showSendPreview {
+			_, _, redactRx := a.compiledAIRegexes()
+			previewSrc := p.query
+			if p.contextError != "" {
+				previewSrc = "[终端上下文]\n" + p.contextError + "\n" + previewSrc
+			}
+			if !a.local.DisableAIRedact {
+				previewSrc, _ = ai.RedactSecretsWithCustom(previewSrc, redactRx)
+			}
+			if len([]rune(previewSrc)) > 360 {
+				previewSrc = string([]rune(previewSrc)[:360]) + "…"
+			}
+			ui.Column(c.Key("aiOutboundPreviewBox")).Padding(6, 8).Gap(3).Radius(6).Background(colors.Card).Border(1, colors.CardBorder).Children(func() {
+				ui.Text(c, "即将发送的脱敏内容预览：").FontSize(design.TextSmall - 1).FontWeight(600).TextColor(t.TextMuted)
+				ui.Text(c, previewSrc).FontSize(design.TextSmall - 1).Font(design.FontTerminal).TextColor(t.TextMuted).Selectable()
+			})
+		}
+
 		// 输入卡片：多行文本框（Enter 发送，Shift+Enter 换行）+ 底部工具行
 		ui.Column(c).Padding(7, 8).Gap(6).Radius(design.RadiusRow).Background(colors.Hover).Border(1, colors.CardBorder).Children(func() {
 			c.Key("aiQueryInput")
@@ -4474,9 +4761,17 @@ func (a *app) aiComposer(c *ui.Context, colors design.Colors) {
 							}
 						}
 					}
+					if conv := p.convByID(p.convID); conv != nil && len(conv.SessionAllowedProgs) > 0 {
+						m.Separator()
+						if m.Item("撤销本次会话全部已授权命令").ID("revokeSessionAuth").Chosen() {
+							conv.SessionAllowedProgs = nil
+							a.toast(ui.Toast{Title: "已撤销本次会话全部命令授权"})
+						}
+					}
 				}, menuButtonOptions(colors)).Height(24).Padding(0, 8).Shrink(0)
 
 				if p.loading {
+					ui.Button(c.Key("aiTakeoverBtn"), "接管").Height(26).Padding(0, 8).OnClick(a.toggleAITakeover)
 					stopBtn := ui.Button(c.Key("aiStopBtn"), "").Label(locales.AiStop()).Height(26).Padding(0, 10).
 						Background(colors.DangerSoft).Border(1, colors.Danger.Alpha(0.45)).OnClick(a.stopAIRequest)
 					stopBtn.Children(func() {

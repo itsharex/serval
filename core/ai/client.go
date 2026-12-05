@@ -52,13 +52,14 @@ const DefaultModel = "gpt-5.4"
 
 // Config 是 AI 客户端配置。
 type Config struct {
-	BaseURL           string            // 如 https://api.openai.com/v1 或本地 http://localhost:11434/v1
-	APIKey            string            // API 访问密钥
-	Model             string            // 模型名称，如 gpt-5.4, deepseek-chat, qwen3-max
-	Protocol          string            // 可选协议覆盖（如 "anthropic"）
-	ProxyURL          string            // 可选代理地址（http://、https://、socks5://）
-	Headers           map[string]string // 可选自定义 HTTP 请求头
-	ReasoningEffort   string            // 可选推理强度（"low" | "medium" | "high"）
+	BaseURL           string                     // 如 https://api.openai.com/v1 或本地 http://localhost:11434/v1
+	APIKey            string                     // API 访问密钥
+	Model             string                     // 模型名称，如 gpt-5.4, deepseek-chat, qwen3-max
+	Protocol          string                     // 可选协议覆盖（如 "anthropic"）
+	ProxyURL          string                     // 可选代理地址（http://、https://、socks5://）
+	Headers           map[string]string          // 可选自定义 HTTP 请求头
+	ReasoningEffort   string                     // 可选推理强度（"low" | "medium" | "high"）
+	RedactFunc        func(string) (string, int) // 可选统一出站脱敏函数
 	Timeout           time.Duration
 	StreamIdleTimeout time.Duration // 流式读取空闲超时，默认 120s
 }
@@ -72,6 +73,7 @@ type Client struct {
 	proxyURL          string
 	headers           map[string]string
 	reasoningEffort   string
+	redactFunc        func(string) (string, int)
 	httpClient        *http.Client
 	streamClient      *http.Client
 	streamIdleTimeout time.Duration
@@ -165,6 +167,7 @@ func NewClient(cfg Config) *Client {
 		proxyURL:        strings.TrimSpace(cfg.ProxyURL),
 		headers:         hdrs,
 		reasoningEffort: strings.TrimSpace(cfg.ReasoningEffort),
+		redactFunc:      cfg.RedactFunc,
 		httpClient: &http.Client{
 			Timeout:   timeout,
 			Transport: httpTr,
@@ -753,6 +756,7 @@ func (c *Client) Chat(ctx context.Context, messages []Message) (string, error) {
 }
 
 func (c *Client) chatWithOptions(ctx context.Context, messages []Message, maxTokens int) (string, error) {
+	messages = c.redactMessages(messages)
 	if c.apiKey == "" && !isLocalEndpoint(c.baseURL) {
 		return "", ErrNoAPIKey
 	}
@@ -972,4 +976,55 @@ func parseMarkdownCommand(text string) *Result {
 		res.Command = res.Commands[0]
 	}
 	return res
+}
+
+func (c *Client) redactMessages(msgs []Message) []Message {
+	if c == nil || c.redactFunc == nil {
+		return msgs
+	}
+	out, _ := RedactMessagesWithFunc(msgs, c.redactFunc)
+	return out
+}
+
+// CapabilityReport 描述对当前模型端点探测到的三项基础能力。
+type CapabilityReport struct {
+	Model    string
+	ChatOK   bool
+	StreamOK bool
+	ToolsOK  bool
+	Err      error
+}
+
+// ProbeCapabilities 依次探测模型的流式对话、普通对话与工具调用能力。
+func (c *Client) ProbeCapabilities(ctx context.Context) CapabilityReport {
+	rep := CapabilityReport{Model: c.model}
+	probeMsgs := []Message{{Role: "user", Content: "hi"}}
+
+	if _, err := c.StreamChat(ctx, probeMsgs, nil, nil); err == nil {
+		rep.ChatOK = true
+		rep.StreamOK = true
+	} else {
+		if _, chatErr := c.Chat(ctx, probeMsgs); chatErr == nil {
+			rep.ChatOK = true
+			rep.StreamOK = false
+		} else {
+			rep.Err = chatErr
+			return rep
+		}
+	}
+
+	toolCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	pingTool := []ToolDefinition{{
+		Type: "function",
+		Function: ToolFunction{
+			Name:        "ping",
+			Description: "health check tool",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{}}`),
+		},
+	}}
+	if _, tErr := c.StreamChat(toolCtx, []Message{{Role: "user", Content: "reply ok without calling tools"}}, pingTool, nil); tErr == nil {
+		rep.ToolsOK = true
+	}
+	return rep
 }

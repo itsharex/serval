@@ -526,3 +526,77 @@ func TestMultimodalMessageSerialization(t *testing.T) {
 		t.Fatalf("anthropic body missing image block: %s", anthBody)
 	}
 }
+
+func TestClientUnifiedOutboundRedaction(t *testing.T) {
+	rawSecret := "sk-proj-unified9876543210abcdef1234567890"
+	var seenBodies []string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var raw map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&raw)
+		b, _ := json.Marshal(raw)
+		seenBodies = append(seenBodies, string(b))
+		if stream, _ := raw["stream"].(bool); stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"summary"},"finish_reason":"stop"}]}`))
+	}))
+	defer ts.Close()
+
+	c := NewClient(Config{
+		BaseURL:    ts.URL,
+		APIKey:     "sk-auth-only",
+		Model:      "gpt-4o",
+		RedactFunc: RedactSecrets,
+	})
+
+	// 1. Chat
+	if _, err := c.Chat(context.Background(), []Message{{Role: "user", Content: "check " + rawSecret}}); err != nil {
+		t.Fatalf("Chat failed: %v", err)
+	}
+	// 2. StreamChat
+	if _, err := c.StreamChat(context.Background(), []Message{{Role: "user", Content: "stream " + rawSecret}}, nil, nil); err != nil {
+		t.Fatalf("StreamChat failed: %v", err)
+	}
+	// 3. CompactMessages
+	_, _ = CompactMessages(context.Background(), c, []Message{
+		{Role: "user", Content: "old " + rawSecret},
+		{Role: "assistant", Content: "reply " + rawSecret},
+		{Role: "user", Content: "more1 " + rawSecret},
+		{Role: "assistant", Content: "more2 " + rawSecret},
+		{Role: "user", Content: "more3 " + rawSecret},
+		{Role: "assistant", Content: "more4 " + rawSecret},
+		{Role: "user", Content: "latest"},
+	}, 20)
+
+	if len(seenBodies) < 2 {
+		t.Fatalf("expected outbound requests, got %d", len(seenBodies))
+	}
+	for i, body := range seenBodies {
+		if strings.Contains(body, rawSecret) {
+			t.Fatalf("outbound request[%d] leaked raw secret: %s", i, body)
+		}
+	}
+}
+
+func TestProbeCapabilitiesChatStreamAndToolsFallback(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if tools, ok := req["tools"]; ok && tools != nil {
+			http.Error(w, `{"error":{"message":"tools are not supported by this model"}}`, http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
+	}))
+	defer ts.Close()
+
+	c := NewClient(Config{BaseURL: ts.URL, APIKey: "sk-test", Model: "chat-only-model"})
+	rep := c.ProbeCapabilities(context.Background())
+	if rep.Err != nil || !rep.ChatOK || !rep.StreamOK || rep.ToolsOK {
+		t.Fatalf("unexpected capability report: %+v", rep)
+	}
+}

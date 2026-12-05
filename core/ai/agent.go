@@ -425,6 +425,7 @@ func (c *Client) StreamChat(ctx context.Context, messages []Message, tools []Too
 }
 
 func (c *Client) streamChatWithRetry(ctx context.Context, messages []Message, tools []ToolDefinition, onProgress func(StreamProgress), onRetry func(attempt int, wait time.Duration, err error)) (*StreamResult, error) {
+	messages = c.redactMessages(messages)
 	if c.apiKey == "" && !isLocalEndpoint(c.baseURL) {
 		return nil, ErrNoAPIKey
 	}

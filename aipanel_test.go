@@ -3093,3 +3093,200 @@ func TestAIPhase3JobsPoliciesMultiHostImagesAuditAndMCP(t *testing.T) {
 		t.Fatalf("期望审计弹窗打开并显示标题，open=%v", h.a.ai.auditOpen)
 	}
 }
+
+func TestAIP0SafetyAndP1OperatorWorkflow(t *testing.T) {
+	rawSecret := "sk-proj-p0secret1234567890abcdef123456"
+	var seenReqBodies []string
+	var lastHadTools atomic.Bool
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodyBytes, _ := io.ReadAll(r.Body)
+		seenReqBodies = append(seenReqBodies, string(bodyBytes))
+		var req map[string]any
+		_ = json.Unmarshal(bodyBytes, &req)
+		if tools, ok := req["tools"].([]any); ok && len(tools) > 0 {
+			lastHadTools.Store(true)
+		} else {
+			lastHadTools.Store(false)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"分析完成\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
+	}))
+	defer ts.Close()
+
+	h := newHarness(t)
+	h.a.settings.AIProfiles = []aiProfile{
+		{ID: "ollama", Name: "Ollama", BaseURL: ts.URL, Model: "qwen3:8b"},
+		{ID: "openai", Name: "OpenAI", BaseURL: ts.URL, Model: "gpt-5.4", APIKey: "sk-key", ToolsUnsupported: true},
+	}
+	h.a.settings.ActiveAIProfile = "ollama"
+	h.a.settings.AIBaseURL = ts.URL
+	h.a.settings.AIModel = "qwen3:8b"
+
+	h.a.openLocalTerminal()
+	h.a.openLocalTerminal()
+	h.pump("等待两个本地标签就绪", func() bool {
+		return len(h.a.tabs) >= 2 && h.a.tabs[0].focus != nil && h.a.tabs[1].focus != nil &&
+			h.a.tabs[1].focus.term != nil && strings.TrimSpace(h.a.tabs[1].focus.term.Text()) != ""
+	})
+
+	// P0-1a: 在 tab 0 复制的内容，切到 tab 1 按 ⌘E 时不应串台到 tab 1
+	h.a.active = 0
+	h.a.lastCopiedText = "TAB0_SECRET_COPY"
+	h.a.lastCopiedAt = time.Now()
+	h.a.lastCopiedTabID = h.a.tabs[0].id
+	h.a.lastCopiedPaneID = h.a.tabs[0].focus.id
+
+	h.a.active = 1
+	h.a.syncAITab()
+	h.a.openAIExplainFromActivePane()
+	h.pump("等待 tab 1 报错分析完成", func() bool { return !h.a.ai.loading })
+	if len(seenReqBodies) == 0 || strings.Contains(seenReqBodies[len(seenReqBodies)-1], "TAB0_SECRET_COPY") {
+		t.Fatalf("tab 0 的复制内容不应串台到 tab 1 的 ⌘E 请求中: %v", seenReqBodies)
+	}
+	if !strings.Contains(h.a.ai.contextSource, "末尾 80 行") {
+		t.Fatalf("期望 contextSource 标明末尾 80 行，实际=%q", h.a.ai.contextSource)
+	}
+
+	// P0-1b: 分屏后在运行中切换焦点，pinned paneID 应保持不变 + P1-1 标题显示窗格编号与权限胶囊
+	h.a.split(h.a.tabs[1], true)
+	h.pump("等待分屏窗格就绪", func() bool {
+		return h.a.tabs[1].root != nil && h.a.tabs[1].root.leaves() == 2 && h.a.tabs[1].focus != nil
+	})
+	h.tt.Frame()
+	pinnedID := h.a.tabs[1].focus.id
+	snap := h.a.captureAISessionSnapshot()
+	if snap.paneID != pinnedID || snap.paneCount != 2 {
+		t.Fatalf("期望固定窗格 ID=%d count=2，实际=%d count=%d", pinnedID, snap.paneID, snap.paneCount)
+	}
+	if !h.tt.HasText("窗格 #2") {
+		t.Fatalf("期望抽屉标题显示窗格 #2，texts=%q", h.tt.Texts())
+	}
+	// 切回左窗格，refreshAISnapshot 仍应锁定原窗格
+	h.a.tabs[1].focus = h.a.tabs[1].root.first
+	var refreshed aiSessionSnapshot
+	var refDone atomic.Bool
+	go func() {
+		refreshed = h.a.refreshAISnapshot(context.Background(), snap)
+		refDone.Store(true)
+	}()
+	h.pump("等待刷新固定窗格快照", func() bool { return refDone.Load() })
+	if refreshed.paneID != pinnedID {
+		t.Fatalf("切分屏焦点后快照 paneID 发生漂移: got=%d want=%d", refreshed.paneID, pinnedID)
+	}
+
+	// P0-2: 直接粘贴在输入框与历史中的凭据在出站请求中必须全部脱敏
+	h.a.startAgentRun("处理 "+rawSecret, "处理 "+rawSecret, nil, "")
+	h.pump("等待带凭据消息发送完成", func() bool { return !h.a.ai.loading })
+	for i, body := range seenReqBodies {
+		if strings.Contains(body, rawSecret) {
+			t.Fatalf("出站请求[%d] 仍包含原始凭据: %s", i, body)
+		}
+	}
+
+	// P0-3: 运行中收紧为只读模式 + 人工接管立即生效 + 审批编辑命令重检
+	h.a.ai.mode = aiModeObserver
+	var obsDone atomic.Bool
+	var obsOut string
+	var obsErr bool
+	go func() {
+		o, e := h.a.executeAgentTool(context.Background(), h.a.ai.convID, h.a.ai.reqSeq, snap, aiModeAuto, nil, ai.ToolCall{
+			ID:       "call_live_obs",
+			Type:     "function",
+			Function: ai.ToolCallFunction{Name: "ssh_exec", Arguments: `{"command":"touch /tmp/should-not-run"}`},
+		})
+		obsOut, obsErr = o, e
+		obsDone.Store(true)
+	}()
+	h.pump("等待只读模式实时拦截", func() bool { return obsDone.Load() })
+	if !obsErr || !strings.Contains(obsOut, "只读观察") {
+		t.Fatalf("期望运行中切换为只读立即拦截写入，err=%v out=%s", obsErr, obsOut)
+	}
+
+	h.a.ai.mode = aiModeAuto
+	h.a.toggleAITakeover()
+	var tkDone atomic.Bool
+	var tkOut string
+	var tkErr bool
+	go func() {
+		o, e := h.a.executeAgentTool(context.Background(), h.a.ai.convID, h.a.ai.reqSeq, snap, aiModeAuto, nil, ai.ToolCall{
+			ID:       "call_takeover",
+			Type:     "function",
+			Function: ai.ToolCallFunction{Name: "ssh_exec", Arguments: `{"command":"echo hi"}`},
+		})
+		tkOut, tkErr = o, e
+		tkDone.Store(true)
+	}()
+	h.pump("等待人工接管拦截", func() bool { return tkDone.Load() })
+	if !tkErr || !strings.Contains(tkOut, "人工接管") {
+		t.Fatalf("期望人工接管立即拦截命令，err=%v out=%s", tkErr, tkOut)
+	}
+	h.a.toggleAITakeover() // 恢复
+
+	// P0-3b: 审批卡片将普通命令编辑为高危阻止命令时必须重新拦截
+	var editDone atomic.Bool
+	var editOut string
+	var editErr bool
+	go func() {
+		o, e := h.a.executeAgentTool(context.Background(), h.a.ai.convID, h.a.ai.reqSeq, snap, aiModeConfirm, nil, ai.ToolCall{
+			ID:       "call_edit_block",
+			Type:     "function",
+			Function: ai.ToolCallFunction{Name: "ssh_exec", Arguments: `{"command":"echo safe"}`},
+		})
+		editOut, editErr = o, e
+		editDone.Store(true)
+	}()
+	h.pump("等待审批卡片出现", func() bool { return h.a.ai.pendingApproval != nil })
+	h.a.resolveAgentApproval(h.a.ai.pendingApproval, aiApprovalDecision{
+		approved:  true,
+		editedCmd: "rm -rf /",
+	})
+	h.pump("等待编辑命令触发高危二次确认", func() bool {
+		return h.a.ai.pendingApproval != nil && h.a.ai.pendingApproval.dangerous
+	})
+	h.tt.Frame()
+	if !h.tt.HasText("编辑后的命令包含高危操作") || !h.tt.HasText("检测到高危命令：rm") {
+		t.Fatalf("期望展示高危二次确认卡片，texts=%q", h.tt.Texts())
+	}
+	h.click("拒绝")
+	h.pump("等待编辑命令安全重检结果", func() bool { return editDone.Load() })
+	if !editErr || !strings.Contains(editOut, "取消执行编辑后的高危命令") {
+		t.Fatalf("期望拒绝编辑后的高危命令，err=%v out=%s", editErr, editOut)
+	}
+
+	// P0-4a: 生产/最小上下文模式下系统提示词不包含 IP 和跳板链路
+	prodSnap := aiSessionSnapshot{
+		hasTab:          true,
+		hostName:        "prod-web-01",
+		hostAddr:        "10.88.99.77",
+		hostPort:        2222,
+		liveUser:        "ops",
+		production:      true,
+		minimalTopology: true,
+		jumpChain:       []string{"bastion.internal"},
+		activeForwards:  []string{"local 127.0.0.1:8080 -> 10.0.0.5:80"},
+	}
+	sysPrompt := agentSystemPrompt(prodSnap, aiModeConfirm)
+	for _, secretTopo := range []string{"10.88.99.77", "bastion.internal", "10.0.0.5:80"} {
+		if strings.Contains(sysPrompt, secretTopo) {
+			t.Fatalf("最小上下文模式下不应暴露拓扑 %q: %s", secretTopo, sysPrompt)
+		}
+	}
+
+	// P0-4b & P1-2: 跨服务商切换自动隔离旧会话历史，且 ToolsUnsupported=true 自动降级为纯聊天（不传 tools）
+	if len(h.a.ai.turns) == 0 {
+		t.Fatalf("切换服务商前应已有历史轮次")
+	}
+	if err := h.a.switchAIProviderModel("openai", "gpt-5.4"); err != nil {
+		t.Fatalf("切换服务商失败: %v", err)
+	}
+	if len(h.a.ai.turns) != 0 || len(h.a.ai.chatHistory) != 0 || h.a.ai.prevConvSummary == "" {
+		t.Fatalf("期望切换服务商后开启新会话并保留脱敏摘要，turns=%d hist=%d summary=%q",
+			len(h.a.ai.turns), len(h.a.ai.chatHistory), h.a.ai.prevConvSummary)
+	}
+	h.a.startAgentRun("解释问题", "解释问题", nil, "")
+	h.pump("等待降级为纯聊天请求完成", func() bool { return !h.a.ai.loading })
+	if lastHadTools.Load() {
+		t.Fatalf("ToolsUnsupported=true 的模型不应发送 tools 定义, cfg=%+v", h.a.activeAIConfig())
+	}
+}

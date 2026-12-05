@@ -267,6 +267,9 @@ func (a *app) execAgentForwardList(ctx context.Context, snap aiSessionSnapshot) 
 }
 
 func (a *app) execAgentForwardCreate(ctx context.Context, convID string, seq uint64, snap aiSessionSnapshot, mode aiPermissionMode, toolRec *aiToolRecord, rawArgs string) (string, bool) {
+	if snap.takeover {
+		return "用户已人工接管终端，Agent 已暂停创建端口转发。", true
+	}
 	if mode == aiModeObserver {
 		return "当前权限模式为「只读观察」，已阻止创建端口转发。", true
 	}
@@ -430,6 +433,9 @@ func (a *app) execAgentSessionRead(ctx context.Context, turnState *aiTurnExecSta
 }
 
 func (a *app) execAgentMultiHostExec(ctx context.Context, convID string, seq uint64, snap aiSessionSnapshot, mode aiPermissionMode, turnState *aiTurnExecState, toolRec *aiToolRecord, rawArgs string) (string, bool) {
+	if snap.takeover {
+		return "用户已人工接管终端，Agent 已暂停批量执行。", true
+	}
 	if mode == aiModeObserver {
 		return "当前权限模式为「只读观察」，已阻止批量执行命令。", true
 	}

@@ -84,7 +84,7 @@
 | `forward` | 端口转发规则：名称、类型（local / remote / dynamic）、可选的绑定主机 ID、监听地址和端口、目标地址和端口。没有密码 |
 | `key` | 名称、类型（ed25519 / rsa / ecdsa）、私钥（OpenSSH PEM）、公钥、指纹、**口令（可选）**、创建时间 |
 | `knownhost` | 已信任的服务器：规范化的地址（如 `[example.com]:2222`）和它的公钥。记录 ID 由地址的 SHA-256 派生，两台设备各自信任同一台服务器时合并成一条 |
-| `settings` | 随同步的偏好设置（外观、终端字体与主题、选中自动复制、右键行为、AI 全局规则 `aiRules`、自定义允许/禁止/脱敏正则 `aiAllowRules`/`aiDenyRules`/`aiRedactRules`、自定义斜杠剧本 `aiSlashPlaybooks`、外部 MCP Server 配置 `aiMcpServers`、AI 助手多配置含 `proxyId`/`headers`/`contextWindow`/`maxSteps`/`reasoningEffort` 及**加密的 API Key 与自定义 Headers** 等）。固定记录 ID `settings`，多台设备修改后按 `rev` 取较新者，写入走 `JSONChange` 保留未知字段 |
+| `settings` | 随同步的偏好设置（外观、终端字体与主题、选中自动复制、右键行为、AI 全局规则 `aiRules`、自定义允许/禁止/脱敏正则 `aiAllowRules`/`aiDenyRules`/`aiRedactRules`、自定义斜杠剧本 `aiSlashPlaybooks`、外部 MCP Server 配置 `aiMcpServers`、AI 助手多配置含 `proxyId`/`headers`/`contextWindow`/`maxSteps`/`reasoningEffort`/`toolsUnsupported` 及**加密的 API Key 与自定义 Headers** 等）。固定记录 ID `settings`，多台设备修改后按 `rev` 取较新者，写入走 `JSONChange` 保留未知字段 |
 | `snippet` | 名称、正文。正文里的 `{{变量名}}`（英文字母、数字、下划线）在发送到终端时填写，填写的值不入库 |
 | `aichat` | AI Agent 历史会话：归属作用域（主机 ID / 本地终端 / 全局）、会话标题、置顶标记（`pinned`）、创建与更新时间、结构化执行计划（`plan`）、各轮问答与工具调用摘要、压缩后的上下文消息历史（`chatHistory`，落盘前剥离多模态图片 base64）。**独立加密保存在 `<配置目录>/aichat.vault.json`**（固定分片 ID `<主VaultID>:aichat`，与主保险库共享 VK，仅在 `Unlocked` 时落盘，单作用域最多 15 条、全局最多 60 条）；旧版留在 `vault.json` 内的记录会在解锁后自动迁移并清理。默认仅本机加密保存，在「设置 → 同步」开启「同步 AI 会话历史」后随云同步与同步文件夹双向合并 |
 | 以后 | 身份（用户名 + 认证方式，可被多台主机复用） |
@@ -113,7 +113,7 @@
 
 - **第一次保存秘密时设置主密码**：添加私钥、在主机表单里填密码、连接时勾选“记住密码”，三者第一次发生时弹出“设置主密码”。在此之前保险库处于“未加密”状态：只有主机信息，没有任何秘密，记录以明文 JSON 保存。
 - **设置主密码时换一把新的保险库密钥**并加密全部记录。旧的未加密文件即使留在备份里，也只有主机信息。
-- **在这台设备上记住**（默认勾选）：把保险库密钥 VK 存进系统安全存储（`mygo.Secrets`：macOS 钥匙串、Windows 凭据管理器、Linux Secret Service），下次启动自动解锁。数据本身仍然在 `vault.json` 里。系统安全存储里还有同步密码（如果开了 WebDAV）以及本机内置 MCP Server Bearer 令牌（`ai-mcp-token`），同样不参与同步。本机配置 `device.json` 还可保存仅本机生效的 `aiAuditFile`、`aiMcpServerOn`、`aiMcpPort`；开启文件审计时，操作审计日志以 `0600` 权限写入配置目录下的 `ai-audit.jsonl`。不勾选“记住”时，每次启动先输入主密码。
+- **在这台设备上记住**（默认勾选）：把保险库密钥 VK 存进系统安全存储（`mygo.Secrets`：macOS 钥匙串、Windows 凭据管理器、Linux Secret Service），下次启动自动解锁。数据本身仍然在 `vault.json` 里。系统安全存储里还有同步密码（如果开了 WebDAV）以及本机内置 MCP Server Bearer 令牌（`ai-mcp-token`），同样不参与同步。本机配置 `device.json` 还可保存仅本机生效的 `aiAuditFile`、`aiMinimalContext`、`aiMcpServerOn`、`aiMcpPort`；开启文件审计时，操作审计日志以 `0600` 权限写入配置目录下的 `ai-audit.jsonl`。不勾选“记住”时，每次启动先输入主密码。
 - 系统没有安全存储（例如没有 Secret Service 的 Linux）时，“记住”不可用，每次输入主密码。
 
 ## 不再读取外部配置

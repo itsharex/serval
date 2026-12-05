@@ -135,18 +135,19 @@ type aiCustomSlash struct {
 
 // aiProfile 保存单个 AI 服务商与模型配置，密钥随保险库加密存储。
 type aiProfile struct {
-	ID              string            `json:"id"`
-	Name            string            `json:"name"`
-	BaseURL         string            `json:"baseURL"`
-	Model           string            `json:"model"`
-	APIKey          string            `json:"apiKey,omitempty"`
-	Models          []string          `json:"models,omitempty"`
-	Disabled        bool              `json:"disabled,omitempty"`
-	ProxyID         string            `json:"proxyId,omitempty"`
-	Headers         map[string]string `json:"headers,omitempty"`
-	ContextWindow   int               `json:"contextWindow,omitempty"`
-	MaxSteps        int               `json:"maxSteps,omitempty"`
-	ReasoningEffort string            `json:"reasoningEffort,omitempty"`
+	ID               string            `json:"id"`
+	Name             string            `json:"name"`
+	BaseURL          string            `json:"baseURL"`
+	Model            string            `json:"model"`
+	APIKey           string            `json:"apiKey,omitempty"`
+	Models           []string          `json:"models,omitempty"`
+	Disabled         bool              `json:"disabled,omitempty"`
+	ProxyID          string            `json:"proxyId,omitempty"`
+	Headers          map[string]string `json:"headers,omitempty"`
+	ContextWindow    int               `json:"contextWindow,omitempty"`
+	MaxSteps         int               `json:"maxSteps,omitempty"`
+	ReasoningEffort  string            `json:"reasoningEffort,omitempty"`
+	ToolsUnsupported bool              `json:"toolsUnsupported,omitempty"`
 }
 
 // deviceSettings 是只属于当前这台设备的设置，保存在配置目录下的 device.json，
@@ -175,6 +176,8 @@ type deviceSettings struct {
 	AIMode uint8 `json:"aiMode,omitempty"`
 	// DisableAIRedact 为真时关闭发送给 AI 前的私钥/Token/密码自动脱敏。默认开启脱敏。
 	DisableAIRedact bool `json:"disableAIRedact,omitempty"`
+	// AIMinimalContext 为真时默认只发送最小主机上下文（隐藏 IP、跳板链路与端口转发拓扑）。
+	AIMinimalContext bool `json:"aiMinimalContext,omitempty"`
 	// AIAuditFile 为真时将 AI 操作审计记录追加写入本机配置目录下的 ai-audit.jsonl (0600)。
 	AIAuditFile bool `json:"aiAuditFile,omitempty"`
 	// AIMCPServerOn 为真时在本机 127.0.0.1 开启 Serval 内置 MCP Server。
@@ -301,33 +304,34 @@ type settingsPanel struct {
 	showS3Secret     bool
 
 	// AI 助手页草稿
-	editingProfileID string
-	aiProfileName    string
-	aiBaseURL        string
-	aiModel          string
-	aiKey            string
-	aiProxyIdx       int
-	aiReasoningIdx   int
-	aiContextWinText string
-	aiMaxStepsText   string
-	aiHeadersText    string
-	aiShowAdv        bool
-	aiShowRules      bool
-	aiShowMCP        bool
-	aiRulesDraft     string
-	aiAllowDraft     string
-	aiDenyDraft      string
-	aiRedactDraft    string
-	aiMCPNewName     string
-	aiMCPNewURL      string
-	aiMCPStatusMsg   string
-	showAIKey        bool
-	aiModels         []string
-	aiManualModel    bool
-	aiFetchBusy      bool
-	aiTestBusy       bool
-	aiTestOK         bool
-	aiTestMsg        string
+	editingProfileID   string
+	aiProfileName      string
+	aiBaseURL          string
+	aiModel            string
+	aiKey              string
+	aiProxyIdx         int
+	aiReasoningIdx     int
+	aiContextWinText   string
+	aiMaxStepsText     string
+	aiHeadersText      string
+	aiToolsUnsupported bool
+	aiShowAdv          bool
+	aiShowRules        bool
+	aiShowMCP          bool
+	aiRulesDraft       string
+	aiAllowDraft       string
+	aiDenyDraft        string
+	aiRedactDraft      string
+	aiMCPNewName       string
+	aiMCPNewURL        string
+	aiMCPStatusMsg     string
+	showAIKey          bool
+	aiModels           []string
+	aiManualModel      bool
+	aiFetchBusy        bool
+	aiTestBusy         bool
+	aiTestOK           bool
+	aiTestMsg          string
 
 	// WebDAV 专用字段
 	webdavServer   string
@@ -1765,13 +1769,19 @@ func normalizeAIProfile(prof aiProfile) aiProfile {
 		}
 	}
 	return aiProfile{
-		ID:       id,
-		Name:     name,
-		BaseURL:  baseURL,
-		Model:    strings.TrimSpace(prof.Model),
-		APIKey:   strings.TrimSpace(prof.APIKey),
-		Models:   mergeModelLists(prof.Models),
-		Disabled: prof.Disabled,
+		ID:               id,
+		Name:             name,
+		BaseURL:          baseURL,
+		Model:            strings.TrimSpace(prof.Model),
+		APIKey:           strings.TrimSpace(prof.APIKey),
+		Models:           mergeModelLists(prof.Models),
+		Disabled:         prof.Disabled,
+		ProxyID:          prof.ProxyID,
+		Headers:          prof.Headers,
+		ContextWindow:    prof.ContextWindow,
+		MaxSteps:         prof.MaxSteps,
+		ReasoningEffort:  prof.ReasoningEffort,
+		ToolsUnsupported: prof.ToolsUnsupported,
 	}
 }
 
@@ -1818,13 +1828,19 @@ func dedupAIProfiles(profiles []aiProfile, activeID string) ([]aiProfile, string
 		if !exists {
 			s := &slot{
 				profile: aiProfile{
-					ID:       pid,
-					Name:     strings.TrimSpace(raw.Name),
-					BaseURL:  strings.TrimSpace(raw.BaseURL),
-					Model:    strings.TrimSpace(raw.Model),
-					APIKey:   strings.TrimSpace(raw.APIKey),
-					Models:   mergeModelLists(raw.Models),
-					Disabled: raw.Disabled,
+					ID:               pid,
+					Name:             strings.TrimSpace(raw.Name),
+					BaseURL:          strings.TrimSpace(raw.BaseURL),
+					Model:            strings.TrimSpace(raw.Model),
+					APIKey:           strings.TrimSpace(raw.APIKey),
+					Models:           mergeModelLists(raw.Models),
+					Disabled:         raw.Disabled,
+					ProxyID:          raw.ProxyID,
+					Headers:          raw.Headers,
+					ContextWindow:    raw.ContextWindow,
+					MaxSteps:         raw.MaxSteps,
+					ReasoningEffort:  raw.ReasoningEffort,
+					ToolsUnsupported: raw.ToolsUnsupported,
 				},
 				active: isActive,
 			}
@@ -1852,13 +1868,19 @@ func dedupAIProfiles(profiles []aiProfile, activeID string) ([]aiProfile, string
 		if replace {
 			fallbackKey := cur.profile.APIKey
 			cur.profile = aiProfile{
-				ID:       pid,
-				Name:     strings.TrimSpace(raw.Name),
-				BaseURL:  strings.TrimSpace(raw.BaseURL),
-				Model:    strings.TrimSpace(raw.Model),
-				APIKey:   newKey,
-				Models:   mergedModels,
-				Disabled: raw.Disabled,
+				ID:               pid,
+				Name:             strings.TrimSpace(raw.Name),
+				BaseURL:          strings.TrimSpace(raw.BaseURL),
+				Model:            strings.TrimSpace(raw.Model),
+				APIKey:           newKey,
+				Models:           mergedModels,
+				Disabled:         raw.Disabled,
+				ProxyID:          raw.ProxyID,
+				Headers:          raw.Headers,
+				ContextWindow:    raw.ContextWindow,
+				MaxSteps:         raw.MaxSteps,
+				ReasoningEffort:  raw.ReasoningEffort,
+				ToolsUnsupported: raw.ToolsUnsupported,
 			}
 			if cur.profile.APIKey == "" {
 				cur.profile.APIKey = fallbackKey
@@ -1930,7 +1952,8 @@ func (a *app) startEditingAIProfile(prof aiProfile) {
 		p.aiMaxStepsText = strconv.Itoa(norm.MaxSteps)
 	}
 	p.aiHeadersText = formatAIHeadersText(norm.Headers)
-	p.aiShowAdv = norm.ProxyID != "" || norm.ReasoningEffort != "" || norm.ContextWindow > 0 || norm.MaxSteps > 0 || len(norm.Headers) > 0
+	p.aiToolsUnsupported = norm.ToolsUnsupported
+	p.aiShowAdv = norm.ProxyID != "" || norm.ReasoningEffort != "" || norm.ContextWindow > 0 || norm.MaxSteps > 0 || len(norm.Headers) > 0 || norm.ToolsUnsupported
 	p.aiModels = mergeModelLists(norm.Models)
 	p.aiManualModel = len(p.aiModels) == 0
 	p.aiTestMsg = ""
@@ -2218,18 +2241,19 @@ func (a *app) commitAISettings() {
 	maxSteps, _ := strconv.Atoi(strings.TrimSpace(p.aiMaxStepsText))
 
 	updated := aiProfile{
-		ID:              p.editingProfileID,
-		Name:            name,
-		BaseURL:         baseURL,
-		Model:           model,
-		APIKey:          key,
-		Models:          mergeModelLists(p.aiModels),
-		Disabled:        disabled,
-		ProxyID:         proxyID,
-		Headers:         hdrs,
-		ContextWindow:   ctxWin,
-		MaxSteps:        maxSteps,
-		ReasoningEffort: reasoning,
+		ID:               p.editingProfileID,
+		Name:             name,
+		BaseURL:          baseURL,
+		Model:            model,
+		APIKey:           key,
+		Models:           mergeModelLists(p.aiModels),
+		Disabled:         disabled,
+		ProxyID:          proxyID,
+		Headers:          hdrs,
+		ContextWindow:    ctxWin,
+		MaxSteps:         maxSteps,
+		ReasoningEffort:  reasoning,
+		ToolsUnsupported: p.aiToolsUnsupported,
 	}
 
 	wasActive := activeID == updated.ID
@@ -2249,6 +2273,7 @@ func (a *app) commitAISettings() {
 			old.ContextWindow == updated.ContextWindow &&
 			old.MaxSteps == updated.MaxSteps &&
 			old.ReasoningEffort == updated.ReasoningEffort &&
+			old.ToolsUnsupported == updated.ToolsUnsupported &&
 			maps.Equal(old.Headers, updated.Headers) &&
 			slices.Equal(old.Models, updated.Models) &&
 			a.settings.ActiveAIProfile == activeID &&
@@ -2533,6 +2558,13 @@ func (a *app) aiSettingsSection(c *ui.Context, colors design.Colors) {
 		}
 		ui.Text(c, "读取终端输出、日志文件和剪贴板内容时自动遮蔽常见私钥与凭据（保存在本机设置）。").
 			FontSize(design.TextSmall).TextColor(t.TextMuted)
+		minCtx := a.local.AIMinimalContext
+		c.Key("aiMinimalCtxToggle")
+		if ui.Checkbox(c, &minCtx, "仅发送最小主机上下文（默认隐藏 IP、跳板与端口转发拓扑）").Changed() {
+			next := a.local
+			next.AIMinimalContext = minCtx
+			_ = a.saveLocal(next)
+		}
 		auditFile := a.local.AIAuditFile
 		c.Key("aiAuditFileToggle")
 		if ui.Checkbox(c, &auditFile, "将 AI 工具与文件变更审计写入本机日志文件（ai-audit.jsonl）").Changed() {
@@ -2925,6 +2957,10 @@ func (a *app) renderAIProfileEditor(c *ui.Context, colors design.Colors) {
 			ui.TextArea(c, &p.aiHeadersText).Height(48).Font(design.FontTerminal).FontSize(design.TextSmall).
 				Placeholder("X-Custom-Header: value")
 		})
+		c.Key("setAIToolsUnsupported")
+		if ui.Checkbox(c, &p.aiToolsUnsupported, "禁用工具调用（仅用于聊天与选区解释）").Changed() {
+			a.commitAISettings()
+		}
 	}
 
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -2973,6 +3009,7 @@ func (a *app) renderAIProfileEditor(c *ui.Context, colors design.Colors) {
 				}
 
 				var err error
+				var capRep *ai.CapabilityReport
 				if testModel != "" {
 					chatClient := ai.NewClient(ai.Config{
 						BaseURL: baseURL,
@@ -2980,7 +3017,9 @@ func (a *app) renderAIProfileEditor(c *ui.Context, colors design.Colors) {
 						APIKey:  key,
 						Timeout: 12 * time.Second,
 					})
-					_, err = chatClient.Chat(ctx, []ai.Message{{Role: "user", Content: "hi"}})
+					rep := chatClient.ProbeCapabilities(ctx)
+					capRep = &rep
+					err = rep.Err
 					if err != nil && !manualModel && len(candidates) > 1 {
 						var apiErr *ai.APIError
 						if errors.As(err, &apiErr) && (apiErr.StatusCode == 400 || apiErr.StatusCode == 404 || apiErr.StatusCode == 422) {
@@ -2996,8 +3035,10 @@ func (a *app) renderAIProfileEditor(c *ui.Context, colors design.Colors) {
 									APIKey:  key,
 									Timeout: 10 * time.Second,
 								})
-								if _, altErr := altClient.Chat(ctx, []ai.Message{{Role: "user", Content: "hi"}}); altErr == nil {
+								altRep := altClient.ProbeCapabilities(ctx)
+								if altRep.Err == nil {
 									testModel = alt
+									capRep = &altRep
 									err = nil
 									break
 								}
@@ -3017,18 +3058,32 @@ func (a *app) renderAIProfileEditor(c *ui.Context, colors design.Colors) {
 					if len(fetchedModels) > 0 && p.open && p.editingProfileID == targetID {
 						p.aiModels = mergeModelLists(fetchedModels)
 					}
+					if capRep != nil && capRep.Err == nil && p.open && p.editingProfileID == targetID {
+						p.aiToolsUnsupported = !capRep.ToolsOK
+					}
 					if testModel != "" && p.open && p.editingProfileID == targetID && !p.aiManualModel {
 						p.aiModel = testModel
 						a.commitAISettings()
 					} else if len(fetchedModels) > 0 && targetID != "" {
 						a.syncFetchedAIModels(targetID, mergeModelLists(fetchedModels))
+					} else if capRep != nil && capRep.Err == nil && p.open && p.editingProfileID == targetID {
+						a.commitAISettings()
 					}
 					if err != nil {
 						p.aiTestOK = false
 						p.aiTestMsg = "连接测试失败：" + friendlyAIError(err)
 					} else {
 						p.aiTestOK = true
-						if testModel != "" {
+						if capRep != nil && testModel != "" {
+							mark := func(ok bool) string {
+								if ok {
+									return "✓"
+								}
+								return "✗"
+							}
+							p.aiTestMsg = fmt.Sprintf("连接测试成功（%s）：对话 %s · 流式 %s · 工具调用 %s",
+								testModel, mark(capRep.ChatOK), mark(capRep.StreamOK), mark(capRep.ToolsOK))
+						} else if testModel != "" {
 							p.aiTestMsg = fmt.Sprintf("连接测试成功，模型 %s 响应正常。", testModel)
 						} else {
 							p.aiTestMsg = "连接测试成功，AI 服务响应正常。"

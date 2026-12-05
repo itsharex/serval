@@ -181,7 +181,9 @@ hostKeyDialog → authDialog → challengeDialog → hostDialog → proxiesDialo
 
 ### AI Agent 安全、并发与 MCP 架构
 
-- **AST Fail-Closed 安全门控与不可信输出隔离（`core/ai/safety.go`、`core/ai/sanitize.go`、`core/ai/redact.go`）**：Unix Shell 命令通过 `mvdan.cc/sh/v3` 解析 AST，解析失败一律按危险处理（Fail-Closed）；支持 Windows 规则、自定义允许/禁止正则、`IsSensitiveReadPath` 敏感路径读拦截与本机 Serval 配置/保险库目录硬阻断；工具返回前剥离 ANSI/双向控制字符并包裹 `<untrusted_tool_output>`，同时按内置与自定义规则脱敏凭据。
+- **AST Fail-Closed 安全门控与统一出站脱敏（`core/ai/safety.go`、`core/ai/sanitize.go`、`core/ai/redact.go`）**：Unix Shell 命令通过 `mvdan.cc/sh/v3` 解析 AST，解析失败一律按危险处理（Fail-Closed）；支持 Windows 规则、自定义允许/禁止正则、`IsSensitiveReadPath` 敏感路径读拦截与本机 Serval 配置/保险库目录硬阻断；工具返回前剥离 ANSI/双向控制字符并包裹 `<untrusted_tool_output>`；`Client.RedactFunc` 在 `Chat` 与 `streamChatWithRetry` 唯一出站关口对用户输入、历史消息、工具参数与压缩摘要统一执行内置及自定义脱敏。
+- **窗格固定、实时权限同步与跨服务商隔离（`aiagent.go`、`aipanel.go`）**：`aiSessionSnapshot` 绑定发起时的 `paneID` 与 `pinnedClient`，防止分屏切换或 SSH 重连导致目标漂移；每次工具调用实时同步收紧的权限模式、撤销会话授权与“人工接管”状态，审批卡片编辑命令后强制重跑 AST 与保险库检查；切换模型服务商时自动开启新会话隔离旧历史（可选迁入脱敏摘要），最小上下文模式默认隐藏 IP/跳板/转发拓扑。
+- **能力探测与断连安全（`core/ai/client.go`）**：`ProbeCapabilities` 独立探测对话、流式与工具调用三项能力，不支持工具的模型自动降级为纯聊天模式；非只读命令或文件写入发生连接中断/超时时标记 `toolUnknown`（“结果未知”），区分“仅重生成解释”与“先检查远端状态”。
 - **后台长任务与多机协同（`aiagent_jobs.go`、`aiagent_tools.go`）**：`exec_start` / `exec_poll` / `exec_stop` 绑定 `a.vaultCtx` 并在关闭标签或锁定时自动取消；Windows 本地命令通过 Job Object 清理进程树；`multi_host_exec` 采用金丝雀首台试跑与逐批确认机制。
 - **操作审计与双向 MCP（`aiaudit.go`、`core/aimcp/`、`aimcp.go`）**：所有命令执行、文件修改与 MCP 调用记录脱敏后的审计条目（内存 200 条 + 可选 `0600` `ai-audit.jsonl`）；内置 MCP Server 仅监听 `127.0.0.1` 并校验 `mygo.Secrets` 中的 Bearer 令牌，外部调用写/执行类工具强制降级为原生确认卡片审批。
 

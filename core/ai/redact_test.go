@@ -73,3 +73,39 @@ func TestRedactExtendedAndSanitize(t *testing.T) {
 		t.Fatalf("unexpected untrusted wrapper: %s", wrapped)
 	}
 }
+
+func TestRedactMessagesCoversAllRolesAndToolArgs(t *testing.T) {
+	sec := "sk-proj-1234567890abcdef1234567890abcdef"
+	msgs := []Message{
+		{Role: "system", Content: "token=" + sec},
+		{Role: "user", Content: "请检查 " + sec},
+		{
+			Role:             "assistant",
+			ReasoningContent: "thought " + sec,
+			ToolCalls: []ToolCall{{
+				ID:       "c1",
+				Type:     "function",
+				Function: ToolCallFunction{Name: "ssh_exec", Arguments: `{"command":"echo ` + sec + `"}`},
+			}},
+		},
+		{Role: "tool", ToolCallID: "c1", Content: "out=" + sec},
+	}
+	redacted, cnt := RedactMessages(msgs, nil)
+	if cnt < 5 {
+		t.Fatalf("expected >= 5 redactions across messages, got %d", cnt)
+	}
+	for i, m := range redacted {
+		if strings.Contains(m.Content, sec) || strings.Contains(m.ReasoningContent, sec) {
+			t.Fatalf("message[%d] still contains raw secret: %+v", i, m)
+		}
+		for _, tc := range m.ToolCalls {
+			if strings.Contains(tc.Function.Arguments, sec) {
+				t.Fatalf("tool call still contains raw secret: %s", tc.Function.Arguments)
+			}
+		}
+	}
+	// 原切片不应被原地篡改
+	if !strings.Contains(msgs[1].Content, sec) {
+		t.Fatalf("input slice should not be mutated in place")
+	}
+}

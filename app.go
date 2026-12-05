@@ -210,13 +210,15 @@ type app struct {
 	updater        appUpdater
 	update         updateModel
 	// lastCopiedText 记录最近一次从终端复制的文字，供 AI 报错分析直接引用。
-	lastCopiedText string
-	lastCopiedAt   time.Time
-	restore        restorePanel
-	setup          setupSheet
-	unlock         unlockState
-	pal            palette
-	askingLock     bool
+	lastCopiedText   string
+	lastCopiedAt     time.Time
+	lastCopiedTabID  int
+	lastCopiedPaneID int
+	restore          restorePanel
+	setup            setupSheet
+	unlock           unlockState
+	pal              palette
+	askingLock       bool
 	// broadcastOn 为真时，当前焦点窗格的键盘输入会同时发到 broadcast 里的其他窗格。
 	broadcastOn bool
 	// broadcast 是参与广播的窗格 id，只在主线程读写。
@@ -534,6 +536,8 @@ func (a *app) lockVault() {
 	a.lastDrawer = ""
 	a.lastCopiedText = ""
 	a.lastCopiedAt = time.Time{}
+	a.lastCopiedTabID = 0
+	a.lastCopiedPaneID = 0
 	if a.probeCancel != nil {
 		a.probeCancel()
 		a.probeCancel = nil
@@ -1494,6 +1498,8 @@ func (a *app) createTerminal(t *tab, p *pane, conn shellConn, shell *sshconn.She
 				if strings.TrimSpace(text) != "" {
 					a.lastCopiedText = text
 					a.lastCopiedAt = time.Now()
+					a.lastCopiedTabID = t.id
+					a.lastCopiedPaneID = p.id
 				}
 				a.copied(by)
 			})
@@ -2959,6 +2965,7 @@ func (a *app) switchAIProviderModel(providerID, modelName string) error {
 		return nil
 	}
 	profiles, _ := dedupAIProfiles(a.settings.AIProfiles, a.settings.ActiveAIProfile)
+	oldProviderID := a.activeAIConfig().ID
 	for i, prof := range profiles {
 		if prof.ID != providerID {
 			continue
@@ -2979,6 +2986,7 @@ func (a *app) switchAIProviderModel(providerID, modelName string) error {
 		if a.settingsPanel.open && a.settingsPanel.editingProfileID == norm.ID {
 			a.settingsPanel.aiModel = modelName
 		}
+		a.isolateConversationOnProviderChange(oldProviderID, norm.ID)
 		return nil
 	}
 	cfg := a.activeAIConfig()
@@ -3131,6 +3139,13 @@ func paneUserAndDir(t *tab, p *pane) (user, dir string) {
 
 func (a *app) aiClient() *ai.Client {
 	cfg := a.activeAIConfig()
+	var redactFn func(string) (string, int)
+	if !a.disableAIRedact.Load() {
+		_, _, redactRx := a.compiledAIRegexes()
+		redactFn = func(s string) (string, int) {
+			return ai.RedactSecretsWithCustom(s, redactRx)
+		}
+	}
 	return ai.NewClient(ai.Config{
 		BaseURL:         cfg.BaseURL,
 		APIKey:          cfg.APIKey,
@@ -3138,6 +3153,7 @@ func (a *app) aiClient() *ai.Client {
 		ProxyURL:        a.aiProxyURLForProfile(cfg),
 		Headers:         cfg.Headers,
 		ReasoningEffort: cfg.ReasoningEffort,
+		RedactFunc:      redactFn,
 	})
 }
 

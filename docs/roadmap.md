@@ -463,6 +463,9 @@
   - `aipanel.go`、`aiinline.go`、`core/ai/markdown.go`：审批卡片快捷键（`Esc`/`E`/`⌘Enter`）与拒绝补充反馈、Unified Diff `+N/-M` 行号/高亮/放大审阅与一键回滚、只读工具组折叠、完整输出/审计弹窗、全局待批红点与上下文仪表盘 `/compact`、输入历史与排队、对话分支（Fork）/置顶/检索/导出 Markdown、终端行内快捷 AI（`⌘⇧I`）、编辑器审查与监控面板联动，以及中英双语国际化。
 - **能力生态与可控性**：
   - `aiagent_jobs.go`、`aiagent_tools.go`、`aiaudit.go`、`core/aimcp/`、`aimcp.go`：后台长任务（`exec_start`/`exec_poll`/`exec_stop`）、文件检索查找（`sftp_grep`/`sftp_find`）、端口转发工具（`forward_list`/`forward_create`）、多机协同金丝雀批量执行（`sessions_list`/`session_read`/`multi_host_exec`）、主机级 AI 策略（`readonly`/`disabled`/`local_only`）与运维备注、全局规则与自定义正则/斜杠剧本、模型代理/自定义 Header/推理强度/多模态图片附件、操作审计日志与双向 MCP Server/Client。
+- **生产排障 P0 安全边界与 P1 值班交互**：
+  - 固定分屏窗格 `paneID` 与同窗格 `⌘E` 来源绑定、唯一出站口统一脱敏与外发内容预览、运行中实时权限同步/编辑命令重检/人工接管、跨服务商历史隔离与最小系统拓扑；
+  - 标题栏直接显示 `窗格 #N` 与实时权限胶囊、首次引导（本地 Ollama / 云端服务商）、三项能力探测（对话/流式/工具）与纯聊天降级、断连写操作“结果未知”隔离重试与 `/diff-hosts` 多机只读对比。
 
 ---
 
