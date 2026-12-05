@@ -6,8 +6,8 @@ import (
 	"strings"
 )
 
-// IsDangerousCommand 通过词法切分识别可能造成系统破坏、数据丢失、意外关机或含隐蔽换行的危险命令。
-// 相比简单子串匹配，能区分 `grep reboot log` 等安全查询与真正的高危调用。
+// IsDangerousCommand 通过 POSIX Shell AST 解析识别可能造成系统破坏、数据丢失、意外关机或含隐蔽换行的危险命令。
+// 相比简单子串匹配，能区分 `grep reboot log` 等安全查询与真正的高危调用，并能穿透 if/for/while/子shell/命令组。
 func IsDangerousCommand(cmd string) bool {
 	trimmed := strings.TrimSpace(cmd)
 	if trimmed == "" {
@@ -19,105 +19,135 @@ func IsDangerousCommand(cmd string) bool {
 		return true
 	}
 
-	// Fork 炸弹
-	if strings.Contains(trimmed, ":(){") && strings.Contains(trimmed, ":|:&") {
-		return true
-	}
-
-	// 递归检查 $(...)、反引号及进程替换 <(...) / >(...) 中的内嵌子命令
-	for _, sub := range extractCommandSubstitutions(trimmed) {
-		if IsDangerousCommand(sub) {
-			return true
-		}
-	}
-
-	// 按 shell 分隔符切分子命令（含单个后台 &）
-	segments := splitShellSegments(trimmed)
-	for i, seg := range segments {
-		tokens := shellFields(seg)
-		if len(tokens) == 0 {
-			continue
-		}
-
-		// 检查管道到 shell 或常见脚本解释器（如 curl ... | sh, curl ... | python3）
-		if i > 0 {
-			idx := skipCommandWrappers(tokens)
-			if idx < len(tokens) {
-				first := normalizeProgName(tokens[idx])
-				if isShellProg(first) || isInterpreterProg(first) {
-					return true
-				}
-			}
-		}
-
-		// 检查重定向到设备节点或关键系统文件（包含 1>、&>、>| 等所有写法）
-		if hasDangerousRedirect(tokens) {
-			return true
-		}
-
-		// 剥离前置 sudo / doas / env / timeout / nice 等包装命令（含带参数选项）
-		idx := skipCommandWrappers(tokens)
-		if idx >= len(tokens) {
-			continue
-		}
-		prog := normalizeProgName(tokens[idx])
-		args := tokens[idx+1:]
-
-		// 递归检查 sh -c "..." / bash -ec "..." / eval "..."
-		if isShellProg(prog) {
-			if body, ok := extractShellInlineCmd(args); ok && IsDangerousCommand(body) {
-				return true
-			}
-		}
-		if prog == "eval" && len(args) > 0 {
-			if IsDangerousCommand(strings.Join(args, " ")) {
-				return true
-			}
-		}
-		if prog == "xargs" && len(args) > 0 {
-			xIdx := skipFlagsWithArgs(args, map[string]bool{"-I": true, "-n": true, "-P": true, "-d": true, "-L": true, "-s": true})
-			if xIdx < len(args) && isDangerousInvocation(normalizeProgName(args[xIdx]), args[xIdx+1:]) {
-				return true
-			}
-		}
-
-		if isDangerousInvocation(prog, args) {
-			return true
-		}
-	}
-
-	return false
+	return isDangerousScriptAST(trimmed, 0)
 }
 
 // IsDangerousExecCommand 判断 ssh_exec 传入的命令是否高危。
 // 与 IsDangerousCommand 不同，ssh_exec 是非交互执行，不会因粘贴换行自动回车，
-// 因此按 POSIX 语义折叠续行（\\\n -> ""）后逐行做高危词法检查，避免安全的多行只读脚本被误拦。
+// 因此按 POSIX 语义折叠续行（\\\n -> ""）后使用 Shell AST 对整段脚本（含多行 if/for/while 等结构）做安全检查。
 func IsDangerousExecCommand(cmd string) bool {
 	trimmed := strings.TrimSpace(cmd)
 	if trimmed == "" {
 		return false
 	}
-	if strings.Contains(trimmed, ":(){") && strings.Contains(trimmed, ":|:&") {
-		return true
-	}
 	normalized := strings.ReplaceAll(trimmed, "\\\r\n", "")
 	normalized = strings.ReplaceAll(normalized, "\\\n", "")
-	for _, line := range strings.FieldsFunc(normalized, func(r rune) bool { return r == '\r' || r == '\n' }) {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
+	return isDangerousScriptAST(normalized, 0)
+}
+
+func isDangerousScriptAST(script string, depth int) bool {
+	if depth > 16 {
+		return true
+	}
+	// Fork 炸弹
+	if strings.Contains(script, ":(){") && strings.Contains(script, ":|:&") {
+		return true
+	}
+
+	list, _ := ParseShellAST(script)
+	if list == nil {
+		return false
+	}
+
+	dangerous := false
+	checkWordSubs := func(w ShellWord) {
+		for _, sub := range w.Substitutions {
+			if isDangerousScriptAST(sub, depth+1) {
+				dangerous = true
+				return
+			}
 		}
-		if IsDangerousCommand(line) {
-			return true
+	}
+	checkRedirects := func(redirs []ShellRedirect) {
+		for _, r := range redirs {
+			checkWordSubs(r.Target)
+			if !r.DupFD && isWriteRedirectOp(r.Op) && isDangerousTargetPath(r.Target.Value) {
+				dangerous = true
+			}
 		}
+	}
+
+	WalkShellAST(list, func(node ShellNode, inPipelineAfterFirst bool) bool {
+		if dangerous {
+			return false
+		}
+		switch n := node.(type) {
+		case SubshellNode:
+			checkRedirects(n.Redirects)
+		case BraceGroupNode:
+			checkRedirects(n.Redirects)
+		case CompoundNode:
+			for _, w := range n.HeaderWords {
+				checkWordSubs(w)
+			}
+			checkRedirects(n.Redirects)
+		case SimpleCommand:
+			for _, a := range n.Assignments {
+				checkWordSubs(a)
+			}
+			for _, w := range n.Words {
+				checkWordSubs(w)
+			}
+			checkRedirects(n.Redirects)
+			if dangerous {
+				return false
+			}
+			tokens := make([]string, 0, len(n.Assignments)+len(n.Words))
+			for _, a := range n.Assignments {
+				tokens = append(tokens, a.Value)
+			}
+			for _, w := range n.Words {
+				tokens = append(tokens, w.Value)
+			}
+			idx := skipCommandWrappers(tokens)
+			if idx >= len(tokens) {
+				return true
+			}
+			prog := normalizeProgName(tokens[idx])
+			args := tokens[idx+1:]
+			if inPipelineAfterFirst && (isShellProg(prog) || isInterpreterProg(prog)) {
+				dangerous = true
+				return false
+			}
+			if isShellProg(prog) {
+				if body, ok := extractShellInlineCmd(args); ok && isDangerousScriptAST(body, depth+1) {
+					dangerous = true
+					return false
+				}
+			}
+			if prog == "eval" && len(args) > 0 && isDangerousScriptAST(strings.Join(args, " "), depth+1) {
+				dangerous = true
+				return false
+			}
+			if prog == "xargs" && len(args) > 0 {
+				xIdx := skipFlagsWithArgs(args, map[string]bool{"-I": true, "-n": true, "-P": true, "-d": true, "-L": true, "-s": true})
+				if xIdx < len(args) && isDangerousInvocation(normalizeProgName(args[xIdx]), args[xIdx+1:]) {
+					dangerous = true
+					return false
+				}
+			}
+			if isDangerousInvocation(prog, args) {
+				dangerous = true
+				return false
+			}
+		}
+		return !dangerous
+	})
+	return dangerous
+}
+
+func isWriteRedirectOp(op string) bool {
+	switch op {
+	case ">", ">>", ">|", "&>", "&>>", "<>":
+		return true
 	}
 	return false
 }
 
-// IsReadOnlyProbeCommand 判断命令是否属于纯只读系统探测命令（无文件重定向、无命令/进程替换且每段均为只读白名单）。
+// IsReadOnlyProbeCommand 判断命令是否属于纯只读系统探测命令（无文件重定向、无命令/进程替换、无复合控制流且每段均为只读白名单）。
 // 用于在生产环境主机的「自动执行」模式下放行常规只读诊断，同时对写操作/服务变更强制弹窗确认。
 func IsReadOnlyProbeCommand(cmd string) bool {
-	segments, ok := parseSimpleSegments(cmd)
+	segments, ok := parseSimpleSegmentsAST(cmd)
 	if !ok {
 		return false
 	}
@@ -138,7 +168,7 @@ func IsReadOnlyProbeCommand(cmd string) bool {
 // BaseCommandProgram 当命令为单行、无命令/进程替换、无文件重定向且仅包含单一简单命令时返回规范化程序名；
 // 否则返回空字符串，用于会话级「允许同类命令」白名单判断，避免复合命令扩大授权范围。
 func BaseCommandProgram(cmd string) string {
-	segments, ok := parseSimpleSegments(cmd)
+	segments, ok := parseSimpleSegmentsAST(cmd)
 	if !ok || len(segments) != 1 {
 		return ""
 	}
@@ -150,28 +180,56 @@ func BaseCommandProgram(cmd string) string {
 	return normalizeProgName(tokens[idx])
 }
 
-func parseSimpleSegments(cmd string) ([][]string, bool) {
+func parseSimpleSegmentsAST(cmd string) ([][]string, bool) {
 	trimmed := strings.TrimSpace(cmd)
 	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n") {
 		return nil, false
 	}
-	if len(extractCommandSubstitutions(trimmed)) > 0 || hasProcessSubstitution(trimmed) {
+	list, err := ParseShellAST(trimmed)
+	if err != nil || list == nil || len(list.Items) == 0 {
 		return nil, false
 	}
-	rawSegments := splitShellSegments(trimmed)
-	if len(rawSegments) == 0 {
-		return nil, false
+	var out [][]string
+	for _, item := range list.Items {
+		if item.Pipeline == nil || len(item.Pipeline.Commands) == 0 {
+			return nil, false
+		}
+		for _, node := range item.Pipeline.Commands {
+			sc, ok := node.(SimpleCommand)
+			if !ok {
+				return nil, false
+			}
+			for _, r := range sc.Redirects {
+				if len(r.Target.Substitutions) > 0 {
+					return nil, false
+				}
+				if !r.DupFD && isWriteRedirectOp(r.Op) {
+					if !(r.FD == "2" && r.Target.Value == "/dev/null") {
+						return nil, false
+					}
+				}
+			}
+			if len(sc.Words) == 0 {
+				return nil, false
+			}
+			tokens := make([]string, 0, len(sc.Assignments)+len(sc.Words))
+			for _, a := range sc.Assignments {
+				if len(a.Substitutions) > 0 {
+					return nil, false
+				}
+				tokens = append(tokens, a.Value)
+			}
+			for _, w := range sc.Words {
+				if len(w.Substitutions) > 0 {
+					return nil, false
+				}
+				tokens = append(tokens, w.Value)
+			}
+			out = append(out, tokens)
+		}
 	}
-	out := make([][]string, 0, len(rawSegments))
-	for _, seg := range rawSegments {
-		tokens := shellFields(seg)
-		if len(tokens) == 0 {
-			return nil, false
-		}
-		if hasFileRedirect(tokens) {
-			return nil, false
-		}
-		out = append(out, tokens)
+	if len(out) == 0 {
+		return nil, false
 	}
 	return out, true
 }
@@ -503,259 +561,6 @@ func skipCommandWrappers(tokens []string) int {
 	return idx
 }
 
-func hasProcessSubstitution(s string) bool {
-	var quote byte
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if quote == '\'' {
-			if ch == '\'' {
-				quote = 0
-			}
-			continue
-		}
-		if ch == '\\' && i+1 < len(s) {
-			i++
-			continue
-		}
-		if ch == '"' {
-			if quote == '"' {
-				quote = 0
-			} else {
-				quote = '"'
-			}
-			continue
-		}
-		if ch == '\'' && quote == 0 {
-			quote = '\''
-			continue
-		}
-		if (ch == '<' || ch == '>') && i+1 < len(s) && s[i+1] == '(' {
-			return true
-		}
-	}
-	return false
-}
-
-func extractCommandSubstitutions(s string) []string {
-	var out []string
-	var quote byte
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if quote == '\'' {
-			if ch == '\'' {
-				quote = 0
-			}
-			continue
-		}
-		if ch == '\\' && i+1 < len(s) {
-			i++
-			continue
-		}
-		if ch == '"' {
-			if quote == '"' {
-				quote = 0
-			} else {
-				quote = '"'
-			}
-			continue
-		}
-		if ch == '\'' && quote == 0 {
-			quote = '\''
-			continue
-		}
-		if (ch == '$' || ch == '<' || ch == '>') && i+1 < len(s) && s[i+1] == '(' {
-			depth := 1
-			j := i + 2
-			var subQuote byte
-			for j < len(s) && depth > 0 {
-				c := s[j]
-				if subQuote == '\'' {
-					if c == '\'' {
-						subQuote = 0
-					}
-					j++
-					continue
-				}
-				if c == '\\' && j+1 < len(s) {
-					j += 2
-					continue
-				}
-				if c == '"' {
-					if subQuote == '"' {
-						subQuote = 0
-					} else {
-						subQuote = '"'
-					}
-					j++
-					continue
-				}
-				if c == '\'' && subQuote == 0 {
-					subQuote = '\''
-					j++
-					continue
-				}
-				if subQuote == 0 {
-					if c == '(' {
-						depth++
-					} else if c == ')' {
-						depth--
-					}
-				}
-				j++
-			}
-			if depth == 0 {
-				out = append(out, s[i+2:j-1])
-				i = j - 1
-			}
-			continue
-		}
-		if ch == '`' {
-			j := i + 1
-			for j < len(s) && s[j] != '`' {
-				if s[j] == '\\' && j+1 < len(s) {
-					j += 2
-					continue
-				}
-				j++
-			}
-			if j < len(s) {
-				out = append(out, s[i+1:j])
-				i = j
-			}
-		}
-	}
-	return out
-}
-
-func splitShellSegments(s string) []string {
-	var out []string
-	var cur strings.Builder
-	var quote byte
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if quote != 0 {
-			cur.WriteByte(ch)
-			if ch == '\\' && quote == '"' && i+1 < len(s) {
-				i++
-				cur.WriteByte(s[i])
-				continue
-			}
-			if ch == quote {
-				quote = 0
-			}
-			continue
-		}
-		if ch == '\\' && i+1 < len(s) {
-			cur.WriteByte(ch)
-			i++
-			cur.WriteByte(s[i])
-			continue
-		}
-		if ch == '\'' || ch == '"' {
-			quote = ch
-			cur.WriteByte(ch)
-			continue
-		}
-		if ch == ';' {
-			out = append(out, cur.String())
-			cur.Reset()
-			continue
-		}
-		if ch == '|' {
-			if i > 0 && s[i-1] == '>' {
-				cur.WriteByte(ch)
-				continue
-			}
-			out = append(out, cur.String())
-			cur.Reset()
-			if i+1 < len(s) && s[i+1] == '|' {
-				i++
-			}
-			continue
-		}
-		if ch == '&' {
-			// 保留 >&2 / <&0 / &>file / &>>file 等文件描述符重定向，仅在独立 & 或 && 处切分命令
-			prev := byte(0)
-			if i > 0 {
-				prev = s[i-1]
-			}
-			next := byte(0)
-			if i+1 < len(s) {
-				next = s[i+1]
-			}
-			if prev == '>' || prev == '<' || (next == '>' && prev != '&') {
-				cur.WriteByte(ch)
-				continue
-			}
-			out = append(out, cur.String())
-			cur.Reset()
-			if next == '&' {
-				i++
-			}
-			continue
-		}
-		cur.WriteByte(ch)
-	}
-	if cur.Len() > 0 {
-		out = append(out, cur.String())
-	}
-	return out
-}
-
-func shellFields(s string) []string {
-	var out []string
-	var cur strings.Builder
-	var quote byte
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if quote == '\'' {
-			if ch == '\'' {
-				quote = 0
-				continue
-			}
-			cur.WriteByte(ch)
-			continue
-		}
-		if quote == '"' {
-			if ch == '\\' && i+1 < len(s) {
-				next := s[i+1]
-				if next == '"' || next == '\\' || next == '$' || next == '`' {
-					i++
-					cur.WriteByte(next)
-					continue
-				}
-			}
-			if ch == '"' {
-				quote = 0
-				continue
-			}
-			cur.WriteByte(ch)
-			continue
-		}
-		if ch == '\\' && i+1 < len(s) {
-			i++
-			cur.WriteByte(s[i])
-			continue
-		}
-		if ch == '\'' || ch == '"' {
-			quote = ch
-			continue
-		}
-		if ch == ' ' || ch == '\t' {
-			if cur.Len() > 0 {
-				out = append(out, cur.String())
-				cur.Reset()
-			}
-			continue
-		}
-		cur.WriteByte(ch)
-	}
-	if cur.Len() > 0 {
-		out = append(out, cur.String())
-	}
-	return out
-}
-
 func isDangerousTargetPath(target string) bool {
 	cleaned := cleanUnixPath(target)
 	if cleaned == "" {
@@ -771,88 +576,6 @@ func isDangerousTargetPath(target string) bool {
 		}
 	}
 	return IsSensitiveWritePath(cleaned)
-}
-
-// parseRedirectTarget 识别输出重定向（含 1>、&>、>|、>> 等）；fd-to-fd 重定向（如 2>&1）返回 isFDOnly=true。
-func parseRedirectTarget(tokens []string, idx int) (target string, isFDOnly bool, ok bool) {
-	tok := tokens[idx]
-	// 剥离前置可选文件描述符（如 1>、2>>、&>）
-	rest := tok
-	if len(rest) >= 2 && rest[0] >= '0' && rest[0] <= '9' && rest[1] == '>' {
-		rest = rest[1:]
-	} else if strings.HasPrefix(rest, "&>") {
-		rest = rest[1:]
-	}
-	switch {
-	case strings.HasPrefix(rest, ">>&"):
-		target = strings.TrimPrefix(rest, ">>&")
-		isFDOnly = isFDRef(target)
-		ok = true
-	case strings.HasPrefix(rest, ">&"):
-		target = strings.TrimPrefix(rest, ">&")
-		isFDOnly = isFDRef(target)
-		ok = true
-	case strings.HasPrefix(rest, ">>|"):
-		target = strings.TrimPrefix(rest, ">>|")
-		ok = true
-	case strings.HasPrefix(rest, ">>"):
-		target = strings.TrimPrefix(rest, ">>")
-		ok = true
-	case strings.HasPrefix(rest, ">|"):
-		target = strings.TrimPrefix(rest, ">|")
-		ok = true
-	case strings.HasPrefix(rest, "<>"):
-		target = strings.TrimPrefix(rest, "<>")
-		ok = true
-	case strings.HasPrefix(rest, ">"):
-		target = strings.TrimPrefix(rest, ">")
-		ok = true
-	}
-	if !ok {
-		return "", false, false
-	}
-	if target == "" && idx+1 < len(tokens) {
-		target = tokens[idx+1]
-		if isFDOnly {
-			isFDOnly = isFDRef(target)
-		}
-	}
-	return target, isFDOnly, true
-}
-
-func isFDRef(s string) bool {
-	if s == "-" {
-		return true
-	}
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
-}
-
-func hasFileRedirect(tokens []string) bool {
-	for i := range tokens {
-		_, isFDOnly, ok := parseRedirectTarget(tokens, i)
-		if ok && !isFDOnly {
-			return true
-		}
-	}
-	return false
-}
-
-func hasDangerousRedirect(tokens []string) bool {
-	for i := range tokens {
-		target, isFDOnly, ok := parseRedirectTarget(tokens, i)
-		if ok && !isFDOnly && target != "" && isDangerousTargetPath(target) {
-			return true
-		}
-	}
-	return false
 }
 
 func isDangerousInvocation(prog string, args []string) bool {

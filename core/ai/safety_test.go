@@ -121,3 +121,36 @@ func TestSafetyBypassRegressions(t *testing.T) {
 		t.Fatalf("expected empty BaseCommandProgram for fd redirect, got %q", got)
 	}
 }
+
+func TestSafetyASTCompoundAndQuotes(t *testing.T) {
+	shouldBlock := []string{
+		`if true; then rm -rf /; fi`,
+		`for d in /; do rm -rf "$d"; done`,
+		`{ shutdown -h now; }`,
+		`(dd if=/dev/zero of=/dev/sda)`,
+		`while true; do mkfs.ext4 /dev/sdb; done`,
+		`(echo hi) > /etc/passwd`,
+		`$'\x72m' -rf /`,
+	}
+	for _, cmd := range shouldBlock {
+		if !IsDangerousCommand(cmd) {
+			t.Errorf("expected AST dangerous command to be blocked: %q", cmd)
+		}
+	}
+
+	if !IsDangerousExecCommand("if true; then\n  rm -rf /\nfi") {
+		t.Fatal("expected multi-line compound dangerous script to be blocked by IsDangerousExecCommand")
+	}
+	if IsDangerousExecCommand("uname -a\ndf -h") {
+		t.Fatal("expected safe multi-line read-only script to be allowed by IsDangerousExecCommand")
+	}
+
+	for _, cmd := range []string{"{ ls; }", "(ls)", "if true; then ls; fi", "echo hi > /tmp/x"} {
+		if IsReadOnlyProbeCommand(cmd) {
+			t.Errorf("expected non-simple/write command to be rejected by IsReadOnlyProbeCommand: %q", cmd)
+		}
+	}
+	if !IsReadOnlyProbeCommand("cat /var/log/syslog 2>/dev/null | tail -n 20") {
+		t.Fatal("expected stderr /dev/null redirect in read-only probe to be allowed")
+	}
+}
