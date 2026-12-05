@@ -1542,7 +1542,7 @@ func (a *app) knownHostRow(c *ui.Context, colors design.Colors, k knownHost) {
 						FontSize(design.TextSmall).TextColor(colors.TextFaint).FontFeatures("tnum").Shrink(0)
 				}
 			})
-			for _, sum := range k.keySummaries() {
+			for _, sum := range k.KeySummaries() {
 				ui.Text(c, sum).Font(design.FontTerminal).FontSize(design.TextSmall).
 					TextColor(t.TextMuted).SingleLine().Ellipsis("…")
 			}

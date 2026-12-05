@@ -140,7 +140,7 @@ func TestSessionLogFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 关掉底层句柄，下一次写入就会失败，用来确认失败后能换新文件继续。
-	if err := s.f.Close(); err != nil {
+	if err := s.CloseFile(); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.write([]byte("lost\n")); err == nil {

@@ -233,7 +233,7 @@ func TestKnownHostsListAndDelete(t *testing.T) {
 		t.Fatalf("保险库应有 1 条已知主机记录，实际 %d", len(known))
 	}
 	addr := trustedAddress(h.devHost())
-	sums := known[0].keySummaries()
+	sums := known[0].KeySummaries()
 	if known[0].Host != addr || len(sums) != 1 || !strings.HasPrefix(sums[0], "ssh-ed25519  SHA256:") || known[0].Added.IsZero() {
 		t.Fatalf("knownHost=%+v sums=%v", known[0], sums)
 	}

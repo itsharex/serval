@@ -906,7 +906,7 @@ func (a *app) prepareDialConfigForHost(ctx context.Context, h hosts.Host, creds 
 	// 所有跳共用一个主机密钥策略：每台机器都要核对指纹，信任记录也存在同一处。
 	policy := &sshconn.HostKeyPolicy{
 		ReadOnlyFiles: a.knownHosts,
-		Trusted:       vaultTrust{a.vault},
+		Trusted:       vaultTrust{Vault: a.vault},
 		Confirm:       func(info sshconn.HostKeyInfo) bool { return a.confirmHostKey(ctx, info) },
 	}
 	chain := append(slices.Clone(route), h) // 链路上的全部机器，最后一台是目标
