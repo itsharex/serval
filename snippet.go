@@ -514,9 +514,8 @@ func (a *app) snippetRow(s snippet) {
 			Disabled(func() bool { return !canSendFn() }).
 			OnClick(func() { a.sendSnippet(s) })
 		ui.ButtonBase().Key("snippetMore:"+s.ID).Label("片段更多 "+s.Name).Tooltip("更多操作").
-			Size(26, 26).
 			Style(
-				style.Align(style.Center), style.Justify(style.Center), style.Radius(6), style.NoShrink(true),
+				style.Width(26), style.Height(26), style.Align(style.Center), style.Justify(style.Center), style.Radius(6), style.NoShrink(true),
 				design.Hover, style.Hover(style.Background(design.ColorHover)),
 			).
 			Children(func() {

@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"maps"
 	"runtime"
 	"slices"
 	"strings"
@@ -475,11 +474,11 @@ func (a *app) sidebar() {
 	filtering := func() bool {
 		return strings.TrimSpace(a.hostFilter.Get()) != "" || a.activeTag.Get() != ""
 	}
-	ui.Watch(a.allTagsMemo.Get, func(tags, _ []string) {
+	ui.WatchFunc(a.allTagsMemo.Get, func(tags, _ []string) {
 		if cur := a.activeTag.Peek(); cur != "" && !slices.Contains(tags, cur) {
 			a.activeTag.Set("")
 		}
-	})
+	}, slices.Equal)
 
 	// 侧栏的宽度一步到位（不让终端逐帧改尺寸），内容从左侧滑入、淡入。
 	ui.Column().Key("sidebar").Style(style.Width(a.effectiveSidebarWidth), style.NoShrink(true), design.SlideIn(-14)).DragWindow().Children(func() {
@@ -498,8 +497,7 @@ func (a *app) sidebar() {
 						Style(style.Grow(1), style.MinWidth(0), style.FontSize(design.TextSmall), style.BorderWidth(0), style.BorderColor(style.Transparent), style.Background(style.Transparent))
 					ui.Show(func() bool { return a.hostFilter.Get() != "" }, func() {
 						ui.ButtonBase().Key("clearHostFilterInput").Label("清除过滤").Tooltip("清除过滤文字").
-							Size(20, 20).
-							Style(style.Align(style.Center), style.Justify(style.Center), style.Radius(4), style.NoShrink(true), design.Hover, style.Hover(style.Background(design.ColorHover))).
+							Style(style.Width(20), style.Height(20), style.Align(style.Center), style.Justify(style.Center), style.Radius(4), style.NoShrink(true), design.Hover, style.Hover(style.Background(design.ColorHover))).
 							OnClick(func() { a.hostFilter.Set("") }).
 							Children(func() {
 								ui.Icon(design.Icon("x")).Style(style.FontSize(12), style.TextColor(design.ColorTextFaint))
@@ -518,8 +516,7 @@ func (a *app) sidebar() {
 						})
 				})
 				ui.ButtonBase().Key("sidebarAddMenu").Label("新建").Tooltip("新建主机、本地终端或分组").
-					Size(30, 30).
-					Style(style.Align(style.Center), style.Justify(style.Center), style.Radius(design.RadiusRow), style.NoShrink(true), design.Hover, style.Hover(style.Background(design.ColorHover))).
+					Style(style.Width(30), style.Height(30), style.Align(style.Center), style.Justify(style.Center), style.Radius(design.RadiusRow), style.NoShrink(true), design.Hover, style.Hover(style.Background(design.ColorHover))).
 					PopoverMenuButton(func(m *ui.Menu) {
 						styleGlassMenu(m)
 						m.Item(locales.AddHost()).OnClick(a.openAdd)
@@ -532,8 +529,7 @@ func (a *app) sidebar() {
 					})
 				ui.Show(func() bool { return len(a.hostsSig.Get()) > 0 }, func() {
 					ui.ButtonBase().Key("probeHosts").Label("检测连通性").Tooltip("检测全部主机连通性").
-						Size(30, 30).
-						Style(style.Align(style.Center), style.Justify(style.Center), style.Radius(design.RadiusRow), style.NoShrink(true), design.Hover, style.Hover(style.Background(design.ColorHover))).
+						Style(style.Width(30), style.Height(30), style.Align(style.Center), style.Justify(style.Center), style.Radius(design.RadiusRow), style.NoShrink(true), design.Hover, style.Hover(style.Background(design.ColorHover))).
 						OnClick(func() { a.probeAllHosts(true) }).
 						Children(func() {
 							ui.Show(a.isProbingHosts, func() {
@@ -675,7 +671,7 @@ func (a *app) sidebar() {
 												return a.hasTabForHost(h.ID)
 											})
 										}, func() {
-											ui.Box().Size(5, 5).Style(style.Radius(3), style.Background(design.ColorLive), style.NoShrink(true))
+											ui.Box().Style(style.Width(5), style.Height(5), style.Radius(3), style.Background(design.ColorLive), style.NoShrink(true))
 										})
 										ui.Show(func() bool { return collapsed() && len(rowsFn()) > 0 }, func() {
 											ui.Text(func() string { return fmt.Sprint(len(rowsFn())) }).Style(style.FontSize(design.TextSmall-1), style.TextColor(design.ColorTextFaint), style.FontFeatures("tnum"), style.NoShrink(true))
@@ -753,7 +749,7 @@ func (a *app) sidebar() {
 							_ = a.forwardRev.Get()
 							return len(a.tunnels) > 0
 						}, func() {
-							ui.Box().Size(5, 5).Style(style.Radius(3), style.Background(design.ColorLive), style.NoShrink(true))
+							ui.Box().Style(style.Width(5), style.Height(5), style.Radius(3), style.Background(design.ColorLive), style.NoShrink(true))
 						})
 					})
 				sidebarIconButton("openSnippets", "code", "片段", func() int { return len(a.snippetsSig.Get()) }, a.openSnippets).
@@ -847,8 +843,8 @@ func noticeBanner(key, dismissKey, dismissLabel string, message *ui.Signal[strin
 	ui.Show(func() bool { return message.Get() != "" }, func() {
 		ui.Row().Key(key).Style(style.Padding(6, 6, 6, 10), style.Margin(0, 0, 4, 0), style.Gap(6), style.Align(style.Start), style.Radius(design.RadiusRow), style.Background(design.ColorDangerSoft)).Children(func() {
 			ui.Text(message).Style(style.FontSize(design.TextSmall), style.TextColor(design.ColorDanger), style.Grow(1), style.MinWidth(0)).Selectable()
-			ui.ButtonBase().Key(dismissKey).Size(20, 20).
-				Style(style.Align(style.Center), style.Justify(style.Center), style.Radius(4), style.NoShrink(true), design.Hover, style.Hover(style.Background(design.ColorDanger.Alpha(0.14)))).
+			ui.ButtonBase().Key(dismissKey).
+				Style(style.Width(20), style.Height(20), style.Align(style.Center), style.Justify(style.Center), style.Radius(4), style.NoShrink(true), design.Hover, style.Hover(style.Background(design.ColorDanger.Alpha(0.14)))).
 				Label(dismissLabel).Tooltip(dismissLabel).
 				OnClick(dismiss).
 				Children(func() {
@@ -1117,15 +1113,16 @@ func (a *app) hostRow(h hosts.Host) {
 						}
 						return res
 					}
-					ui.Box().Size(7, 7).Style(style.Radius(4), style.Background(design.ColorLive), style.NoShrink(true)).Label(locales.ViewConnected()).Tooltip(tip)
+					ui.Box().Style(style.Width(7), style.Height(7), style.Radius(4), style.Background(design.ColorLive), style.NoShrink(true)).Label(locales.ViewConnected()).Tooltip(tip)
 				})
 			})
 		})
 
 		// “更多”按钮只在悬停、聚焦或选中时显示，打开和右键相同的菜单：
 		// 不知道可以右键的人也能找到编辑和删除。键盘用户在行上按菜单键或 Shift+F10。
-		ui.ButtonBase().Key("more:"+h.ID).Label(locales.MoreActions()).Size(24, 24).
+		ui.ButtonBase().Key("more:"+h.ID).Label(locales.MoreActions()).
 			Style(
+				style.Width(24), style.Height(24),
 				style.Align(style.Center), style.Justify(style.Center),
 				style.Radius(6), style.NoShrink(true), design.Hover,
 				style.Opacity(func() float32 {
@@ -1257,7 +1254,7 @@ func (a *app) tabBar() {
 			}
 			aiBtn.Children(func() {
 				ui.Show(func() bool { return aiBadgeMode() == 2 }, func() {
-					ui.Box().Size(7, 7).Style(style.Radius(4), style.Background(design.ColorDanger), style.Position(style.Absolute), style.Top(2), style.Right(2)).PassThrough(true).AccessHidden(true)
+					ui.Box().Style(style.Width(7), style.Height(7), style.Radius(4), style.Background(design.ColorDanger), style.Position(style.Absolute), style.Top(2), style.Right(2)).PassThrough(true).AccessHidden(true)
 				}, func() {
 					ui.Show(func() bool { return aiBadgeMode() == 1 }, func() {
 						loading.Pulse(loading.Options{Size: 8, Color: style.Palette.Accent}).
@@ -1302,7 +1299,7 @@ func (a *app) connectingTabPill(hostID string) {
 			loading.Arc(loading.Options{Size: 11, Color: style.Palette.Accent}).Label("正在连接").Style(style.NoShrink(true))
 			ui.Text(phaseFn).Style(style.TextColor(style.Palette.TextMuted), style.FontSize(design.TextSmall-0.5), style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0), style.Shrink(1))
 			ui.ButtonBase().Key("cancelConnectTab:"+hostID).Label("取消连接 "+name).Tooltip("取消连接").
-				Size(16, 16).Style(style.Align(style.Center), style.Justify(style.Center), style.Radius(4), style.NoShrink(true), design.Hover, style.Hover(style.Background(design.ColorHover))).
+				Style(style.Width(16), style.Height(16), style.Align(style.Center), style.Justify(style.Center), style.Radius(4), style.NoShrink(true), design.Hover, style.Hover(style.Background(design.ColorHover))).
 				OnClick(func() {
 					if cancel != nil {
 						a.cancelConnect(hostID)
@@ -1495,10 +1492,10 @@ func (a *app) tabItem(t *tab) {
 					return 0
 				}
 				ui.Show(func() bool { return tabAIMode() == 2 }, func() {
-					ui.Box().Size(6, 6).Style(style.Radius(3), style.Background(design.ColorDanger), style.NoShrink(true))
+					ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(design.ColorDanger), style.NoShrink(true))
 				}, func() {
 					ui.Show(func() bool { return tabAIMode() == 1 }, func() {
-						ui.Box().Size(6, 6).Style(style.Radius(3), style.Background(style.Palette.Accent), style.NoShrink(true))
+						ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(style.Palette.Accent), style.NoShrink(true))
 					})
 				})
 			})
@@ -1506,8 +1503,8 @@ func (a *app) tabItem(t *tab) {
 			ui.ButtonBase().Key(fmt.Sprintf("tabClose:%d", t.id)).
 				Label(func() string { return locales.ViewCloseTab(title()) }).
 				Tooltip(func() string { return locales.ViewCloseTab(title()) }).
-				Size(16, 16).
 				Style(
+					style.Width(16), style.Height(16),
 					style.Margin(0, 6, 0, 0), style.Align(style.Center), style.Justify(style.Center),
 					style.Radius(4), style.NoShrink(true), design.Hover,
 					style.Hover(style.Background(design.ColorHover)),
@@ -1541,7 +1538,7 @@ func (a *app) drawerSizes(windowW float32, hasFiles, hasAI bool) (filesW, filesM
 		const minFiles float32 = 300
 		const minAI float32 = 320
 		if totalBudget < minFiles+minAI {
-			if a.lastDrawer == "ai" {
+			if a.lastDrawer.Get() == "ai" {
 				conflict = "files"
 				hasFiles = false
 			} else {
@@ -2064,7 +2061,7 @@ func (a *app) paneHeader(t *tab, p *pane, card ui.Element) {
 			}
 			if ub.user == "root" {
 				ui.Row().Key(fmt.Sprintf("paneUser:%d", p.id)).Style(style.Height(20), style.Padding(0, 7), style.Gap(4), style.Radius(design.RadiusChip), style.Align(style.Center), style.NoShrink(true), style.Background(design.ColorDangerSoft)).Children(func() {
-					ui.Box().Size(5, 5).Style(style.Radius(3), style.Background(design.ColorDanger))
+					ui.Box().Style(style.Width(5), style.Height(5), style.Radius(3), style.Background(design.ColorDanger))
 					ui.Text(ub.user).Style(style.TextColor(design.ColorDanger), style.FontWeight(700), style.FontSize(design.TextSmall-0.5), style.NoWrap(true))
 				})
 				return
@@ -2119,7 +2116,8 @@ func (a *app) paneHeader(t *tab, p *pane, card ui.Element) {
 				}).OnClick(func() { a.reconnect(t) })
 			case 3:
 				ui.Row().Key(fmt.Sprintf("status:%d", p.id)).Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Label(locales.ViewLocal()).Children(func() {
-					ui.Box().Size(6, 6).Style(
+					ui.Box().Style(
+						style.Width(6), style.Height(6),
 						style.Radius(3), style.Background(design.ColorLive),
 						ui.Animate(&ui.Transition{Pose: true, Animation: design.Pop}),
 						style.Enter(style.Scale(0.6)),
@@ -2149,7 +2147,8 @@ func (a *app) paneHeader(t *tab, p *pane, card ui.Element) {
 					}).
 					Children(func() {
 						// 圆点第一次出现时（连上、或从“无响应”恢复）放大回弹一次，提示状态变好了。
-						ui.Box().Size(6, 6).Style(
+						ui.Box().Style(
+							style.Width(6), style.Height(6),
 							style.Radius(3), style.Background(design.ColorLive),
 							ui.Animate(&ui.Transition{Pose: true, Animation: design.Pop}),
 							style.Enter(style.Scale(0.6)),
@@ -2202,7 +2201,7 @@ func (a *app) paneHeader(t *tab, p *pane, card ui.Element) {
 					).
 					OnClick(a.openForwards).
 					Children(func() {
-						ui.Box().Size(5, 5).Style(style.Radius(3), style.Background(design.ColorLive))
+						ui.Box().Style(style.Width(5), style.Height(5), style.Radius(3), style.Background(design.ColorLive))
 						ui.Text(tunnelLabel).Style(style.FontSize(design.TextSmall-0.5), style.TextColor(style.Palette.TextMuted), style.FontFeatures("tnum"), style.NoWrap(true))
 					})
 			})
@@ -2284,8 +2283,8 @@ func (a *app) paneHeader(t *tab, p *pane, card ui.Element) {
 			return locales.PaneMoreActions()
 		}
 		ui.ButtonBase().Key(fmt.Sprintf("paneMore:%d", p.id)).Label(moreLabel).Tooltip(locales.PaneMoreActions()).
-			Size(26, 26).
 			Style(
+				style.Width(26), style.Height(26),
 				style.Align(style.Center), style.Justify(style.Center),
 				style.Radius(design.RadiusRow), style.NoShrink(true),
 				design.Hover, style.Hover(style.Background(design.ColorHover)),
@@ -2786,8 +2785,8 @@ func (a *app) fileRow(t *tab, entry sshconn.Entry) {
 				})
 			})
 			ui.ButtonBase().Key("remoteFileMore:"+entry.Path).Label("更多远程操作 "+entry.Name).
-				Size(22, 22).
 				Style(
+					style.Width(22), style.Height(22),
 					style.Align(style.Center), style.Justify(style.Center),
 					style.Radius(4), style.NoShrink(true),
 					style.Opacity(0),

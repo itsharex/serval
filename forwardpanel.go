@@ -633,9 +633,8 @@ func (a *app) forwardRow(f hosts.Forward) {
 				})
 			}).OnClick(func() { a.editForward(f) })
 		ui.Button(actionTextFn).Key("forwardRun:" + f.ID).Label(actionLabelFn).Style(style.NoShrink(true)).OnClick(func() { a.toggleForward(f) })
-		ui.ButtonBase().Key("forwardDelete:"+f.ID).Label("删除 "+f.Name).Tooltip("删除 "+f.Name).
-			Size(26, 26).Style(
-			style.Align(style.Center), style.Justify(style.Center), style.Radius(6), style.NoShrink(true),
+		ui.ButtonBase().Key("forwardDelete:"+f.ID).Label("删除 "+f.Name).Tooltip("删除 "+f.Name).Style(
+			style.Width(26), style.Height(26), style.Align(style.Center), style.Justify(style.Center), style.Radius(6), style.NoShrink(true),
 			design.Hover, style.Hover(style.Background(design.ColorHover)),
 		).Children(func() {
 			ui.Icon(design.Icon("trash-2")).Style(style.FontSize(14), style.TextColor(design.ColorDanger))

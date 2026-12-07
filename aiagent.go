@@ -163,12 +163,13 @@ func (a *app) captureAISessionSnapshot() aiSessionSnapshot {
 	snap.pinnedClient = snap.client
 	if cur != nil {
 		snap.activeForwards = a.activeForwardsForTab(cur.id)
-		if cur.monitorOpen {
+		if cur.monitorOpen.Peek() {
 			snap.monitorStats = cur.stats
 		}
 		if sess := a.aiSessionForTab(cur.id); sess != nil {
-			snap.liveMode = sess.mode
-			snap.takeover = sess.takeover
+			sess.init()
+			snap.liveMode = sess.mode.Peek()
+			snap.takeover = sess.takeover.Peek()
 			if conv := sess.convByID(sess.convID); conv != nil && len(conv.SessionAllowedProgs) > 0 {
 				snap.liveSessionAllowed = maps.Clone(conv.SessionAllowedProgs)
 			}
@@ -1008,8 +1009,9 @@ func (a *app) requestAgentApproval(ctx context.Context, tabID int, convID string
 	ch := make(chan aiApprovalDecision, 1)
 	if err := a.runMainSync(ctx, func() {
 		sess := a.aiSessionForTab(tabID)
+		sess.init()
 		if convID == "" && seq == 0 {
-			sess.open = true
+			sess.open.Set(true)
 			if reason != "" && !strings.HasPrefix(reason, "[外部 MCP]") {
 				reason = "[外部 MCP] " + reason
 			} else if reason == "" {
@@ -1033,6 +1035,7 @@ func (a *app) requestAgentApproval(ctx context.Context, tabID int, convID string
 			suspiciousChars: hasSuspicious,
 			answer:          ch,
 		}
+		ap.init()
 		if conv := sess.convByID(convID); conv != nil {
 			if seq != conv.ReqSeq {
 				ch <- aiApprovalDecision{}
@@ -1040,11 +1043,13 @@ func (a *app) requestAgentApproval(ctx context.Context, tabID int, convID string
 			}
 			if tool != nil {
 				tool.Status = toolWaitingApproval
+				tool.syncUI()
 			}
 			conv.PendingApproval = ap
 			if sess.convID == convID {
-				sess.pendingApproval = ap
+				sess.setPendingApproval(ap)
 			}
+			a.emitAIActivity()
 			return
 		}
 		if !(convID == "" && seq == 0) && seq != sess.reqSeq {
@@ -1053,8 +1058,10 @@ func (a *app) requestAgentApproval(ctx context.Context, tabID int, convID string
 		}
 		if tool != nil {
 			tool.Status = toolWaitingApproval
+			tool.syncUI()
 		}
-		sess.pendingApproval = ap
+		sess.setPendingApproval(ap)
+		a.emitAIActivity()
 	}); err != nil {
 		return aiApprovalDecision{}, err
 	}
@@ -1066,14 +1073,16 @@ func (a *app) requestAgentApproval(ctx context.Context, tabID int, convID string
 		a.post(func() {
 			if tool != nil && tool.Status == toolWaitingApproval {
 				tool.Status = toolDenied
+				tool.syncUI()
 			}
 			sess := a.aiSessionForTab(tabID)
 			if conv := sess.convByID(convID); conv != nil && conv.PendingApproval != nil && conv.PendingApproval.answer == ch {
 				conv.PendingApproval = nil
 			}
 			if sess.pendingApproval != nil && sess.pendingApproval.answer == ch {
-				sess.pendingApproval = nil
+				sess.setPendingApproval(nil)
 			}
+			a.emitAIActivity()
 		})
 		return aiApprovalDecision{}, ctx.Err()
 	}
@@ -1095,8 +1104,9 @@ func (a *app) refreshAISnapshot(ctx context.Context, snap aiSessionSnapshot) aiS
 		updated.globalAIRules = strings.TrimSpace(a.settings.AIRules)
 		updated.minimalTopology = a.local.AIMinimalContext || updated.production
 		if sess := a.aiSessionForTab(t.id); sess != nil {
-			updated.liveMode = sess.mode
-			updated.takeover = sess.takeover
+			sess.init()
+			updated.liveMode = sess.mode.Peek()
+			updated.takeover = sess.takeover.Peek()
 			if conv := sess.convByID(sess.convID); conv != nil && len(conv.SessionAllowedProgs) > 0 {
 				updated.liveSessionAllowed = maps.Clone(conv.SessionAllowedProgs)
 			}
@@ -1104,7 +1114,7 @@ func (a *app) refreshAISnapshot(ctx context.Context, snap aiSessionSnapshot) aiS
 		if updated.hostAIPolicy == hosts.AIPolicyReadOnly {
 			updated.liveMode = aiModeObserver
 		}
-		if t.monitorOpen {
+		if t.monitorOpen.Peek() {
 			updated.monitorStats = t.stats
 		}
 		ok = true
@@ -1321,7 +1331,7 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 		cleanText, _ := ai.StripANSIAndBidi(text)
 		redactedText, rc := turnState.maybeRedactCount(cleanText)
 		if rc > 0 && toolRec != nil {
-			_ = a.runMainSync(ctx, func() { toolRec.RedactedCount += rc })
+			_ = a.runMainSync(ctx, func() { toolRec.RedactedCount += rc; toolRec.syncUI() })
 		}
 		return fmt.Sprintf("user=%s cwd=%s\n%s", user, dir, ai.WrapUntrustedOutput("terminal_read", redactedText)), false
 
@@ -1422,7 +1432,7 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 			if !dec.approved {
 				a.recordAIAudit(aiAuditEntry{Host: snap.hostName, Mode: mode.label(), Tool: "ssh_exec", ApprovedBy: "denied", Summary: cmd, Outcome: "error"})
 				if toolRec != nil {
-					_ = a.runMainSync(ctx, func() { toolRec.Status = toolDenied })
+					_ = a.runMainSync(ctx, func() { toolRec.Status = toolDenied; toolRec.syncUI() })
 				}
 				if fb := strings.TrimSpace(dec.feedback); fb != "" {
 					return "用户拒绝执行该命令，补充反馈：" + fb, true
@@ -1456,6 +1466,7 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 						} else {
 							toolRec.Args = "$ " + cmd
 						}
+						toolRec.syncUI()
 					})
 				}
 				if !wasDangerous && dangerous {
@@ -1479,7 +1490,7 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 				})
 			}
 			if toolRec != nil {
-				_ = a.runMainSync(ctx, func() { toolRec.Status = toolRunning })
+				_ = a.runMainSync(ctx, func() { toolRec.Status = toolRunning; toolRec.syncUI() })
 			}
 		}
 
@@ -1541,7 +1552,7 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 			if risk.Level != ai.RiskReadOnly && isUnknownDisconnectErr(err) {
 				unknownPrefix = "[结果未知] 命令已派发但连接中断或超时，远端状态可能已变更，请先只读检查再决定是否重做。\n"
 				if toolRec != nil {
-					_ = a.runMainSync(ctx, func() { toolRec.Status = toolUnknown })
+					_ = a.runMainSync(ctx, func() { toolRec.Status = toolUnknown; toolRec.syncUI() })
 				}
 			}
 			partial := formatExecResultWithStore(res, turnState)
@@ -1651,12 +1662,12 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 			dec, aErr := a.requestAgentApproval(ctx, snap.tabID, convID, seq, toolRec, approvalExec, "读取敏感文件："+p, "该文件可能包含私钥、口令或环境变量凭据", target, "", p, "", true, snap.production, "读取敏感凭据或密钥文件")
 			if aErr != nil || !dec.approved {
 				if toolRec != nil {
-					_ = a.runMainSync(ctx, func() { toolRec.Status = toolDenied })
+					_ = a.runMainSync(ctx, func() { toolRec.Status = toolDenied; toolRec.syncUI() })
 				}
 				return "用户拒绝读取敏感文件。", true
 			}
 			if toolRec != nil {
-				_ = a.runMainSync(ctx, func() { toolRec.Status = toolRunning })
+				_ = a.runMainSync(ctx, func() { toolRec.Status = toolRunning; toolRec.syncUI() })
 			}
 		}
 		var data []byte
@@ -1688,7 +1699,7 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 		}
 		text, rc := turnState.maybeRedactCount(string(data))
 		if rc > 0 && toolRec != nil {
-			_ = a.runMainSync(ctx, func() { toolRec.RedactedCount += rc })
+			_ = a.runMainSync(ctx, func() { toolRec.RedactedCount += rc; toolRec.syncUI() })
 		}
 		if truncated {
 			hid := ""
@@ -1784,12 +1795,12 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 			}
 			if !dec.approved {
 				if toolRec != nil {
-					_ = a.runMainSync(ctx, func() { toolRec.Status = toolDenied })
+					_ = a.runMainSync(ctx, func() { toolRec.Status = toolDenied; toolRec.syncUI() })
 				}
 				return "用户拒绝写入该文件。", true
 			}
 			if toolRec != nil {
-				_ = a.runMainSync(ctx, func() { toolRec.Status = toolRunning })
+				_ = a.runMainSync(ctx, func() { toolRec.Status = toolRunning; toolRec.syncUI() })
 			}
 		}
 
@@ -1803,7 +1814,7 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 			a.recordAIAudit(aiAuditEntry{Host: snap.hostName, Mode: mode.label(), Tool: "sftp_write", ApprovedBy: "user", Summary: p, Outcome: "error"})
 			if isUnknownDisconnectErr(err) {
 				if toolRec != nil {
-					_ = a.runMainSync(ctx, func() { toolRec.Status = toolUnknown })
+					_ = a.runMainSync(ctx, func() { toolRec.Status = toolUnknown; toolRec.syncUI() })
 				}
 				return fmt.Sprintf("[结果未知] 写入%s文件过程中连接中断或超时（%v），请先检查远端文件状态后再决定是否重做。", afs.Label(), err), true
 			}
@@ -1819,7 +1830,7 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 				TabID:   snap.tabID,
 				Mode:    fileMode,
 			}
-			_ = a.runMainSync(ctx, func() { toolRec.Rollback = rb })
+			_ = a.runMainSync(ctx, func() { toolRec.Rollback = rb; toolRec.syncUI() })
 		}
 		return fmt.Sprintf("已写入文件 %s（%d 字节）", p, len(params.Content)), false
 
@@ -1909,12 +1920,12 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 		}
 		if !dec.approved {
 			if toolRec != nil {
-				_ = a.runMainSync(ctx, func() { toolRec.Status = toolDenied })
+				_ = a.runMainSync(ctx, func() { toolRec.Status = toolDenied; toolRec.syncUI() })
 			}
 			return "用户拒绝编辑该文件。", true
 		}
 		if toolRec != nil {
-			_ = a.runMainSync(ctx, func() { toolRec.Status = toolRunning })
+			_ = a.runMainSync(ctx, func() { toolRec.Status = toolRunning; toolRec.syncUI() })
 		}
 
 		if !snap.isLocal && snap.connectionChanged {
@@ -1927,7 +1938,7 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 			a.recordAIAudit(aiAuditEntry{Host: snap.hostName, Mode: mode.label(), Tool: "sftp_edit", ApprovedBy: "user", Summary: p, Outcome: "error"})
 			if isUnknownDisconnectErr(err) {
 				if toolRec != nil {
-					_ = a.runMainSync(ctx, func() { toolRec.Status = toolUnknown })
+					_ = a.runMainSync(ctx, func() { toolRec.Status = toolUnknown; toolRec.syncUI() })
 				}
 				return fmt.Sprintf("[结果未知] 编辑%s文件过程中连接中断或超时（%v），请先检查远端文件状态后再决定是否重做。", afs.Label(), err), true
 			}
@@ -1942,7 +1953,7 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 				IsLocal: snap.isLocal,
 				TabID:   snap.tabID,
 			}
-			_ = a.runMainSync(ctx, func() { toolRec.Rollback = rb })
+			_ = a.runMainSync(ctx, func() { toolRec.Rollback = rb; toolRec.syncUI() })
 		}
 		return fmt.Sprintf("已更新文件 %s（替换 %d 处）", p, func() int {
 			if params.ReplaceAll {
@@ -2004,6 +2015,7 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 		}
 		if err := a.runMainSync(ctx, func() {
 			sess := a.aiSessionForTab(snap.tabID)
+			sess.init()
 			if conv := sess.convByID(convID); conv != nil {
 				wasEmpty := len(conv.Plan) == 0
 				conv.Plan = clean
@@ -2014,16 +2026,18 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 				}
 				if sess.convID == convID {
 					sess.plan = conv.Plan
-					sess.planExpanded = conv.PlanExpanded
+					sess.planExpanded.Set(conv.PlanExpanded)
+					sess.touchPlan()
 				}
 			} else if sess.convID == "" || sess.convID == convID {
 				wasEmpty := len(sess.plan) == 0
 				sess.plan = clean
 				if len(clean) == 0 {
-					sess.planExpanded = false
+					sess.planExpanded.Set(false)
 				} else if wasEmpty {
-					sess.planExpanded = true
+					sess.planExpanded.Set(true)
 				}
+				sess.touchPlan()
 			}
 		}); err != nil {
 			return "更新执行计划失败：" + err.Error(), true

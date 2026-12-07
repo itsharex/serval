@@ -472,13 +472,9 @@ func (a *app) broadcastBar() {
 					chipLabel := fmt.Sprintf("切换广播窗格 %d", it.ord)
 					titleFn := func() string {
 						h := it.t.hostSig.Get()
-						name := it.t.label
-						if it.t.local {
-							if name == "" {
-								name = "本地终端"
-							}
-						} else if h.Name != "" {
-							name = h.Name
+						name := h.Name
+						if it.t.local && name == "" {
+							name = "本地终端"
 						}
 						return fmt.Sprintf("#%d %s", it.ord, name)
 					}
@@ -496,7 +492,7 @@ func (a *app) broadcastBar() {
 						Disabled(disabledFn).
 						Children(func() {
 							ui.Show(memberFn, func() {
-								ui.Box().Size(6, 6).Style(s.Radius(3), s.Background(fgFn))
+								ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(fgFn))
 							})
 							ui.Text(titleFn).Style(s.FontSize(design.TextSmall-0.5), s.FontWeight(600), s.TextColor(fgFn), s.NoWrap(true))
 						}).

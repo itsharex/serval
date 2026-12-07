@@ -230,7 +230,7 @@ func (a *app) cdTerminalToRemoteDir(t *tab) {
 	}
 	t.followed = t.dir
 	t.focus.term.Send([]byte("cd " + shellSingleQuote(t.dir) + "\n"))
-	t.focus.termHandle.Focus()
+	t.focus.termEl.Focus()
 	a.toast(ui.Toast{Title: locales.RemoteCdDone(path.Base(t.dir))})
 }
 
@@ -381,8 +381,8 @@ func (a *app) removeRemoteBookmark(t *tab, dir string) {
 }
 
 func fileToolIconButton[L ui.StringValue](icon string, label L, fn func()) ui.Element {
-	return ui.ButtonBase().Size(24, 24).
-		Style(style.Align(style.Center), style.Justify(style.Center), style.Radius(design.RadiusRow-2), style.NoShrink(true), design.Hover, hoverBgAttr).
+	return ui.ButtonBase().
+		Style(style.Width(24), style.Height(24), style.Align(style.Center), style.Justify(style.Center), style.Radius(design.RadiusRow-2), style.NoShrink(true), design.Hover, hoverBgAttr).
 		Label(label).Tooltip(label).
 		Children(func() {
 			ui.Icon(design.Icon(icon)).Style(style.FontSize(13), style.TextColor(style.Palette.TextMuted))
@@ -399,8 +399,7 @@ func fileFilterSubbar(keyPrefix string, filter *ui.Signal[string], filterLabel, 
 				Style(style.Grow(1), style.MinWidth(0), style.FontSize(design.TextSmall-1), style.BorderWidth(0), style.BorderColor(style.Transparent), style.Background(style.Transparent))
 			ui.Show(func() bool { return filter.Get() != "" }, func() {
 				ui.ButtonBase().Key(keyPrefix+"FilterClear").Label(clearLabel).Tooltip(clearLabel).
-					Size(18, 18).
-					Style(style.Align(style.Center), style.Justify(style.Center), style.Radius(4), style.NoShrink(true), design.Hover, hoverBgAttr).
+					Style(style.Width(18), style.Height(18), style.Align(style.Center), style.Justify(style.Center), style.Radius(4), style.NoShrink(true), design.Hover, hoverBgAttr).
 					Children(func() {
 						ui.Icon(design.Icon("x")).Style(style.FontSize(11), style.TextColor(design.ColorTextFaint))
 					}).
@@ -413,8 +412,9 @@ func fileFilterSubbar(keyPrefix string, filter *ui.Signal[string], filterLabel, 
 			}
 			return locales.FileHideDotfiles()
 		}
-		ui.ButtonBase().Key(keyPrefix+"ToggleHidden").Size(22, 22).
+		ui.ButtonBase().Key(keyPrefix+"ToggleHidden").
 			Style(
+				style.Width(22), style.Height(22),
 				style.Align(style.Center), style.Justify(style.Center), style.Radius(4), style.NoShrink(true),
 				design.Hover, hoverBgAttr,
 				style.When(hideHidden, accentSoftAttr),
@@ -430,8 +430,9 @@ func fileFilterSubbar(keyPrefix string, filter *ui.Signal[string], filterLabel, 
 			OnClick(func() { hideHidden.Set(!hideHidden.Peek()) })
 
 		sortActive := func() bool { return sortBy.Get() != fileSortName || sortDesc.Get() }
-		ui.ButtonBase().Key(keyPrefix+"SortBtn").Size(22, 22).
+		ui.ButtonBase().Key(keyPrefix+"SortBtn").
 			Style(
+				style.Width(22), style.Height(22),
 				style.Align(style.Center), style.Justify(style.Center), style.Radius(4), style.NoShrink(true),
 				design.Hover, hoverBgAttr,
 				style.When(sortActive, accentSoftAttr),
@@ -551,8 +552,8 @@ func (a *app) localColumn(t *tab) {
 					}
 					return len(a.localQuickDirs(t)) > 0
 				}
-				ui.ButtonBase().Key("localBookmarks").Size(22, 22).
-					Style(style.Align(style.Center), style.Justify(style.Center), style.Radius(4), style.NoShrink(true), design.Hover, hoverBgAttr).
+				ui.ButtonBase().Key("localBookmarks").
+					Style(style.Width(22), style.Height(22), style.Align(style.Center), style.Justify(style.Center), style.Radius(4), style.NoShrink(true), design.Hover, hoverBgAttr).
 					Label(locales.LocalQuickDirs()).Tooltip(locales.LocalQuickDirsTooltip()).
 					Disabled(func() bool { return !hasQuickDirs() }).
 					Children(func() {
@@ -591,9 +592,9 @@ func (a *app) localColumn(t *tab) {
 				})
 			})
 		})
-		entriesMemo := ui.NewMemo(func() []localEntry {
+		entriesMemo := ui.NewMemoFunc(func() []localEntry {
 			return filterLocalEntries(a.localEntriesSig.Get(), a.localFilter.Get(), a.localSortBy.Get(), a.localSortDesc.Get(), a.localHideHidden.Get())
-		})
+		}, nil)
 		ui.Show(func() bool { return len(entriesMemo.Get()) > 0 }, func() {
 			ui.List(entriesMemo, func(e localEntry) string { return e.Path }, func(entry localEntry, _ ui.ListRow) {
 				a.localFileRow(t, entry)
@@ -722,8 +723,8 @@ func (a *app) localFileRow(t *tab, entry localEntry) {
 				}
 			})
 			ui.ButtonBase().Key("localFileMore:"+entry.Path).Label("更多本地操作 "+entry.Name).
-				Size(22, 22).
 				Style(
+					style.Width(22), style.Height(22),
 					style.Align(style.Center), style.Justify(style.Center),
 					style.Radius(4), style.NoShrink(true),
 					style.Opacity(0),
@@ -879,8 +880,9 @@ func (a *app) remoteColumn(t *tab) {
 					_, saved := bookmarksFor(true)
 					return t.dirSig.Get() == "" || t.local || !saved
 				}
-				ui.ButtonBase().Key("remoteBookmarks").Size(22, 22).
+				ui.ButtonBase().Key("remoteBookmarks").
 					Style(
+						style.Width(22), style.Height(22),
 						style.Align(style.Center), style.Justify(style.Center), style.Radius(4), style.NoShrink(true),
 						design.Hover, hoverBgAttr,
 						style.When(bmActive, accentSoftAttr),
@@ -926,8 +928,9 @@ func (a *app) remoteColumn(t *tab) {
 					}
 					return locales.RemotePinDir()
 				}
-				ui.ButtonBase().Key("remotePin").Size(22, 22).
+				ui.ButtonBase().Key("remotePin").
 					Style(
+						style.Width(22), style.Height(22),
 						style.Align(style.Center), style.Justify(style.Center), style.Radius(4), style.NoShrink(true),
 						design.Hover, hoverBgAttr,
 						style.When(t.filesPinned, accentSoftAttr),
@@ -953,7 +956,7 @@ func (a *app) remoteColumn(t *tab) {
 
 				fileToolIconButton("terminal", locales.RemoteCdTerminal(), func() {
 					a.cdTerminalToRemoteDir(t)
-				}).Size(22, 22).Disabled(func() bool {
+				}).Style(style.Width(22), style.Height(22)).Disabled(func() bool {
 					f := t.focusSig.Get()
 					return t.local || t.dirSig.Get() == "" || f == nil || f.ended
 				})
@@ -999,9 +1002,9 @@ func (a *app) remoteColumn(t *tab) {
 			ui.Text(locales.ViewLocalFilesHint()).
 				Style(style.TextColor(style.Palette.TextMuted), style.FontSize(design.TextSmall), style.Padding(10, 14))
 		}
-		entriesMemo := ui.NewMemo(func() []sshconn.Entry {
+		entriesMemo := ui.NewMemoFunc(func() []sshconn.Entry {
 			return filterRemoteEntries(t.entriesSig.Get(), t.filesFilter.Get(), t.filesSortBy.Get(), t.filesSortDesc.Get(), t.filesHideHidden.Get())
-		})
+		}, nil)
 		ui.Show(func() bool { return len(entriesMemo.Get()) > 0 }, func() {
 			ui.List(entriesMemo, func(e sshconn.Entry) string { return e.Path }, func(entry sshconn.Entry, _ ui.ListRow) {
 				a.fileRow(t, entry)

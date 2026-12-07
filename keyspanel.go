@@ -455,8 +455,8 @@ func (a *app) keyRow(k keys.Key) {
 				})
 			}).OnClick(func() { a.showKey(k.ID) }).PopoverMenu(menu)
 		ui.Button(locales.CopyPublicKey()).Key("keyCopy:" + k.ID).OnClick(func() { a.copyPublicKey(k) })
-		ui.ButtonBase().Key("keyMore:"+k.ID).Label(locales.MoreActions()).Size(26, 26).
-			Style(s.Radius(6), s.NoShrink(true), design.Hover, s.Hover(s.Background(design.ColorHover))).
+		ui.ButtonBase().Key("keyMore:"+k.ID).Label(locales.MoreActions()).
+			Style(s.Width(26), s.Height(26), s.Radius(6), s.NoShrink(true), design.Hover, s.Hover(s.Background(design.ColorHover))).
 			Children(func() {
 				ui.Icon(design.Icon("ellipsis")).Style(s.FontSize(14), s.TextColor(s.Palette.TextMuted))
 			}).PopoverMenuButton(menu, menuButtonOptions())
@@ -478,7 +478,7 @@ func (a *app) keyAddPage() {
 	}
 	ui.Column().Style(s.Gap(12)).Children(func() {
 		ui.Text(locales.AddPrivateKey()).Style(s.FontSize(design.TextHeading), s.FontWeight(600))
-		ui.ScrollView().Key("keyAddScroll").Style(style.MaxHeight(maxBodyH)).Children(func() {
+		ui.ScrollView().Key("keyAddScroll").Style(s.MaxHeight(maxBodyH)).Children(func() {
 			ui.Column().Style(s.Gap(12), s.Padding(0, 4, 0, 0)).Children(func() {
 				ui.Segmented(p.addingMode, locales.KeyImport(), locales.KeyGenerateOption()).
 					Key("keyMode").

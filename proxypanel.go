@@ -282,8 +282,8 @@ func (a *app) proxyRow(px hosts.Proxy) {
 					}).Style(s.FontSize(design.TextSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…"))
 				})
 			}).OnClick(func() { a.editProxy(px) }).PopoverMenu(menu)
-		ui.ButtonBase().Key("proxyMore:"+px.ID).Label(locales.MoreActions()).Size(26, 26).
-			Style(s.Radius(6), s.NoShrink(true), design.Hover, s.Hover(s.Background(design.ColorHover))).
+		ui.ButtonBase().Key("proxyMore:"+px.ID).Label(locales.MoreActions()).
+			Style(s.Width(26), s.Height(26), s.Radius(6), s.NoShrink(true), design.Hover, s.Hover(s.Background(design.ColorHover))).
 			Children(func() {
 				ui.Icon(design.Icon("ellipsis")).Style(s.FontSize(14), s.TextColor(s.Palette.TextMuted))
 			}).PopoverMenuButton(menu, menuButtonOptions())

@@ -2870,8 +2870,8 @@ func (a *app) aiSettingsSection() {
 						Children(func() {
 							// 卡片头：左侧图标与状态摘要，右侧编辑、删除、启用开关
 							ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
-								ui.Box().Size(34, 34).
-									Style(aiBadgeBaseStyle, style.When(isActive, aiBadgeActiveStyle)).
+								ui.Box().
+									Style(style.Width(34), style.Height(34), aiBadgeBaseStyle, style.When(isActive, aiBadgeActiveStyle)).
 									Children(func() {
 										ui.Text(func() string { return providerShortLabel(cardItem.Get()) }).
 											Style(style.FontSize(design.TextSmall), style.FontWeight(700), style.TextColor(func() style.Color {

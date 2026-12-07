@@ -34,6 +34,7 @@ import (
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
 )
 
 // knownHostsResult 缓存已信任主机记录解析结果，供 knownHostsMemo 使用。
@@ -230,6 +231,7 @@ type app struct {
 	aiActiveTabID  int              // 当前绑定到 a.ai 的标签页 id（0 表示未连接终端标签页）
 	aiChats        []aiChatRecord   // 保险库中持久化保存的 AI 历史会话
 	aiActivityRev  *ui.Signal[int]
+	aiMdOpts       *markdown.Options
 	updateURL      string
 	httpClient     *http.Client
 	updater        appUpdater

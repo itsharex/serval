@@ -505,7 +505,7 @@ func (a *app) paletteRow(e paletteDisplayEntry, selectedFn func() bool, run func
 			if e.hasHost {
 				design.DistroCoatView(e.hostID, e.distro, e.production, 22)
 			} else {
-				ui.Box().Size(22, 22).Style(style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+				ui.Box().Style(style.Width(22), style.Height(22), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
 					ui.Icon(design.Icon(e.icon)).Style(style.FontSize(15), style.TextColor(style.Palette.TextMuted))
 				})
 			}

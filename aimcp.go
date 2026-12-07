@@ -182,7 +182,7 @@ func (a *app) handleBuiltinMCPToolCall(ctx context.Context, name string, args js
 	var redact bool
 	if err := a.runMainSync(ctx, func() {
 		snap = a.captureAISessionSnapshot()
-		mode = a.ai.mode
+		mode = a.ai.mode.Peek()
 		redact = !a.local.DisableAIRedact
 	}); err != nil {
 		return "获取活动会话失败：" + err.Error(), true

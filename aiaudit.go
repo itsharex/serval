@@ -2,7 +2,7 @@ package main
 
 import (
 	"encoding/json"
-	"fmt"
+
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +12,7 @@ import (
 	"serval/core/ai"
 	"serval/design"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -41,6 +42,12 @@ func (a *app) ensureAIAudit() *aiAuditLog {
 		a.aiAudit = &aiAuditLog{logPath: p}
 	}
 	return a.aiAudit
+}
+
+func (a *app) emitAIAudit() {
+	if a.ai.auditRev != nil {
+		a.ai.auditRev.Update(func(n int) int { return n + 1 })
+	}
 }
 
 func (a *app) recordAIAudit(entry aiAuditEntry) {
@@ -73,6 +80,9 @@ func (a *app) recordAIAudit(entry aiAuditEntry) {
 			}
 		}
 	}
+	if a.post != nil {
+		a.post(func() { a.emitAIAudit() })
+	}
 }
 
 func (a *app) snapshotAIAudit() []aiAuditEntry {
@@ -91,59 +101,59 @@ func (a *app) clearAIAudit() {
 	a.aiAudit.mu.Lock()
 	a.aiAudit.entries = nil
 	a.aiAudit.mu.Unlock()
+	a.emitAIAudit()
 }
 
-func (a *app) aiAuditModal(c *ui.Context, colors design.Colors) {
-	if !a.ai.auditOpen {
-		return
-	}
-	t := c.Theme()
-	entries := a.snapshotAIAudit()
-	sheet(c, colors, &a.ai.auditOpen, nil, 720, 16, func() {
-		ui.Column(c).Gap(10).Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-				ui.Text(c, fmt.Sprintf("AI 操作审计记录（%d）", len(entries))).FontSize(design.TextHeading).FontWeight(600).Grow(1)
-				ui.Button(c.Key("aiAuditCopyBtn"), "复制 JSONL").Height(26).Padding(0, 10).OnClick(func() {
-					var sb strings.Builder
-					for _, e := range entries {
-						if b, err := json.Marshal(e); err == nil {
-							sb.Write(b)
-							sb.WriteByte('\n')
+func (a *app) aiAuditModal() {
+	c := ui.Current()
+	a.sheet(a.ai.auditOpen, 720, 16, nil, func() {
+		ui.DynamicOn(a.ai.auditRev.Get, func(_ int) {
+			entries := a.snapshotAIAudit()
+			ui.Column().Style(s.Gap(10)).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+					ui.Textf("AI 操作审计记录（%d）", len(entries)).Style(s.FontSize(design.TextHeading), s.FontWeight(600), s.Grow(1))
+					ui.Button("复制 JSONL").Key("aiAuditCopyBtn").Style(s.Height(26), s.Padding(0, 10)).OnClick(func() {
+						var sb strings.Builder
+						for _, e := range entries {
+							if b, err := json.Marshal(e); err == nil {
+								sb.Write(b)
+								sb.WriteByte('\n')
+							}
 						}
-					}
-					c.WriteClipboard(sb.String())
-					a.toast(ui.Toast{Title: "审计记录已复制到剪贴板"})
+						c.WriteClipboard(sb.String())
+						a.toast(ui.Toast{Title: "审计记录已复制到剪贴板"})
+					})
+					iconButton("x", "关闭", func() {
+						a.ai.auditOpen.Set(false)
+					})
 				})
-				iconButton(c.Key("aiAuditCloseBtn"), colors, "x", "关闭", func() {
-					a.ai.auditOpen = false
-				})
-			})
-			ui.Box(c).Height(380).Radius(8).Background(colors.Card).Border(1, colors.CardBorder).Clip().Children(func() {
-				ui.Scroll(c.Key("aiAuditScroll")).Fill().TrackScroll(&a.ai.auditScroll).Children(func() {
-					ui.Column(c).Padding(10).Gap(6).Children(func() {
-						if len(entries) == 0 {
-							ui.Text(c, "当前会话暂无 AI 工具执行或文件变更审计记录。").FontSize(design.TextSmall).TextColor(t.TextMuted)
-							return
-						}
-						for i := len(entries) - 1; i >= 0; i-- {
-							e := entries[i]
-							ui.Column(c).Padding(7, 9).Gap(3).Radius(6).Background(colors.Hover).Border(1, colors.Hairline).Children(func() {
-								ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-									ui.Text(c, e.Time.Format("15:04:05")).FontSize(design.TextSmall - 1).Font(design.FontTerminal).TextColor(colors.TextFaint)
-									chip(c, e.Source, t.Accent, t.Accent.Alpha(0.12))
-									ui.Text(c, e.Tool).FontSize(design.TextSmall).FontWeight(600)
-									ui.Text(c, "· "+e.Host).FontSize(design.TextSmall - 0.5).TextColor(t.TextMuted).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
-									outCol := colors.Live
-									if e.Outcome != "ok" {
-										outCol = colors.Danger
+				ui.Box().Style(s.Height(380), s.Radius(8), s.Background(design.ColorCard), s.BorderWidth(1), s.BorderColor(design.ColorCardBorder), s.Overflow(s.Clip)).Children(func() {
+					ui.ScrollView().Key("aiAuditScroll").Style(s.Width(s.Fill), s.Height(s.Fill)).TrackScroll(a.ai.auditScroll).Children(func() {
+						ui.Column().Style(s.Padding(10), s.Gap(6)).Children(func() {
+							if len(entries) == 0 {
+								ui.Text("当前会话暂无 AI 工具执行或文件变更审计记录。").Style(s.FontSize(design.TextSmall), s.TextColor(s.Palette.TextMuted))
+								return
+							}
+							for i := len(entries) - 1; i >= 0; i-- {
+								e := entries[i]
+								ui.Column().Style(s.Padding(7, 9), s.Gap(3), s.Radius(6), s.Background(design.ColorHover), s.BorderWidth(1), s.BorderColor(design.ColorHairline)).Children(func() {
+									ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+										ui.Text(e.Time.Format("15:04:05")).Style(s.FontSize(design.TextSmall-1), s.Font(design.FontTerminal), s.TextColor(design.ColorTextFaint))
+										chip(e.Source, s.Palette.Accent, s.Palette.Accent.Alpha(0.12))
+										ui.Text(e.Tool).Style(s.FontSize(design.TextSmall), s.FontWeight(600))
+										ui.Text("· "+e.Host).Style(s.FontSize(design.TextSmall-0.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0))
+										outCol := design.ColorLive
+										if e.Outcome != "ok" {
+											outCol = design.ColorDanger
+										}
+										ui.Text(e.ApprovedBy+"/"+e.Outcome).Style(s.FontSize(design.TextSmall-1), s.TextColor(outCol))
+									})
+									if e.Summary != "" {
+										ui.Text(e.Summary).Style(s.FontSize(design.TextSmall-0.5), s.Font(design.FontTerminal), s.TextColor(s.Palette.TextMuted)).Selectable()
 									}
-									ui.Text(c, e.ApprovedBy+"/"+e.Outcome).FontSize(design.TextSmall - 1).TextColor(outCol)
 								})
-								if e.Summary != "" {
-									ui.Text(c, e.Summary).FontSize(design.TextSmall - 0.5).Font(design.FontTerminal).TextColor(t.TextMuted).Selectable()
-								}
-							})
-						}
+							}
+						})
 					})
 				})
 			})
