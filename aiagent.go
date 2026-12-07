@@ -1225,7 +1225,14 @@ func (a *app) executeAgentTool(ctx context.Context, convID string, seq uint64, s
 
 func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uint64, snap aiSessionSnapshot, mode aiPermissionMode, turnState *aiTurnExecState, toolRec *aiToolRecord, tc ai.ToolCall, onProgress func(string)) (string, bool) {
 	if turnState == nil {
-		allowRx, denyRx, redactRx := a.compiledAIRegexes()
+		var allowRx, denyRx, redactRx []*regexp.Regexp
+		if a.post != nil {
+			_ = a.runMainSync(ctx, func() {
+				allowRx, denyRx, redactRx = a.compiledAIRegexes()
+			})
+		} else {
+			allowRx, denyRx, redactRx = a.compiledAIRegexes()
+		}
 		turnState = &aiTurnExecState{
 			outputStore:  ai.NewToolOutputStore(),
 			redact:       !a.disableAIRedact.Load(),

@@ -40,16 +40,6 @@ func shortcutText(key string) string {
 }
 
 var (
-	quietLightTheme = func() *ui.Theme {
-		th := *design.Theme(false)
-		th.Border = style.Transparent
-		return &th
-	}()
-	quietDarkTheme = func() *ui.Theme {
-		th := *design.Theme(true)
-		th.Border = style.Transparent
-		return &th
-	}()
 	lightSelectionCardBorder = style.LightDark(design.Of(false).CardBorder, style.Transparent)
 	prodBroadcastHover       = style.Hover(style.Background(design.ColorDanger.Alpha(0.22)))
 	accentBroadcastHover     = style.Hover(style.Background(style.Palette.Accent.Alpha(0.22)))
@@ -1656,27 +1646,42 @@ func (a *app) workspace() {
 			}
 			return t.id
 		}
-		ui.DynamicOn(activeTabID, func(tabID int) {
-			t := a.activeTabMemo.Peek()
-			if tabID == 0 || t == nil {
-				ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
-					bannerRow()
-					a.emptyState()
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0)).Children(func() {
+			bannerRow()
+			ui.Show(func() bool { return a.activeTabMemo.Get() == nil }, a.emptyState)
+			ui.For(a.tabsSig, func(t *tab) int { return t.id }, func(t *tab) {
+				t.initSignals()
+				isActive := func() bool { return a.activeTabMemo.Get() == t }
+				tabCol := ui.Column().Key(t.id).
+					Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0)).
+					Hidden(func() bool { return !isActive() })
+				tabCol.Children(func() {
+					a.paneView(t)
 				})
-				return
-			}
-			ui.Column().Key(t.id).Style(style.Grow(1), style.MinWidth(0)).Children(func() {
-				bannerRow()
-				a.paneView(t, func() *pane {
-					return t.rootSig.Get()
+				ui.Watch(isActive, func(active, prev bool) {
+					if active && !prev && !a.hasModalOpenPeek() && t.focus != nil {
+						t.focus.termEl.Focus()
+					}
 				})
-				ui.Show(a.aiInline.open, a.aiInlineOverlay)
+			})
+			ui.Show(func() bool { return a.activeTabMemo.Get() != nil && a.aiInline.open.Get() }, a.aiInlineOverlay)
+			ui.DynamicOn(activeTabID, func(tabID int) {
+				t := a.activeTabMemo.Peek()
+				if tabID == 0 || t == nil {
+					return
+				}
 				ui.Show(func() bool {
 					return !hasFiles() && t.floatingQueue.Get() && len(t.transfersSig.Get()) > 0
 				}, func() {
 					a.floatingTransferQueue(t, aiWFn, hasAI)
 				})
 			})
+		})
+		ui.DynamicOn(activeTabID, func(tabID int) {
+			t := a.activeTabMemo.Peek()
+			if tabID == 0 || t == nil {
+				return
+			}
 			ui.Show(hasFiles, func() {
 				a.filesDrawer(t, filesWFn, filesMaxWFn)
 			})
@@ -1790,173 +1795,367 @@ func (a *app) emptyState() {
 	})
 }
 
-type paneNodeKey struct {
-	p        *pane
-	split    bool
-	vertical bool
+type panePctRect struct {
+	x, y, w, h float32
 }
 
-func (a *app) paneView(t *tab, get func() *pane) {
-	nodeKey := func() paneNodeKey {
-		p := get()
-		if p == nil {
-			return paneNodeKey{}
-		}
-		return paneNodeKey{p: p, split: p.term == nil, vertical: p.vertical}
+type splitPctRect struct {
+	x, y, w, h float32
+	parentSpan float32
+}
+
+func clampSplitPct(v float32) float32 {
+	if v <= 0 {
+		return 50
 	}
-	ui.DynamicOn(nodeKey, func(k paneNodeKey) {
-		p := k.p
-		if p == nil {
-			return
+	return min(max(v, 10), 90)
+}
+
+func findLeafPctRect(root *pane, id int) panePctRect {
+	var walk func(n *pane, r panePctRect) (panePctRect, bool)
+	walk = func(n *pane, r panePctRect) (panePctRect, bool) {
+		if n == nil {
+			return panePctRect{}, false
 		}
-		if k.split {
-			first := func() {
-				a.paneView(t, func() *pane {
-					_ = t.rootSig.Get()
-					return p.first
-				})
+		if n.term != nil {
+			if n.id == id {
+				return r, true
 			}
-			second := func() {
-				a.paneView(t, func() *pane {
-					_ = t.rootSig.Get()
-					return p.second
-				})
+			return panePctRect{}, false
+		}
+		pct := float32(50)
+		if n.percent != nil {
+			pct = clampSplitPct(n.percent.Get())
+		}
+		var r1, r2 panePctRect
+		if n.vertical {
+			h1 := r.h * pct / 100
+			r1 = panePctRect{r.x, r.y, r.w, h1}
+			r2 = panePctRect{r.x, r.y + h1, r.w, r.h - h1}
+		} else {
+			w1 := r.w * pct / 100
+			r1 = panePctRect{r.x, r.y, w1, r.h}
+			r2 = panePctRect{r.x + w1, r.y, r.w - w1, r.h}
+		}
+		if got, ok := walk(n.first, r1); ok {
+			return got, true
+		}
+		return walk(n.second, r2)
+	}
+	if got, ok := walk(root, panePctRect{0, 0, 100, 100}); ok {
+		return got
+	}
+	return panePctRect{0, 0, 100, 100}
+}
+
+func findSplitPctRect(root *pane, id int) splitPctRect {
+	var walk func(n *pane, r panePctRect) (splitPctRect, bool)
+	walk = func(n *pane, r panePctRect) (splitPctRect, bool) {
+		if n == nil || n.term != nil {
+			return splitPctRect{}, false
+		}
+		pct := float32(50)
+		if n.percent != nil {
+			pct = clampSplitPct(n.percent.Get())
+		}
+		if n.id == id {
+			if n.vertical {
+				y := r.y + r.h*pct/100
+				return splitPctRect{x: r.x, y: y, w: r.w, h: 0, parentSpan: r.h}, true
 			}
-			// 拆分的分隔线用主题的 Border 色。卡片之间已经有留白，平时不画这条线；
-			// 鼠标悬停或聚焦时 MyGo 仍会把它画成强调色，拖动的提示不会丢。
-			// Themed 默认会铺上主题的底色，这里要透明，否则渐变背景上会多出一块矩形。
-			quietTheme := func() *ui.Theme {
-				if ui.Current().Theme().Dark {
-					return quietDarkTheme
-				}
-				return quietLightTheme
-			}
-			ui.Themed(quietTheme).Key(p.id).Style(style.Background(style.Transparent), style.Grow(1), style.MinWidth(0), style.MinHeight(0)).Children(func() {
-				if k.vertical {
-					ui.SplitVerticalPercent(p.percent, first, second).Reset(50).Style(style.Grow(1), style.MinHeight(0))
-				} else {
-					ui.SplitPercent(p.percent, first, second).Reset(50).Style(style.Grow(1), style.MinHeight(0))
-				}
+			x := r.x + r.w*pct/100
+			return splitPctRect{x: x, y: r.y, w: 0, h: r.h, parentSpan: r.w}, true
+		}
+		var r1, r2 panePctRect
+		if n.vertical {
+			h1 := r.h * pct / 100
+			r1 = panePctRect{r.x, r.y, r.w, h1}
+			r2 = panePctRect{r.x, r.y + h1, r.w, r.h - h1}
+		} else {
+			w1 := r.w * pct / 100
+			r1 = panePctRect{r.x, r.y, w1, r.h}
+			r2 = panePctRect{r.x + w1, r.y, r.w - w1, r.h}
+		}
+		if got, ok := walk(n.first, r1); ok {
+			return got, true
+		}
+		return walk(n.second, r2)
+	}
+	got, _ := walk(root, panePctRect{0, 0, 100, 100})
+	return got
+}
+
+func (a *app) paneView(t *tab) {
+	t.initSignals()
+	paneArea := ui.Box().Key(fmt.Sprintf("paneArea:%d", t.id)).
+		Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0))
+
+	paneArea.Children(func() {
+		// 扁平挂载所有叶子窗格：拆分或关闭窗格时兄弟叶子保持同一 Key 与节点不变，
+		// 避免重挂 terminal.View 导致 GPU 缓存失效与后台读取竞态。
+		ui.For(func() []*pane { return t.rootSig.Get().leafList() }, func(p *pane) int { return p.id }, func(p *pane) {
+			p.initSignals()
+			rectMemo := ui.NewMemo(func() panePctRect {
+				return findLeafPctRect(t.rootSig.Get(), p.id)
 			})
-			return
-		}
-
-		// 焦点切换时，薄纱淡入淡出，而不是瞬间出现；新窗格通过 design.PaneArrival 做纯姿态弹出。
-		veil := ui.AnimateTo(func() float32 {
-			root := t.rootSig.Get()
-			if t.focusSig.Get() != p && root.leaves() > 1 {
-				return 1
-			}
-			return 0
-		}, design.Fade)
-
-		// 边框宽度一步到位，不做成动画：宽度变化会让终端改一次尺寸，动画则会连发几十次。
-		card := ui.Column().Key(p.id).Style(
-			style.Grow(1), style.MinWidth(0), style.MinHeight(0),
-			style.Margin(design.Gap/2), style.Overflow(style.Clip),
-			design.Raised(design.RadiusCard),
-			design.PaneArrival,
-			style.BorderWidth(func() float32 {
-				if a.broadcast.Has(p.id) {
-					return 2
+			// 焦点切换时，薄纱淡入淡出，而不是瞬间出现；新窗格通过 design.PaneArrival 做纯姿态弹出。
+			veil := ui.AnimateTo(func() float32 {
+				root := t.rootSig.Get()
+				if t.focusSig.Get() != p && root.leaves() > 1 {
+					return 1
 				}
-				return 1
-			}),
-			style.BorderColor(func() style.Color {
-				member := a.broadcast.Has(p.id)
-				prod := t.hostSig.Get().Production
-				switch {
-				case member && prod:
-					return design.ColorDanger
-				case member:
-					return style.Palette.Accent
-				case prod:
-					return design.ColorDanger.Alpha(0.45)
-				default:
-					return design.ColorCardBorder
-				}
-			}),
-		)
-		card.Children(func() {
-			a.paneHeader(t, p, card)
-			ui.Show(func() bool {
-				return p.endedSig.Get() && !t.reconnectingSig.Get()
-			}, func() {
-				ui.Row().Key(fmt.Sprintf("endedBanner:%d", p.id)).Style(style.Height(32), style.NoShrink(true), style.Padding(0, 12), style.Gap(8), style.Align(style.Center), style.Background(design.ColorDangerSoft), style.BorderColor(design.ColorHairline), style.BorderWidth(0, 0, 1, 0)).Children(func() {
-					ui.Icon(design.Icon("cloud-off")).Style(style.FontSize(14), style.TextColor(design.ColorDanger))
-					ui.Text(locales.PaneDisconnected()).Style(style.FontSize(design.TextSmall), style.FontWeight(500), style.TextColor(style.Palette.Text), style.Grow(1))
-					ui.Button(locales.Reconnect()).Key(fmt.Sprintf("bannerReconnect:%d", p.id)).Style(style.Height(24), style.Padding(0, 8)).OnClick(func() { a.reconnect(t) })
-					ui.Button(func() string {
-						if t.rootSig.Get().leaves() > 1 {
-							return "关闭窗格"
+				return 0
+			}, design.Fade)
+
+			slot := ui.Column().Key(fmt.Sprintf("paneSlot:%d", p.id)).Style(
+				style.Position(style.Absolute),
+				style.Left(func() style.Length { return style.Percent(rectMemo.Get().x) }),
+				style.Top(func() style.Length { return style.Percent(rectMemo.Get().y) }),
+				style.Width(func() style.Length { return style.Percent(rectMemo.Get().w) }),
+				style.Height(func() style.Length { return style.Percent(rectMemo.Get().h) }),
+				style.Padding(design.Gap/2),
+			)
+			slot.Children(func() {
+				// 边框宽度一步到位，不做成动画：宽度变化会让终端改一次尺寸，动画则会连发几十次。
+				card := ui.Column().Key(p.id).Style(
+					style.Grow(1), style.MinWidth(0), style.MinHeight(0),
+					style.Overflow(style.Clip),
+					design.Raised(design.RadiusCard),
+					design.PaneArrival,
+					style.BorderWidth(func() float32 {
+						if a.broadcast.Has(p.id) {
+							return 2
 						}
-						return locales.PaneCloseTab()
-					}).Key(fmt.Sprintf("bannerClose:%d", p.id)).Style(style.Height(24), style.Padding(0, 8)).OnClick(func() { a.closePane(t, p) })
-				})
-			})
-			ui.Show(p.searchOpen, func() {
-				a.searchBar(t, p)
-			})
-			ui.Show(func() bool { return p.zmodemSig.Get() != nil }, func() {
-				a.zmodemBar(p)
-			})
-			// 固定的 Key：查找栏插在终端前面时，终端控件按位置识别会被当成新元素重新挂载，
-			// AutoFocus 随之再次生效，把刚交给查找框的焦点抢回去。
-			termEl := terminal.View(p.term).Ref(&p.termEl).
-				Key(fmt.Sprintf("terminal:%d", p.id)).
-				Style(style.Grow(1), style.MinHeight(0))
-			if t.focusSig.Peek() == p {
-				termEl.AutoFocus()
-			}
-			ui.Watch(termEl.FocusWithin, func(hasFocus, _ bool) {
-				if hasFocus && t.focusSig.Peek() != p {
-					t.setFocus(p)
-					a.syncBroadcastSource()
-				}
-			})
-			if !t.local && t.client != nil {
-				termEl.OnFileDragOver(func(over bool) {
-					p.fileDrag.Set(over && !p.endedSig.Peek())
-				})
-			}
-
-			// 拖文件到远程终端上方时铺一层只读视觉提示，PassThrough 让松手继续落在终端上由 Options.OnDrop 上传。
-			ui.Show(p.fileDrag, func() {
-				ui.Box().Key(fmt.Sprintf("dropLayer:%d", p.id)).
-					Style(
-						style.Position(style.Absolute), style.Top(0), style.Right(0), style.Bottom(0), style.Left(0),
-						style.Radius(design.RadiusCard),
-						style.Background(style.Palette.Accent.Alpha(0.10)),
-						style.BorderWidth(1.5), style.BorderColor(style.Palette.Accent.Alpha(0.6)),
-						style.Justify(style.Center), style.Align(style.Center),
-					).
-					PassThrough(true).
-					Label(locales.ViewDropUpload()).
-					Children(func() {
-						ui.Column().Style(
-							style.Gap(4), style.Align(style.Center), style.Padding(12, 18),
-							style.Radius(design.RadiusRow), style.BorderWidth(1), style.BorderColor(design.ColorCardBorder),
-							style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: -8, Color: design.ColorCardShadow}),
-						).Material(glass.Glass{}).Children(func() {
-							ui.Text(locales.ViewReleaseToUpload()).Style(style.FontWeight(600))
-							ui.Text(func() string {
-								user, dir := panePromptDisplay(t, p)
-								if resolved := a.previewRemoteDir(t, user, dir); resolved != "" {
-									return locales.ViewUploadTo(shortPath(resolved))
+						return 1
+					}),
+					style.BorderColor(func() style.Color {
+						member := a.broadcast.Has(p.id)
+						prod := t.hostSig.Get().Production
+						switch {
+						case member && prod:
+							return design.ColorDanger
+						case member:
+							return style.Palette.Accent
+						case prod:
+							return design.ColorDanger.Alpha(0.45)
+						default:
+							return design.ColorCardBorder
+						}
+					}),
+				)
+				card.Children(func() {
+					a.paneHeader(t, p, card)
+					ui.Show(func() bool {
+						return p.endedSig.Get() && !t.reconnectingSig.Get()
+					}, func() {
+						ui.Row().Key(fmt.Sprintf("endedBanner:%d", p.id)).Style(style.Height(32), style.NoShrink(true), style.Padding(0, 12), style.Gap(8), style.Align(style.Center), style.Background(design.ColorDangerSoft), style.BorderColor(design.ColorHairline), style.BorderWidth(0, 0, 1, 0)).Children(func() {
+							ui.Icon(design.Icon("cloud-off")).Style(style.FontSize(14), style.TextColor(design.ColorDanger))
+							ui.Text(locales.PaneDisconnected()).Style(style.FontSize(design.TextSmall), style.FontWeight(500), style.TextColor(style.Palette.Text), style.Grow(1))
+							ui.Button(locales.Reconnect()).Key(fmt.Sprintf("bannerReconnect:%d", p.id)).Style(style.Height(24), style.Padding(0, 8)).OnClick(func() { a.reconnect(t) })
+							ui.Button(func() string {
+								if t.rootSig.Get().leaves() > 1 {
+									return "关闭窗格"
 								}
-								return locales.ViewUploadTo(locales.ViewTerminalDirectory())
-							}).Style(style.FontSize(design.TextSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(360)).TruncateStart()
+								return locales.PaneCloseTab()
+							}).Key(fmt.Sprintf("bannerClose:%d", p.id)).Style(style.Height(24), style.Padding(0, 8)).OnClick(func() { a.closePane(t, p) })
 						})
 					})
-			})
+					ui.Show(p.searchOpen, func() {
+						a.searchBar(t, p)
+					})
+					ui.Show(func() bool { return p.zmodemSig.Get() != nil }, func() {
+						a.zmodemBar(p)
+					})
+					// 固定的 Key 加上 termSig：查找栏显示/拆分移动均不重建终端控件，仅断线重连更换实例时平滑切换。
+					ui.DynamicOn(p.termSig.Get, func(term *terminal.Terminal) {
+						if term == nil {
+							return
+						}
+						termEl := terminal.View(term).Ref(&p.termEl).
+							Key(fmt.Sprintf("terminal:%d", p.id)).
+							Style(style.Grow(1), style.MinHeight(0))
+						if t.focusSig.Peek() == p && a.activeTabMemo.Peek() == t {
+							termEl.AutoFocus()
+						}
+						ui.Watch(termEl.FocusWithin, func(hasFocus, _ bool) {
+							if hasFocus && t.focusSig.Peek() != p {
+								t.setFocus(p)
+								a.syncBroadcastSource()
+							}
+						})
+						if !t.local && t.client != nil {
+							termEl.OnFileDragOver(func(over bool) {
+								p.fileDrag.Set(over && !p.endedSig.Peek())
+							})
+						}
+					})
 
-			// 未激活的窗格蒙一层薄纱，一眼看出键盘输入会去哪里。
-			ui.Box().Style(
-				style.Position(style.Absolute), style.Top(0), style.Right(0), style.Bottom(0), style.Left(0),
-				style.Radius(design.RadiusCard),
-				style.Background(design.ColorVeil),
-				ui.LiveOpacity(veil),
-			).PassThrough(true).AccessHidden(true)
+					// 拖文件到远程终端上方时铺一层只读视觉提示，PassThrough 让松手继续落在终端上由 Options.OnDrop 上传。
+					ui.Show(p.fileDrag, func() {
+						ui.Box().Key(fmt.Sprintf("dropLayer:%d", p.id)).
+							Style(
+								style.Position(style.Absolute), style.Top(0), style.Right(0), style.Bottom(0), style.Left(0),
+								style.Radius(design.RadiusCard),
+								style.Background(style.Palette.Accent.Alpha(0.10)),
+								style.BorderWidth(1.5), style.BorderColor(style.Palette.Accent.Alpha(0.6)),
+								style.Justify(style.Center), style.Align(style.Center),
+							).
+							PassThrough(true).
+							Label(locales.ViewDropUpload()).
+							Children(func() {
+								ui.Column().Style(
+									style.Gap(4), style.Align(style.Center), style.Padding(12, 18),
+									style.Radius(design.RadiusRow), style.BorderWidth(1), style.BorderColor(design.ColorCardBorder),
+									style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: -8, Color: design.ColorCardShadow}),
+								).Material(glass.Glass{}).Children(func() {
+									ui.Text(locales.ViewReleaseToUpload()).Style(style.FontWeight(600))
+									ui.Text(func() string {
+										user, dir := panePromptDisplay(t, p)
+										if resolved := a.previewRemoteDir(t, user, dir); resolved != "" {
+											return locales.ViewUploadTo(shortPath(resolved))
+										}
+										return locales.ViewUploadTo(locales.ViewTerminalDirectory())
+									}).Style(style.FontSize(design.TextSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(360)).TruncateStart()
+								})
+							})
+					})
+
+					// 未激活的窗格蒙一层薄纱，一眼看出键盘输入会去哪里。
+					ui.Box().Style(
+						style.Position(style.Absolute), style.Top(0), style.Right(0), style.Bottom(0), style.Left(0),
+						style.Radius(design.RadiusCard),
+						style.Background(design.ColorVeil),
+						ui.LiveOpacity(veil),
+					).PassThrough(true).AccessHidden(true)
+				})
+			})
+		})
+
+		// 独立挂载拆分线手柄：按名称区分于双栏文件拆分的 "Divider"，支持拖拽、双击复位与方向键微调。
+		ui.For(func() []*pane { return t.rootSig.Get().splitList() }, func(s *pane) int { return s.id }, func(s *pane) {
+			s.initSignals()
+			sRect := ui.NewMemo(func() splitPctRect {
+				return findSplitPctRect(t.rootSig.Get(), s.id)
+			})
+			held := ui.NewSignal(false)
+			focused := ui.NewSignal(false)
+			var dragStartPtr, dragStartPct float32
+
+			gripKey := fmt.Sprintf("paneSplit:%d", s.id)
+			grip := ui.Row().Key(gripKey)
+			if s.vertical {
+				grip = ui.Column().Key(gripKey)
+				grip.Style(
+					style.Position(style.Absolute),
+					style.Left(func() style.Length { return style.Percent(sRect.Get().x) }),
+					style.Top(func() style.Length { return style.Percent(sRect.Get().y) }),
+					style.Width(func() style.Length { return style.Percent(sRect.Get().w) }),
+					style.Height(6),
+					style.Margin(-3, 0, 0, 0),
+					style.Justify(style.Center),
+					style.Align(style.Stretch),
+					style.Cursor(style.CursorResizeNS),
+				)
+			} else {
+				grip.Style(
+					style.Position(style.Absolute),
+					style.Left(func() style.Length { return style.Percent(sRect.Get().x) }),
+					style.Top(func() style.Length { return style.Percent(sRect.Get().y) }),
+					style.Width(6),
+					style.Height(func() style.Length { return style.Percent(sRect.Get().h) }),
+					style.Margin(0, 0, 0, -3),
+					style.Justify(style.Center),
+					style.Align(style.Stretch),
+					style.Cursor(style.CursorResizeEW),
+				)
+			}
+			grip.Group().
+				Role(ui.RoleSplitter).
+				Label("调整窗格比例").
+				Focusable().
+				OnFocus(func(in bool) { focused.Set(in) }).
+				OnPointer(func(ev ui.PointerEvent) {
+					switch ev.Kind {
+					case ui.PointerPress:
+						if ev.Button != 0 {
+							return
+						}
+						if ev.Clicks >= 2 {
+							s.percent.Set(50)
+							a.saveSessionLayout()
+							return
+						}
+						held.Set(true)
+						if s.vertical {
+							dragStartPtr = ev.Window.Y
+						} else {
+							dragStartPtr = ev.Window.X
+						}
+						dragStartPct = clampSplitPct(s.percent.Peek())
+					case ui.PointerMove:
+						if !held.Peek() {
+							return
+						}
+						area := paneArea.LayoutBounds()
+						sr := sRect.Peek()
+						spanPct := sr.parentSpan
+						if spanPct <= 0 {
+							spanPct = 100
+						}
+						var totalPx, delta float32
+						if s.vertical {
+							totalPx = area.H * spanPct / 100
+							delta = ev.Window.Y - dragStartPtr
+						} else {
+							totalPx = area.W * spanPct / 100
+							delta = ev.Window.X - dragStartPtr
+						}
+						if totalPx <= 0 {
+							return
+						}
+						s.percent.Set(clampSplitPct(dragStartPct + delta/totalPx*100))
+					case ui.PointerRelease, ui.PointerCancel:
+						if held.Peek() {
+							held.Set(false)
+							a.saveSessionLayout()
+						}
+					}
+				})
+			stepSplit := func(d float32) {
+				s.percent.Set(clampSplitPct(clampSplitPct(s.percent.Peek()) + d))
+				a.saveSessionLayout()
+			}
+			if s.vertical {
+				grip.OnShortcut(0, ui.KeyUp, func() { stepSplit(-2) }).
+					OnShortcut(0, ui.KeyDown, func() { stepSplit(2) })
+			} else {
+				grip.OnShortcut(0, ui.KeyLeft, func() { stepSplit(-2) }).
+					OnShortcut(0, ui.KeyRight, func() { stepSplit(2) })
+			}
+			grip.OnShortcut(0, ui.KeyEnter, func() {
+				s.percent.Set(50)
+				a.saveSessionLayout()
+			}).OnShortcut(0, ui.KeySpace, func() {
+				s.percent.Set(50)
+				a.saveSessionLayout()
+			})
+			grip.Children(func() {
+				line := ui.Box().Style(
+					style.Background(style.Palette.Accent),
+					style.Opacity(func() float32 {
+						if held.Get() || focused.Get() {
+							return 1
+						}
+						return 0
+					}),
+					style.GroupHover(style.Opacity(1)),
+				)
+				if s.vertical {
+					line.Style(style.Height(1), style.Margin(0, 8))
+				} else {
+					line.Style(style.Width(1), style.Margin(8, 0))
+				}
+			})
 		})
 	})
 }

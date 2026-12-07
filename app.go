@@ -607,6 +607,7 @@ type pane struct {
 	fileDrag *ui.Signal[bool]
 
 	endedSig      *ui.Signal[bool]
+	termSig       *ui.Signal[*terminal.Terminal]
 	zmodemSig     *ui.Signal[*zmodemTransfer]
 	zmodemRev     *ui.Signal[int]
 	promptUserSig *ui.Signal[string]
@@ -636,11 +637,18 @@ func (p *pane) initSignals() {
 	p.searchStatus = ui.NewSignal(terminal.SearchStatus{})
 	p.fileDrag = ui.NewSignal(false)
 	p.endedSig = ui.NewSignal(p.ended)
+	p.termSig = ui.NewSignalFunc(p.term, func(a, b *terminal.Terminal) bool { return a == b })
 	p.zmodemSig = ui.NewSignalFunc(p.zmodem, func(a, b *zmodemTransfer) bool { return a == b })
 	p.zmodemRev = ui.NewSignal(0)
 	p.promptUserSig = ui.NewSignal(p.promptUser)
 	p.promptDirSig = ui.NewSignal(p.promptDir)
 	p.percent = ui.NewSignal[float32](50)
+}
+
+func (p *pane) setTerm(term *terminal.Terminal) {
+	p.initSignals()
+	p.term = term
+	p.termSig.Set(term)
 }
 
 func (p *pane) setEnded(v bool) {
@@ -2162,7 +2170,7 @@ func (a *app) newPaneWithConn(t *tab, shell *sshconn.Shell, conn shellConn) (*pa
 	if err != nil {
 		return nil, err
 	}
-	p.term = term
+	p.setTerm(term)
 	a.ensureSessionLog(t, p)
 	return p, nil
 }
@@ -2274,6 +2282,37 @@ func (p *pane) leaves() int {
 	n := 0
 	p.each(func(*pane) { n++ })
 	return n
+}
+
+// leafList 按中序返回所有叶子窗格（保留渲染稳定挂载，不因拆分/关闭重挂兄弟终端）。
+func (p *pane) leafList() []*pane {
+	if p == nil {
+		return nil
+	}
+	var out []*pane
+	p.each(func(leaf *pane) {
+		out = append(out, leaf)
+	})
+	return out
+}
+
+// splitList 按先序返回所有拆分内部节点。
+func (p *pane) splitList() []*pane {
+	if p == nil {
+		return nil
+	}
+	var out []*pane
+	var walk func(*pane)
+	walk = func(cur *pane) {
+		if cur == nil || cur.term != nil {
+			return
+		}
+		out = append(out, cur)
+		walk(cur.first)
+		walk(cur.second)
+	}
+	walk(p)
+	return out
 }
 
 // split 在当前窗格旁边打开一个新终端，复用同一条 SSH 连接。
@@ -2412,6 +2451,9 @@ func (a *app) closePane(t *tab, closing *pane) {
 		t.setFocus(nextFocus)
 	}
 	t.replace(parent, sibling)
+	if nextFocus != nil {
+		nextFocus.termEl.Focus()
+	}
 	// removeBroadcast 时焦点可能还在要关掉的窗格上，这里按新焦点再算一次镜像源。
 	a.syncBroadcastSource()
 	a.saveSessionLayout()
@@ -2861,10 +2903,10 @@ func (a *app) finishReconnect(t *tab, client *sshconn.Client, shells map[*pane]*
 			p.setEnded(true)
 			return
 		}
+		p.setTerm(term)
 		if oldTerm != nil {
 			go oldTerm.Close()
 		}
-		p.term = term
 		p.shell = shell
 		p.conn = shell
 		p.setZmodem(nil)
