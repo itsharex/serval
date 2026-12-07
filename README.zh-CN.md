@@ -170,7 +170,7 @@ macOS 使用 `⌘`；Windows 与 Linux 使用 `Ctrl+Shift`，避免与终端内�
 | 私钥与保险库安全 | 带口令私钥导入、主密码派生、XChaCha20-Poly1305 加密落盘；`vault.json` 中无任何明文主机名、地址、密码或私钥 |
 | 跳板机、代理与转发 | 多跳指纹与密码逐跳验证、SOCKS5 / HTTP 代理、本地／远程／动态端口转发往返验证通过 |
 
-> **MyGo 1.0（`v1.0.0-beta.2`）保留式响应式 UI 升级实测（Linux amd64 无头虚拟机基准）**：升级采用 MyGo 1.0 保留式响应式树（`Signal`/`Memo`/`Watch`/`Show`/`For`/`DynamicOn`）、自适应亮暗令牌、声明式 `style` 与原生 `ui/markdown` 后，`BenchmarkUIFrameRender`（50 台主机、侧栏 + 工作区稳态重绘）从 v0.11.1 即时全量重建的约 **1.30 ms/op、101,661 B/op、1,563 allocs/op** 降至 **9,220–9,429 ns/op（约 9.3 µs）、0 B/op、0 allocs/op**，并通过 `go tool mygo vet .` 零警告与测试全量响应式泄漏诊断（`Untracked`/`StaticEffects`/`OwnedWrites`/`StoreWrites` 均为 0）。
+> **MyGo 1.0（`v1.0.0-beta.4`）保留式响应式 UI 升级实测（Linux amd64 无头虚拟机基准）**：升级采用 MyGo 1.0 保留式响应式树（`Signal`/`Memo`/`Watch`/`Show`/`For`/`DynamicOn`）、自适应亮暗令牌、声明式 `style`（含 `style.BreakAll`）、原生菜单项与分割线样式以及原生 `ui/markdown` 后，`BenchmarkUIFrameRender`（50 台主机、侧栏 + 工作区稳态重绘）从 v0.11.1 即时全量重建的约 **1.30 ms/op、101,661 B/op、1,563 allocs/op** 降至 **9,123–9,190 ns/op（约 9.2 µs）、0 B/op、0 allocs/op**，并通过 `go tool mygo vet .` 零警告与测试全量响应式泄漏诊断（`Untracked`/`StaticEffects`/`OwnedWrites`/`StoreWrites` 均为 0）。
 
 ## 文档与代码结构
 

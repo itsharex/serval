@@ -172,10 +172,11 @@ view()
         ├── tabBar                 可横向滚动标签、+ 新建本机终端、连接中胶囊、AI 运行/待批状态点
         └── workspace              ui.For(a.tabsSig) + .Hidden 保持标签挂载；paneView 扁平挂载叶子与拆分分隔线 + 自适应文件抽屉 / AI Agent 抽屉（窄窗互斥），无标签时挂载 emptyState
 浮层（按 ui.Show 条件挂载顺序，后面的盖在上面）：
-hostKeyDialog → authDialog → challengeDialog → hostDialog → proxiesDialog → forwardsDialog → keysDialog → snippetsDialog → settingsDialog → setupDialog → deleteDialog → uploadConfirmDialog → folderConflictDialog → lockConfirmDialog → fileOpDialog → fileDeleteDialog → editorDialog → toasts → paletteDialog → broadcastDialog
+hostKeyDialog → authDialog → challengeDialog → hostDialog → proxiesDialog → forwardsDialog → keysDialog → snippetsDialog → settingsDialog → setupDialog → deleteDialog → uploadConfirmDialog → folderConflictDialog → lockConfirmDialog → fileOpDialog → fileDeleteDialog → editorDialog → aiDialogs（aiConfirmDanger / aiRollbackDialog / aiFullOutputDialog / aiDiffDialog / aiAuditDialog） → toasts → paletteDialog → broadcastDialog
 ```
 
-- 浮层的可见状态由 `app` 上的 `*ui.Signal[bool]`（如 `a.form.open`、`a.keyPanel.open`、`a.auth.open`、`a.setup.open`）通过 `ui.Show` 控制按需挂载与卸载（关闭即运行 `OnCleanup`，不再逐帧重跑构建函数）。
+- 浮层的可见状态由 `app` 上的 `*ui.Signal[bool]`（如 `a.form.open`、`a.keyPanel.open`、`a.auth.open`、`a.setup.open`）及 `aiDialogs()` 控制按需挂载与卸载（关闭即运行 `OnCleanup`，不再逐帧重跑构建函数）；同时所有全局模态及 AI 弹窗均纳入 `hasModalOpenState` 屏蔽 `⌘K` / `⌘W` 等终端外快捷键，并通过 `ui.Watch` 在 Escape 关窗时清理暂存审批上下文。
+- `showSheetBase` 与各类列表型浮层（命令面板、审计记录、完整输出、Diff 审阅、主机表单等）按当前窗口视口尺寸（`ui.Current().Size()` / `c.Size()`，已在组件函数顶部提升 `winSize`）自适应限高；侧栏、文件抽屉与 AI 抽屉统一使用 `verticalResizeHandle`（声明 `ui.RoleSplitter`、支持聚焦高亮、方向键步进及双击 / `Enter` / `Space` 重置默认宽度）。
 - 工作区使用 `ui.For(a.tabsSig)` + `.Hidden(...)` 保持已打开标签挂载，并在 `paneView` 中用 `ui.For(leafList)` + `ui.For(splitList)` + `p.termSig` 扁平定位窗格与拆分分隔线，使标签切换、分屏与关闭窗格均不销毁重挂正在运行的 `terminal.View`。
 - 入场动画由 `design.Pop` / `design.SheetMotion` 等声明式入离场 `Transition` 与 `ui.AnimateTo` 驱动，不再手写 `fresh` 标记。
 - 关闭浮层或锁定时清空其输入信号与密码明文显隐开关，不把输入过的秘密或显隐偏好留在内存里。
@@ -211,10 +212,10 @@ hostKeyDialog → authDialog → challengeDialog → hostDialog → proxiesDialo
 
 | 依赖 | 用途 | 协议 |
 |---|---|---|
-| `github.com/egoist/mygo` v1.0.0-beta.2 | 保留式响应式原生 UI（`Signal`/`Memo`/`Watch`/`Show`/`For`/`DynamicOn`）、声明式 `style`、`ui/markdown`、窗口、终端插件（libghostty-vt）、玻璃插件、系统安全存储、自动化插件 | MIT |
+| `github.com/egoist/mygo` v1.0.0-beta.4 | 保留式响应式原生 UI（`Signal`/`Memo`/`Watch`/`Show`/`For`/`DynamicOn`）、声明式 `style`（含 `BreakAll`）、原生菜单（`ItemStyle`/`SeparatorStyle`）、`ui/markdown`、窗口、终端插件（libghostty-vt）、玻璃插件、系统安全存储、自动化插件 | MIT |
 | `golang.org/x/crypto` | SSH、Argon2id、XChaCha20-Poly1305、knownhosts、agent | BSD-3 |
 | `golang.org/x/net/proxy` | SOCKS5 | BSD-3 |
 | `github.com/pkg/sftp` | SFTP 客户端，以及测试服务器的 SFTP 子系统 | BSD-2 |
 | `github.com/creack/pty` | 只给开发服务器用（真实 shell） | MIT |
 
-MyGo v1.0.0-beta.2 支持 macOS、Windows、Linux、浏览器以及 iOS / Android 原生 UI（`ui/mobile`），但终端插件（`plugins/terminal` / `libghostty-vt`）目前仅支持桌面端；移动端需另做适配界面并复用 `core/`（且需解决移动端 VT 仿真方案）。
+MyGo v1.0.0-beta.4 支持 macOS、Windows、Linux、浏览器以及 iOS / Android 原生 UI（`ui/mobile`），但终端插件（`plugins/terminal` / `libghostty-vt`）目前仅支持桌面端；移动端需另做适配界面并复用 `core/`（且需解决移动端 VT 仿真方案）。

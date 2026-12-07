@@ -170,7 +170,7 @@ All hosts, private keys, passwords, passphrases, TOTP secrets, proxies, port-for
 | Vault & key security | Encrypted key import, Argon2id KDF, XChaCha20-Poly1305 storage; zero plaintext hosts/IPs/secrets in `vault.json` |
 | Jump hosts, proxies & tunnels | Verified multi-hop prompts, SOCKS5/HTTP proxies, and Local/Remote/Dynamic forwarding round-trips |
 
-> **MyGo 1.0 (`v1.0.0-beta.2`) retained reactive UI benchmark (headless Linux amd64 VM)**: Migrating to MyGo 1.0 retained reactive trees (`Signal`/`Memo`/`Watch`/`Show`/`For`/`DynamicOn`), adaptive color tokens, declarative `style`, and native `ui/markdown` improved `BenchmarkUIFrameRender` (50 hosts, steady-state UI frame render) from ~**1.30 ms/op, 101,661 B/op, 1,563 allocs/op** (v0.11.1 immediate rebuilds) to **9,220–9,429 ns/op (~9.3 µs), 0 B/op, 0 allocs/op**, with zero `go tool mygo vet .` diagnostics and zero reactive leak counters (`Untracked`/`StaticEffects`/`OwnedWrites`/`StoreWrites`).
+> **MyGo 1.0 (`v1.0.0-beta.4`) retained reactive UI benchmark (headless Linux amd64 VM)**: Migrating to MyGo 1.0 retained reactive trees (`Signal`/`Memo`/`Watch`/`Show`/`For`/`DynamicOn`), adaptive color tokens, declarative `style` (including `style.BreakAll`), native `Menu` item/separator styling, and native `ui/markdown` improved `BenchmarkUIFrameRender` (50 hosts, steady-state UI frame render) from ~**1.30 ms/op, 101,661 B/op, 1,563 allocs/op** (v0.11.1 immediate rebuilds) to **9,123–9,190 ns/op (~9.2 µs), 0 B/op, 0 allocs/op**, with zero `go tool mygo vet .` diagnostics and zero reactive leak counters (`Untracked`/`StaticEffects`/`OwnedWrites`/`StoreWrites`).
 
 ## Documentation
 
