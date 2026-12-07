@@ -1,5 +1,5 @@
-VIProductVersion "0.7.0.0"
+VIProductVersion "0.8.0.0"
 VIAddVersionKey "ProductName" "Serval"
 VIAddVersionKey "FileDescription" "Serval SSH Client"
-VIAddVersionKey "FileVersion" "0.7.0"
-VIAddVersionKey "ProductVersion" "0.7.0"
+VIAddVersionKey "FileVersion" "0.8.0"
+VIAddVersionKey "ProductVersion" "0.8.0"

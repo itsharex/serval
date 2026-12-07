@@ -2,6 +2,17 @@
 
 All notable changes to Serval will be documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.8.0] - 2026-12-07
+
+### Changed · 变更
+
+- **底层架构迁移至 MyGo 1.0（`v1.0.0-beta.4`）保留式响应式 UI / Migrated to MyGo 1.0 (`v1.0.0-beta.4`) Retained Reactive UI**：全应用界面层迁移至保留式响应式树（`Signal`/`Memo`/`Watch`/`Show`/`For`/`DynamicOn`）、自适应亮暗色彩令牌、声明式 `style`（含 `style.BreakAll`）、原生玻璃菜单（`Menu.ItemStyle`/`SeparatorStyle`）与原生 `ui/markdown` 流式渲染；50 台主机稳态重绘基准 `BenchmarkUIFrameRender` 从约 1.30 ms/op、101 KB、1,563 allocs 降至约 9.2 µs/op、0 B/op、0 allocs/op，并启用 `go tool mygo vet .` 与测试全量响应式泄漏诊断（全 0）。Migrated the full UI layer to retained reactive trees, adaptive light/dark color tokens, declarative `style` (including `style.BreakAll`), native glass menu styling (`Menu.ItemStyle`/`SeparatorStyle`), and native `ui/markdown` streaming; reduced steady-state `BenchmarkUIFrameRender` (50 hosts) from ~1.30 ms/op, 101 KB, 1,563 allocs to ~9.2 µs/op, 0 B/op, 0 allocs/op, with zero `go tool mygo vet .` warnings and zero reactive leaks.
+- **全项目 UI 交互统一与无障碍增强 / Unified UI Interactions & Accessibility**：将 AI 助手的 5 个确认/审阅/审计弹窗升至顶层 `aiDialogs()` 并纳入全局快捷键屏蔽（`hasModalOpenState`）及 `Escape` 状态清理；通用浮层与滚动列表改为随视口自适应高度；侧栏、文件抽屉与 AI 抽屉统一使用 `verticalResizeHandle`（`ui.RoleSplitter`、聚焦高亮、方向键步进及双击/`Enter`/`Space` 复位）；修复快捷 AI 跨平台快捷键文案与关闭后焦点恢复、去重关闭按钮无障碍标签，并为锁屏确认补充危险按钮样式。Elevated all 5 AI modal dialogs into top-level `aiDialogs()` with global shortcut gating (`hasModalOpenState`) and `Escape` cleanup, made sheet/scroll modals viewport-responsive, unified `verticalResizeHandle` (`ui.RoleSplitter`, focus highlight, arrow-key resize, double-click/`Enter`/`Space` reset), fixed inline AI shortcut text and focus restoration, disambiguated close button labels, and marked lock confirmation destructive.
+
+### Fixed · 修复
+
+- **终端视图保留、分屏键控与文件目录异步导航竞态 / Terminal Preservation, Split Key & File Navigation Race Fixes**：通过扁平化窗格与标签挂载保持运行中的 `terminal.View` 在切标签和分屏时不销毁重建；修复垂直分屏分隔条重复 Key 警告、AI 后台读取设置竞态，以及后台删除/上传/保存完成后刷新旧目录覆盖在途新目录导航（`refreshRemoteDir` / `refreshLocalDir`）的问题。Preserved live `terminal.View` instances across tab switches and pane splits, eliminated vertical split-handle duplicate keys and background AI settings races, and fixed async file mutations overwriting in-flight directory navigations via `refreshRemoteDir` / `refreshLocalDir`.
+
 ## [0.7.0] - 2026-12-05
 
 ### Added · 新增
