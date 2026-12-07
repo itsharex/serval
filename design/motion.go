@@ -3,6 +3,7 @@ package design
 import (
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -20,8 +21,15 @@ import (
 var outQuint = ui.CubicBezier(0.22, 1, 0.36, 1)
 
 var (
-	// Hover 是悬停和按下时的颜色、阴影渐变。只动颜色和阴影，不动位置和尺寸。
-	Hover = ui.ElementTransition{Colors: true, Shadows: true, Duration: 120 * time.Millisecond}
+	// HoverTransition 是悬停和按下时的颜色、阴影渐变。只动颜色和阴影，不动位置和尺寸。
+	HoverTransition = &ui.Transition{
+		Colors:    true,
+		Shadow:    true,
+		Animation: ui.Animation{Duration: 120 * time.Millisecond},
+	}
+
+	// Hover 是可直接组合进样式包的悬停过渡属性。
+	Hover = ui.Animate(HoverTransition)
 
 	// Glide 是选中高亮在列表项之间滑动的弹簧，轻微回弹，有“跟手”的感觉。
 	Glide = ui.Animation{Spring: ui.SpringOptions{Duration: 320 * time.Millisecond, Bounce: 0.12}}
@@ -31,23 +39,46 @@ var (
 
 	// Fade 用于透明度和薄纱的淡入淡出。
 	Fade = ui.Animation{Duration: 160 * time.Millisecond, Ease: outQuint}
+
+	// SlideInTransition 是侧栏与抽屉的进出场过渡：只动透明度、颜色与绘制姿态，绝不改布局位置或尺寸。
+	SlideInTransition = &ui.Transition{
+		Colors:       true,
+		Opacity:      true,
+		Pose:         true,
+		Animation:    ui.Animation{Duration: 220 * time.Millisecond, Ease: outQuint},
+		ExitDuration: 140 * time.Millisecond,
+		ExitEase:     outQuint,
+	}
+
+	// SheetEnter 让玻璃浮层在打开时从略小、半透明弹出，关闭时平滑退场。
+	SheetEnter = s.Of(
+		ui.Animate(&ui.Transition{
+			Pose:         true,
+			Opacity:      true,
+			Animation:    Pop,
+			ExitDuration: 140 * time.Millisecond,
+			ExitEase:     outQuint,
+		}),
+		s.Enter(s.Scale(0.96), s.Opacity(0.4)),
+		s.Exit(s.Scale(0.96), s.Opacity(0)),
+	)
+
+	// PaneArrival 让新出现的终端窗格从略小、半透明弹入（纯姿态，不改变终端尺寸）。
+	PaneArrival = s.Of(
+		ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: Pop}),
+		s.Enter(s.Scale(0.94), s.Opacity(0.35)),
+	)
 )
 
-// SlideIn 返回“从侧面滑入、淡入”的进出场过渡，dx 是起点的水平偏移（负数从左边来）。
-// 只动颜色，不动位置和尺寸：元素的布局一步到位，滑动只是绘制上的偏移，不会让终端改尺寸。
-func SlideIn(dx float32) ui.ElementTransition {
-	return ui.ElementTransition{
-		Colors:       true,
-		Duration:     220 * time.Millisecond,
-		Ease:         outQuint,
-		ExitDuration: 140 * time.Millisecond,
-		Enter:        &ui.Motion{X: dx, Opacity: 0},
-		Exit:         &ui.Motion{X: dx, Opacity: 0},
-	}
+// SlideIn 返回“从侧面滑入、淡入”的进出场样式包，dx 是起点的水平偏移（负数从左边来）。
+// 只动绘制姿态与透明度，不动位置和尺寸：元素的布局一步到位，滑动只是绘制上的偏移，不会让终端改尺寸。
+func SlideIn(dx float32) s.Attr {
+	return s.Of(
+		ui.Animate(SlideInTransition),
+		s.Enter(s.X(dx), s.Opacity(0)),
+		s.Exit(s.X(dx), s.Opacity(0)),
+	)
 }
-
-// Arrival 是新元素出现时的起始姿态：略小、半透明，随后用 Pop 弹到正常大小。
-var Arrival = ui.Pose{Scale: 0.94, Fade: 0.65}
 
 // Breathe 是“正在连接”时斑纹的呼吸：透明度在 1 和 0.4 之间往返。
 // 只改变透明度，不移动任何东西，所以标记为 NonMotion：开启“减少动效”时它照常播放，

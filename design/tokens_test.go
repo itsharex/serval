@@ -5,21 +5,21 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
+	s "github.com/egoist/mygo/style"
 )
 
-func luminance(c ui.Color) float64 {
+func luminance(c s.Color) float64 {
 	channel := func(v uint8) float64 {
-		s := float64(v) / 255
-		if s <= 0.03928 {
-			return s / 12.92
+		ch := float64(v) / 255
+		if ch <= 0.03928 {
+			return ch / 12.92
 		}
-		return math.Pow((s+0.055)/1.055, 2.4)
+		return math.Pow((ch+0.055)/1.055, 2.4)
 	}
 	return 0.2126*channel(c.R) + 0.7152*channel(c.G) + 0.0722*channel(c.B)
 }
 
-func contrast(a, b ui.Color) float64 {
+func contrast(a, b s.Color) float64 {
 	la, lb := luminance(a), luminance(b)
 	if la < lb {
 		la, lb = lb, la
@@ -28,10 +28,10 @@ func contrast(a, b ui.Color) float64 {
 }
 
 // over 把半透明颜色叠到不透明底色上，得到实际看到的颜色。
-func over(top, base ui.Color) ui.Color {
+func over(top, base s.Color) s.Color {
 	a := float64(top.A) / 255
 	mix := func(t, b uint8) uint8 { return uint8(math.Round(float64(t)*a + float64(b)*(1-a))) }
-	return ui.Color{R: mix(top.R, base.R), G: mix(top.G, base.G), B: mix(top.B, base.B), A: 255}
+	return s.RGB(mix(top.R, base.R), mix(top.G, base.G), mix(top.B, base.B))
 }
 
 // 审美不能以牺牲可读性为代价：文字对比度按 WCAG AA（4.5:1）校验，
@@ -44,7 +44,7 @@ func TestTextContrast(t *testing.T) {
 		selected := over(colors.Selected, top)
 		cases := []struct {
 			name   string
-			fg, bg ui.Color
+			fg, bg s.Color
 		}{
 			{"正文/窗口顶部", theme.Text, top},
 			{"正文/窗口底部", theme.Text, bottom},
@@ -102,14 +102,14 @@ func TestCoatIsDeterministicAndDistinct(t *testing.T) {
 		if len(coat.Spots) < 4 {
 			t.Errorf("%s 只有 %d 个斑点，图案太单薄", name, len(coat.Spots))
 		}
-		for _, s := range coat.Spots {
-			if s.X-s.RX < 0 || s.X+s.RX > 1 || s.Y-s.RX < 0 || s.Y+s.RX > 1 {
-				t.Errorf("%s 的斑点超出图块: %+v", name, s)
+		for _, sp := range coat.Spots {
+			if sp.X-sp.RX < 0 || sp.X+sp.RX > 1 || sp.Y-sp.RX < 0 || sp.Y+sp.RX > 1 {
+				t.Errorf("%s 的斑点超出图块: %+v", name, sp)
 			}
 		}
 		key := ""
-		for _, s := range coat.Spots {
-			key += string(rune(int(s.X*100))) + string(rune(int(s.Y*100)))
+		for _, sp := range coat.Spots {
+			key += string(rune(int(sp.X*100))) + string(rune(int(sp.Y*100)))
 		}
 		if seen[key] {
 			t.Errorf("%s 和其他主机的斑纹相同", name)
@@ -148,16 +148,11 @@ func TestAllIconsParse(t *testing.T) {
 // 侧栏和抽屉的滑入不能改变布局尺寸：终端每次改尺寸都会通知服务器重绘，
 // 逐帧的宽度动画会让远端提示符刷屏。
 func TestSlideInDoesNotAnimateLayout(t *testing.T) {
-	tr := SlideIn(16)
+	tr := SlideInTransition
 	if tr.Position || tr.Size || tr.Width || tr.Height {
 		t.Fatalf("滑入不应动画位置或尺寸: %+v", tr)
 	}
-	if !tr.Colors {
-		t.Fatal("应只选择颜色，否则 MyGo 默认会同时动画位置和尺寸")
-	}
-	for name, m := range map[string]*ui.Motion{"Enter": tr.Enter, "Exit": tr.Exit} {
-		if m == nil || m.Collapse {
-			t.Errorf("%s 不能用 Collapse，它会让宽度从 0 逐帧增长", name)
-		}
+	if !tr.Colors || !tr.Opacity || !tr.Pose {
+		t.Fatalf("应仅动画颜色、透明度与绘制姿态: %+v", tr)
 	}
 }

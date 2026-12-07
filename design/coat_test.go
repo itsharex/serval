@@ -5,7 +5,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
+	s "github.com/egoist/mygo/style"
 )
 
 func TestDistroIconNameAndEmbed(t *testing.T) {
@@ -54,7 +54,7 @@ func TestDistroIconNameAndEmbed(t *testing.T) {
 func TestCoatMutedIsCoolGray(t *testing.T) {
 	for _, prod := range []bool{false, true} {
 		muted := NewCoat("prod-web-01", prod).Muted()
-		for _, c := range []ui.Color{muted.From, muted.To} {
+		for _, c := range []s.Color{muted.From, muted.To} {
 			if c.A == 0 {
 				t.Fatalf("置灰颜色不应透明: %+v", c)
 			}

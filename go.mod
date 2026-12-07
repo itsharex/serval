@@ -6,7 +6,7 @@ tool github.com/egoist/mygo/cmd/mygo
 
 require (
 	github.com/creack/pty v1.1.24
-	github.com/egoist/mygo v0.11.1
+	github.com/egoist/mygo v1.0.0-beta.2
 	github.com/hexops/gotextdiff v1.0.3
 	github.com/pkg/sftp v1.13.13
 	github.com/yuin/goldmark v1.8.7

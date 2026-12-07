@@ -16,6 +16,7 @@ import (
 
 	"serval/design"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -27,8 +28,8 @@ const (
 
 func main() {
 	coat := design.Brand()
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Box(c).Size(canvas, canvas).Draw(func(p *ui.Painter, r ui.Rect) {
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Width(canvas), s.Height(canvas)).Draw(func(p *ui.Painter, r ui.Rect) {
 			offset := float32(canvas-tile) / 2
 			coat.Paint(p, ui.Rect{X: r.X + offset, Y: r.Y + offset, W: tile, H: tile}, radius)
 		})

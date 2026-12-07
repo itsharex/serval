@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -22,8 +23,8 @@ type Spot struct {
 // 同一个名字永远生成同一块图案，开很多标签时不用读字也能认出机器。
 // 图块是一段鲜明的渐变，斑点是半透明的白色，像一枚有光泽的小徽章。
 type Coat struct {
-	From, To ui.Color
-	Ink      ui.Color
+	From, To s.Color
+	Ink      s.Color
 	Spots    []Spot
 }
 
@@ -32,7 +33,7 @@ type Coat struct {
 var coatHues = []float32{250, 275, 200, 225, 165, 140, 80, 110}
 
 // productionCoat 是生产环境固定使用的红色渐变，这个信号比“认出是哪台”更重要。
-var productionFrom, productionTo = ui.Oklch(0.64, 0.2, 25), ui.Oklch(0.58, 0.21, 10)
+var productionFrom, productionTo = s.Oklch(0.64, 0.2, 25), s.Oklch(0.58, 0.21, 10)
 
 type coatCacheKey struct {
 	seed       string
@@ -67,9 +68,9 @@ func NewCoat(seed string, production bool) Coat {
 
 	hue := coatHues[int(next()*float32(len(coatHues)))%len(coatHues)]
 	coat := Coat{
-		From: ui.Oklch(0.66, 0.17, hue),
-		To:   ui.Oklch(0.56, 0.19, hue+38),
-		Ink:  ui.RGBA(255, 255, 255, 0.86),
+		From: s.Oklch(0.66, 0.17, hue),
+		To:   s.Oklch(0.56, 0.19, hue+38),
+		Ink:  s.RGBA(255, 255, 255, 0.86),
 	}
 	if production {
 		coat.From, coat.To = productionFrom, productionTo
@@ -145,24 +146,24 @@ func ellipse(path *ui.Path, cx, cy, rx, ry, angle float32) {
 // Brand 是 Serval 自己的斑纹，用在应用图标和欢迎页上：从靛蓝到青色的渐变，和强调色同源。
 func Brand() Coat {
 	coat := NewCoat("serval", false)
-	coat.From, coat.To = ui.Oklch(0.58, 0.2, 275), ui.Oklch(0.7, 0.14, 210)
+	coat.From, coat.To = s.Oklch(0.58, 0.2, 275), s.Oklch(0.7, 0.14, 210)
 	return coat
 }
 
 // BrandView 返回 Serval 的标志。
-func BrandView(c *ui.Context, size float32) ui.Element {
-	return coatBox(c, Brand(), size)
+func BrandView(size float32) ui.Element {
+	return coatBox(Brand(), size)
 }
 
 // CoatView 返回一个显示斑纹的方块。
-func CoatView(c *ui.Context, seed string, production bool, size float32) ui.Element {
-	return coatBox(c, NewCoat(seed, production), size)
+func CoatView(seed string, production bool, size float32) ui.Element {
+	return coatBox(NewCoat(seed, production), size)
 }
 
-func coatBox(c *ui.Context, coat Coat, size float32) ui.Element {
+func coatBox(coat Coat, size float32) ui.Element {
 	radius := size * 0.28
 	// 元素本身也要有圆角，否则加在它上面的阴影会是直角的方块。
-	return ui.Box(c).Size(size, size).Radius(radius).Shrink(0).AccessHidden(true).Draw(func(p *ui.Painter, r ui.Rect) {
+	return ui.Box().Style(s.Width(size), s.Height(size), s.Radius(radius), s.NoShrink(true)).AccessHidden(true).Draw(func(p *ui.Painter, r ui.Rect) {
 		coat.Paint(p, r, radius)
 	})
 }
@@ -204,40 +205,41 @@ func DistroIconName(distro string) string {
 // Muted 返回置灰后的斑纹，用于表示连通性探测不可达的离线状态。
 // 使用极低饱和度的冷灰，保持冷调视觉风格，同时保留斑点轮廓。
 func (coat Coat) Muted() Coat {
-	coat.From = ui.Oklch(0.58, 0.01, 250)
-	coat.To = ui.Oklch(0.48, 0.01, 250)
-	coat.Ink = ui.RGBA(255, 255, 255, 0.65)
+	coat.From = s.Oklch(0.58, 0.01, 250)
+	coat.To = s.Oklch(0.48, 0.01, 250)
+	coat.Ink = s.RGBA(255, 255, 255, 0.65)
 	return coat
 }
 
 // DistroCoatView 返回带发行版徽标或原生斑纹的主机标识。
-func DistroCoatView(c *ui.Context, seed, distro string, production bool, size float32) ui.Element {
-	return distroCoatBox(c, NewCoat(seed, production), distro, size, 0.92)
+func DistroCoatView(seed, distro string, production bool, size float32) ui.Element {
+	return distroCoatBox(NewCoat(seed, production), distro, size, 0.92)
 }
 
 // DistroCoatViewMuted 返回置灰版本的主机标识（用于静默连通性探测不可达等离线状态）。
-func DistroCoatViewMuted(c *ui.Context, seed, distro string, production bool, size float32) ui.Element {
-	return distroCoatBox(c, NewCoat(seed, production).Muted(), distro, size, 0.68)
+func DistroCoatViewMuted(seed, distro string, production bool, size float32) ui.Element {
+	return distroCoatBox(NewCoat(seed, production).Muted(), distro, size, 0.68)
 }
 
-func distroCoatBox(c *ui.Context, coat Coat, distro string, size, iconAlpha float32) ui.Element {
+func distroCoatBox(coat Coat, distro string, size, iconAlpha float32) ui.Element {
 	iconName := DistroIconName(distro)
 	if iconName == "" {
-		return coatBox(c, coat, size)
+		return coatBox(coat, size)
 	}
 	radius := size * 0.28
 	iconSize := size * 0.62
-	box := ui.Box(c).Size(size, size).Radius(radius).Shrink(0).AccessHidden(true).
-		Justify(ui.Center).AlignItems(ui.Center).
-		Draw(func(p *ui.Painter, r ui.Rect) {
-			p.FillGradient(r, ui.LinearGradient{
-				Angle: 135,
-				Oklab: true,
-				Stops: []ui.GradientStop{{Color: coat.From, At: 0}, {Color: coat.To, At: 1}},
-			}, radius)
-		})
+	box := ui.Box().Style(
+		s.Width(size), s.Height(size), s.Radius(radius), s.NoShrink(true),
+		s.Justify(s.Center), s.Align(s.Center),
+	).AccessHidden(true).Draw(func(p *ui.Painter, r ui.Rect) {
+		p.FillGradient(r, ui.LinearGradient{
+			Angle: 135,
+			Oklab: true,
+			Stops: []ui.GradientStop{{Color: coat.From, At: 0}, {Color: coat.To, At: 1}},
+		}, radius)
+	})
 	box.Children(func() {
-		ui.Icon(c, Icon(iconName)).FontSize(iconSize).TextColor(ui.RGBA(255, 255, 255, iconAlpha))
+		ui.Icon(Icon(iconName)).Style(s.FontSize(iconSize), s.TextColor(s.RGBA(255, 255, 255, iconAlpha)))
 	})
 	return box
 }
