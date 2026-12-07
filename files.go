@@ -157,6 +157,7 @@ func (a *app) runFolderDownload(t *tab, remoteRoot, localRoot, name string) {
 	tr := &fileTransfer{id: a.nextID, kind: transferDownload, remotePath: remoteRoot, localPath: localRoot,
 		fileName: name, folder: true, cancel: cancel}
 	t.transfers = append(t.transfers, tr)
+	t.emitTransfers()
 	a.noteTransferStarted(t)
 	files := t.files
 	go func() {
@@ -171,11 +172,12 @@ func (a *app) runFolderDownload(t *tab, remoteRoot, localRoot, name string) {
 				tr.speed.Store((doneBytes - lastBytes) * int64(time.Second) / int64(dur))
 				lastBytes, lastTime = doneBytes, time.Now()
 			}
-			a.wakeUI(&lastWake, 100*time.Millisecond)
+			a.wakeUI(&lastWake, 100*time.Millisecond, t.emitTransfers)
 		})
 		a.post(func() {
 			defer cancel()
 			tr.done.Store(true)
+			t.emitTransfers()
 			done := tr.filesDone.Load()
 			switch {
 			case ctx.Err() != nil:
@@ -232,6 +234,7 @@ func (a *app) uploadToOwned(t *tab, localPath, remotePath string, owner *sshconn
 					tab: t, localPath: localPath, remotePath: remotePath, fileName: fileName,
 					owner: owner, targetUser: targetUser,
 				})
+				a.emitPendingUploads()
 				return
 			}
 			a.runTransferOwned(t, transferUpload, remotePath, localPath, fileName, false, owner, targetUser)
@@ -240,109 +243,160 @@ func (a *app) uploadToOwned(t *tab, localPath, remotePath string, owner *sshconn
 }
 
 // uploadConfirmDialog 确认替换服务器上的同名文件。默认按钮是“取消”。
-func (a *app) uploadConfirmDialog(c *ui.Context) {
-	if len(a.pendingUploads) == 0 {
-		return
-	}
-	u := a.pendingUploads[0]
-	open := true
-	body := locales.FileReplaceExists(path.Dir(u.remotePath))
-	var choice int
-	if len(a.pendingUploads) > 1 {
-		body = fmt.Sprintf("%s\n\n还有 %d 个同名文件待确认。", body, len(a.pendingUploads)-1)
-		choice = ui.AlertDialogWith(c, &open, locales.FileReplaceNamed(u.fileName),
-			body,
-			ui.AlertButton{Label: locales.FileReplace(), Destructive: true},
-			ui.AlertButton{Label: locales.FolderReplaceAll(), Destructive: true},
-			ui.AlertButton{Label: locales.FolderSkipAll()},
-			ui.AlertButton{Label: locales.Cancel()},
-		)
-	} else {
-		choice = ui.AlertDialogWith(c, &open, locales.FileReplaceNamed(u.fileName),
-			body,
-			ui.AlertButton{Label: locales.FileReplace(), Destructive: true},
-			ui.AlertButton{Label: locales.Cancel()},
-		)
-	}
-	if choice == -1 && open {
-		return
-	}
-	if len(a.pendingUploads) > 1 {
-		switch choice {
-		case 1:
-			pending := a.pendingUploads
-			a.pendingUploads = nil
-			for _, item := range pending {
-				if slices.Contains(a.tabs, item.tab) {
-					a.runTransferOwned(item.tab, transferUpload, item.remotePath, item.localPath, item.fileName, false, item.owner, item.targetUser)
-				}
-			}
-			return
-		case 2:
-			pending := a.pendingUploads
-			a.pendingUploads = nil
-			for _, item := range pending {
-				a.maybeScheduleHideFloatingQueue(item.tab)
-			}
+func (a *app) uploadConfirmDialog() {
+	ui.DynamicOn(a.pendingUploadsHead.Get, func(u *pendingUpload) {
+		if u == nil {
 			return
 		}
-	}
-	a.pendingUploads = a.pendingUploads[1:]
-	if choice == 0 && slices.Contains(a.tabs, u.tab) {
-		a.runTransferOwned(u.tab, transferUpload, u.remotePath, u.localPath, u.fileName, false, u.owner, u.targetUser)
-	} else {
-		a.maybeScheduleHideFloatingQueue(u.tab)
-	}
+		open := ui.NewSignal(true)
+		handled := false
+		body := locales.FileReplaceExists(path.Dir(u.remotePath))
+		multi := len(a.pendingUploads) > 1
+		if multi {
+			body = fmt.Sprintf("%s\n\n还有 %d 个同名文件待确认。", body, len(a.pendingUploads)-1)
+		}
+		popOne := func() bool {
+			if handled {
+				return false
+			}
+			handled = true
+			if len(a.pendingUploads) > 0 && a.pendingUploads[0] == u {
+				a.pendingUploads = a.pendingUploads[1:]
+				a.emitPendingUploads()
+			}
+			return true
+		}
+		cancelOne := func() {
+			if popOne() {
+				a.maybeScheduleHideFloatingQueue(u.tab)
+			}
+		}
+		ui.Watch(open.Get, func(cur, prev bool) {
+			if prev && !cur {
+				cancelOne()
+			}
+		})
+		replaceOne := ui.AlertButton{Label: locales.FileReplace(), Destructive: true, OnClick: func() {
+			if !popOne() {
+				return
+			}
+			if slices.Contains(a.tabs, u.tab) {
+				a.runTransferOwned(u.tab, transferUpload, u.remotePath, u.localPath, u.fileName, false, u.owner, u.targetUser)
+			} else {
+				a.maybeScheduleHideFloatingQueue(u.tab)
+			}
+		}}
+		if multi {
+			ui.AlertDialog(open, locales.FileReplaceNamed(u.fileName), body,
+				replaceOne,
+				ui.AlertButton{Label: locales.FolderReplaceAll(), Destructive: true, OnClick: func() {
+					if handled {
+						return
+					}
+					handled = true
+					pending := a.pendingUploads
+					a.pendingUploads = nil
+					a.emitPendingUploads()
+					for _, item := range pending {
+						if slices.Contains(a.tabs, item.tab) {
+							a.runTransferOwned(item.tab, transferUpload, item.remotePath, item.localPath, item.fileName, false, item.owner, item.targetUser)
+						}
+					}
+				}},
+				ui.AlertButton{Label: locales.FolderSkipAll(), OnClick: func() {
+					if handled {
+						return
+					}
+					handled = true
+					pending := a.pendingUploads
+					a.pendingUploads = nil
+					a.emitPendingUploads()
+					for _, item := range pending {
+						a.maybeScheduleHideFloatingQueue(item.tab)
+					}
+				}},
+				ui.AlertButton{Label: locales.Cancel(), OnClick: cancelOne},
+			)
+			return
+		}
+		ui.AlertDialog(open, locales.FileReplaceNamed(u.fileName), body,
+			replaceOne,
+			ui.AlertButton{Label: locales.Cancel(), OnClick: cancelOne},
+		)
+	})
 }
 
 // downloadConfirmDialog 确认替换本机上的同名普通文件。默认按钮是“取消”。
-func (a *app) downloadConfirmDialog(c *ui.Context) {
-	if len(a.pendingDownloads) == 0 {
-		return
-	}
-	d := a.pendingDownloads[0]
-	open := true
-	body := locales.FileReplaceLocalExists(filepath.Dir(d.localPath))
-	var choice int
-	if len(a.pendingDownloads) > 1 {
-		body = fmt.Sprintf("%s\n\n还有 %d 个同名文件待确认。", body, len(a.pendingDownloads)-1)
-		choice = ui.AlertDialogWith(c, &open, locales.FileReplaceNamed(d.fileName),
-			body,
-			ui.AlertButton{Label: locales.FileReplace(), Destructive: true},
-			ui.AlertButton{Label: locales.FolderReplaceAll(), Destructive: true},
-			ui.AlertButton{Label: locales.FolderSkipAll()},
-			ui.AlertButton{Label: locales.Cancel()},
-		)
-	} else {
-		choice = ui.AlertDialogWith(c, &open, locales.FileReplaceNamed(d.fileName),
-			body,
-			ui.AlertButton{Label: locales.FileReplace(), Destructive: true},
-			ui.AlertButton{Label: locales.Cancel()},
-		)
-	}
-	if choice == -1 && open {
-		return
-	}
-	if len(a.pendingDownloads) > 1 {
-		switch choice {
-		case 1:
-			pending := a.pendingDownloads
-			a.pendingDownloads = nil
-			for _, item := range pending {
-				if slices.Contains(a.tabs, item.tab) {
-					a.runTransfer(item.tab, transferDownload, item.remotePath, item.localPath, item.fileName, false)
-				}
-			}
-			return
-		case 2:
-			a.pendingDownloads = nil
+func (a *app) downloadConfirmDialog() {
+	ui.DynamicOn(a.pendingDownloadsHead.Get, func(d *pendingDownload) {
+		if d == nil {
 			return
 		}
-	}
-	a.pendingDownloads = a.pendingDownloads[1:]
-	if choice == 0 && slices.Contains(a.tabs, d.tab) {
-		a.runTransfer(d.tab, transferDownload, d.remotePath, d.localPath, d.fileName, false)
-	}
+		open := ui.NewSignal(true)
+		handled := false
+		body := locales.FileReplaceLocalExists(filepath.Dir(d.localPath))
+		multi := len(a.pendingDownloads) > 1
+		if multi {
+			body = fmt.Sprintf("%s\n\n还有 %d 个同名文件待确认。", body, len(a.pendingDownloads)-1)
+		}
+		popOne := func() bool {
+			if handled {
+				return false
+			}
+			handled = true
+			if len(a.pendingDownloads) > 0 && a.pendingDownloads[0] == d {
+				a.pendingDownloads = a.pendingDownloads[1:]
+				a.emitPendingDownloads()
+			}
+			return true
+		}
+		ui.Watch(open.Get, func(cur, prev bool) {
+			if prev && !cur {
+				popOne()
+			}
+		})
+		replaceOne := ui.AlertButton{Label: locales.FileReplace(), Destructive: true, OnClick: func() {
+			if !popOne() {
+				return
+			}
+			if slices.Contains(a.tabs, d.tab) {
+				a.runTransfer(d.tab, transferDownload, d.remotePath, d.localPath, d.fileName, false)
+			}
+		}}
+		if multi {
+			ui.AlertDialog(open, locales.FileReplaceNamed(d.fileName), body,
+				replaceOne,
+				ui.AlertButton{Label: locales.FolderReplaceAll(), Destructive: true, OnClick: func() {
+					if handled {
+						return
+					}
+					handled = true
+					pending := a.pendingDownloads
+					a.pendingDownloads = nil
+					a.emitPendingDownloads()
+					for _, item := range pending {
+						if slices.Contains(a.tabs, item.tab) {
+							a.runTransfer(item.tab, transferDownload, item.remotePath, item.localPath, item.fileName, false)
+						}
+					}
+				}},
+				ui.AlertButton{Label: locales.FolderSkipAll(), OnClick: func() {
+					if handled {
+						return
+					}
+					handled = true
+					a.pendingDownloads = nil
+					a.emitPendingDownloads()
+				}},
+				ui.AlertButton{Label: locales.Cancel(), OnClick: func() { popOne() }},
+			)
+			return
+		}
+		ui.AlertDialog(open, locales.FileReplaceNamed(d.fileName), body,
+			replaceOne,
+			ui.AlertButton{Label: locales.Cancel(), OnClick: func() { popOne() }},
+		)
+	})
 }
 
 // runTransfer 在后台执行一次传输，进度通过原子字段给界面读取，结束后回到主线程提示结果。
@@ -362,6 +416,7 @@ func (a *app) runTransferOwned(t *tab, kind transferKind, remotePath, localPath,
 		guardLocal: guardLocal, owner: owner, targetUser: targetUser, cancel: cancel,
 	}
 	t.transfers = append(t.transfers, tr)
+	t.emitTransfers()
 	a.noteTransferStarted(t)
 	files := t.files
 	loginUser := strings.TrimSpace(t.host.User)
@@ -375,7 +430,7 @@ func (a *app) runTransferOwned(t *tab, kind transferKind, remotePath, localPath,
 				tr.speed.Store((transferred - lastBytes) * int64(time.Second) / int64(dur))
 				lastBytes, lastTime = transferred, time.Now()
 			}
-			a.wakeUI(&lastWake, 100*time.Millisecond)
+			a.wakeUI(&lastWake, 100*time.Millisecond, t.emitTransfers)
 		}
 		var chownErr, err error
 		switch {
@@ -389,6 +444,7 @@ func (a *app) runTransferOwned(t *tab, kind transferKind, remotePath, localPath,
 		a.post(func() {
 			defer cancel()
 			tr.done.Store(true)
+			t.emitTransfers()
 			upload := kind == transferUpload
 			switch {
 			case ctx.Err() != nil:
@@ -473,6 +529,7 @@ func (a *app) dismissTransfer(t *tab, id int) {
 	t.transfers = slices.DeleteFunc(t.transfers, func(tr *fileTransfer) bool {
 		return tr.id == id && tr.done.Load()
 	})
+	t.emitTransfers()
 	a.maybeScheduleHideFloatingQueue(t)
 }
 
@@ -483,6 +540,7 @@ func (a *app) clearFinishedTransfers(t *tab) {
 	t.transfers = slices.DeleteFunc(t.transfers, func(tr *fileTransfer) bool {
 		return tr.done.Load()
 	})
+	t.emitTransfers()
 	a.maybeScheduleHideFloatingQueue(t)
 }
 
@@ -509,6 +567,7 @@ func (a *app) retryTransfer(t *tab, item *fileTransfer) {
 				a.pendingDownloads = append(a.pendingDownloads, &pendingDownload{
 					tab: t, remotePath: item.remotePath, localPath: item.localPath, fileName: item.fileName,
 				})
+				a.emitPendingDownloads()
 				return
 			}
 		}
@@ -529,17 +588,38 @@ const (
 )
 
 type fileOpState struct {
-	open  bool
-	fresh bool
+	open  *ui.Signal[bool]
 	kind  fileOpKind
 	local bool
 	tab   *tab
 	path  string
 	name  string
-	input string
-	err   string
+	input *ui.Signal[string]
+	err   *ui.Signal[string]
 	// busy 表示操作正在后台执行，期间按钮禁用。
-	busy bool
+	busy *ui.Signal[bool]
+}
+
+func (s *fileOpState) init() {
+	if s.open == nil {
+		s.open = ui.NewSignal(false)
+		s.input = ui.NewSignal("")
+		s.err = ui.NewSignal("")
+		s.busy = ui.NewSignal(false)
+	}
+}
+
+func (s *fileOpState) reset() {
+	s.init()
+	s.open.Set(false)
+	s.kind = fileOpNone
+	s.local = false
+	s.tab = nil
+	s.path = ""
+	s.name = ""
+	s.input.Set("")
+	s.err.Set("")
+	s.busy.Set(false)
 }
 
 type fileDeleteState struct {
@@ -554,101 +634,87 @@ func (a *app) openNewFolder(t *tab) {
 	if t.files == nil || t.dir == "" {
 		return
 	}
-	a.fileOp = fileOpState{
-		open:  true,
-		fresh: true,
-		kind:  fileOpNewFolder,
-		tab:   t,
-		path:  t.dir,
-		input: locales.NewFolder(),
-	}
+	a.fileOp.reset()
+	a.fileOp.kind = fileOpNewFolder
+	a.fileOp.tab = t
+	a.fileOp.path = t.dir
+	a.fileOp.input.Set(locales.NewFolder())
+	a.fileOp.open.Set(true)
 }
 
 func (a *app) openLocalNewFolder() {
 	if a.localDir == "" {
 		return
 	}
-	a.fileOp = fileOpState{
-		open:  true,
-		fresh: true,
-		kind:  fileOpNewFolder,
-		local: true,
-		path:  a.localDir,
-		input: locales.NewFolder(),
-	}
+	a.fileOp.reset()
+	a.fileOp.kind = fileOpNewFolder
+	a.fileOp.local = true
+	a.fileOp.path = a.localDir
+	a.fileOp.input.Set(locales.NewFolder())
+	a.fileOp.open.Set(true)
 }
 
 func (a *app) openNewFile(t *tab) {
 	if t.files == nil || t.dir == "" {
 		return
 	}
-	a.fileOp = fileOpState{
-		open:  true,
-		fresh: true,
-		kind:  fileOpNewFile,
-		tab:   t,
-		path:  t.dir,
-		input: "untitled.txt",
-	}
+	a.fileOp.reset()
+	a.fileOp.kind = fileOpNewFile
+	a.fileOp.tab = t
+	a.fileOp.path = t.dir
+	a.fileOp.input.Set("untitled.txt")
+	a.fileOp.open.Set(true)
 }
 
 func (a *app) openLocalNewFile() {
 	if a.localDir == "" {
 		return
 	}
-	a.fileOp = fileOpState{
-		open:  true,
-		fresh: true,
-		kind:  fileOpNewFile,
-		local: true,
-		path:  a.localDir,
-		input: "untitled.txt",
-	}
+	a.fileOp.reset()
+	a.fileOp.kind = fileOpNewFile
+	a.fileOp.local = true
+	a.fileOp.path = a.localDir
+	a.fileOp.input.Set("untitled.txt")
+	a.fileOp.open.Set(true)
 }
 
 func (a *app) openRenameFile(t *tab, fullPath, name string) {
 	if t.files == nil {
 		return
 	}
-	a.fileOp = fileOpState{
-		open:  true,
-		fresh: true,
-		kind:  fileOpRename,
-		tab:   t,
-		path:  fullPath,
-		name:  name,
-		input: name,
-	}
+	a.fileOp.reset()
+	a.fileOp.kind = fileOpRename
+	a.fileOp.tab = t
+	a.fileOp.path = fullPath
+	a.fileOp.name = name
+	a.fileOp.input.Set(name)
+	a.fileOp.open.Set(true)
 }
 
 func (a *app) openLocalRenameFile(fullPath, name string) {
 	if a.localDir == "" || fullPath == "" {
 		return
 	}
-	a.fileOp = fileOpState{
-		open:  true,
-		fresh: true,
-		kind:  fileOpRename,
-		local: true,
-		path:  fullPath,
-		name:  name,
-		input: name,
-	}
+	a.fileOp.reset()
+	a.fileOp.kind = fileOpRename
+	a.fileOp.local = true
+	a.fileOp.path = fullPath
+	a.fileOp.name = name
+	a.fileOp.input.Set(name)
+	a.fileOp.open.Set(true)
 }
 
 func (a *app) openPermissions(t *tab, fullPath, name string, mode fs.FileMode) {
 	if t.files == nil {
 		return
 	}
-	a.fileOp = fileOpState{
-		open:  true,
-		fresh: true,
-		kind:  fileOpPermissions,
-		tab:   t,
-		path:  fullPath,
-		name:  name,
-		input: fmt.Sprintf("%04o", mode.Perm()),
-	}
+	a.fileOp.reset()
+	a.fileOp.kind = fileOpPermissions
+	a.fileOp.tab = t
+	a.fileOp.path = fullPath
+	a.fileOp.name = name
+	a.fileOp.input.Set(fmt.Sprintf("%04o", mode.Perm()))
+	a.fileOp.open.Set(true)
 }
 
 // validateFileName 检查新建或重命名用的名称。名称里带 / 或者是 ..，
@@ -669,7 +735,8 @@ func validateFileName(name string) error {
 // 期间面板显示处理中，结果回到主线程。
 func (a *app) submitFileOp() {
 	op := &a.fileOp
-	if !op.open || op.busy {
+	op.init()
+	if !op.open.Peek() || op.busy.Peek() {
 		return
 	}
 	if !op.local && (op.tab == nil || op.tab.files == nil) {
@@ -677,13 +744,13 @@ func (a *app) submitFileOp() {
 	}
 	t := op.tab
 	isLocal := op.local
-	input := strings.TrimSpace(op.input)
+	input := strings.TrimSpace(op.input.Peek())
 	var run func() error
 	var done string
 	switch op.kind {
 	case fileOpNewFolder, fileOpNewFile, fileOpRename:
 		if err := validateFileName(input); err != nil {
-			op.err = err.Error()
+			op.err.Set(err.Error())
 			return
 		}
 		if isLocal {
@@ -734,24 +801,25 @@ func (a *app) submitFileOp() {
 		target := op.path
 		perm, err := strconv.ParseUint(input, 8, 32)
 		if err != nil || perm > 0o7777 {
-			op.err = locales.FileModeInvalid()
+			op.err.Set(locales.FileModeInvalid())
 			return
 		}
 		run, done = func() error { return files.Chmod(target, fs.FileMode(perm)) }, locales.FileModeChanged(fmt.Sprintf("%04o", perm))
 	default:
 		return
 	}
-	op.busy, op.err = true, ""
+	op.busy.Set(true)
+	op.err.Set("")
 	go func() {
 		err := run()
 		a.post(func() {
 			op := &a.fileOp
-			op.busy = false
+			op.busy.Set(false)
 			if err != nil {
-				op.err = transferReason(err)
+				op.err.Set(transferReason(err))
 				return
 			}
-			a.fileOp = fileOpState{}
+			a.fileOp.reset()
 			a.toast(ui.Toast{Title: done})
 			if isLocal {
 				if a.localDir != "" {
@@ -767,11 +835,11 @@ func (a *app) submitFileOp() {
 }
 
 func (a *app) askDeleteFile(t *tab, fullPath, name string, isDir bool) {
-	a.fileDelete = &fileDeleteState{tab: t, path: fullPath, name: name, isDir: isDir}
+	a.fileDelete.Set(&fileDeleteState{tab: t, path: fullPath, name: name, isDir: isDir})
 }
 
 func (a *app) askDeleteLocalFile(fullPath, name string, isDir bool) {
-	a.fileDelete = &fileDeleteState{local: true, path: fullPath, name: name, isDir: isDir}
+	a.fileDelete.Set(&fileDeleteState{local: true, path: fullPath, name: name, isDir: isDir})
 }
 
 func removeLocalPath(target string, isDir bool) error {
@@ -795,8 +863,8 @@ func removeLocalPath(target string, isDir bool) error {
 
 // confirmDeleteFile 在后台安全删除文件或递归删除目录（支持本地与远程，不跟随符号链接）。
 func (a *app) confirmDeleteFile() {
-	del := a.fileDelete
-	a.fileDelete = nil
+	del := a.fileDelete.Peek()
+	a.fileDelete.Set(nil)
 	if del == nil || (!del.local && (del.tab == nil || del.tab.files == nil)) {
 		return
 	}
@@ -1134,17 +1202,17 @@ func (a *app) noteTransferStarted(t *tab) {
 		return
 	}
 	a.cancelFloatingQueueTimer(t)
-	if !t.filesOpen {
-		t.floatingQueue = true
+	if !t.filesOpen.Peek() {
+		t.floatingQueue.Set(true)
 	}
 }
 
 func (a *app) maybeScheduleHideFloatingQueue(t *tab) {
-	if t == nil || !t.floatingQueue || t.filesOpen {
+	if t == nil || !t.floatingQueue.Peek() || t.filesOpen.Peek() {
 		return
 	}
 	if len(t.transfers) == 0 {
-		t.floatingQueue = false
+		t.floatingQueue.Set(false)
 		a.cancelFloatingQueueTimer(t)
 		return
 	}
@@ -1166,7 +1234,7 @@ func (a *app) maybeScheduleHideFloatingQueue(t *tab) {
 			return
 		}
 		a.post(func() {
-			if gen != t.transferHideGen || !slices.Contains(a.tabs, t) || !t.floatingQueue || t.filesOpen || a.hasPendingForTab(t) {
+			if gen != t.transferHideGen || !slices.Contains(a.tabs, t) || !t.floatingQueue.Peek() || t.filesOpen.Peek() || a.hasPendingForTab(t) {
 				return
 			}
 			for _, tr := range t.transfers {
@@ -1176,7 +1244,7 @@ func (a *app) maybeScheduleHideFloatingQueue(t *tab) {
 			}
 			t.transferHideTimer = nil
 			a.clearFinishedTransfers(t)
-			t.floatingQueue = false
+			t.floatingQueue.Set(false)
 		})
 	})
 }
@@ -1252,6 +1320,7 @@ func (a *app) uploadDropped(t *tab, p *pane, paths []string) {
 		return
 	}
 	t.filesError = ""
+	t.emitFilesState()
 	t.filesWaiting = append(t.filesWaiting, start)
 	a.ensureFiles(t)
 }

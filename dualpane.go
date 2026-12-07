@@ -12,12 +12,14 @@ import (
 	"sync"
 	"time"
 
+	"serval/core/hosts"
 	"serval/core/sshconn"
 	"serval/design"
 	"serval/locales"
 
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/plugins/loading"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -25,6 +27,11 @@ const (
 	fileSortName = iota
 	fileSortSize
 	fileSortTime
+)
+
+var (
+	accentSoftAttr    = style.Background(style.Palette.Accent.Alpha(0.14))
+	paneDropHighlight = style.Background(style.Palette.Accent.Alpha(0.08))
 )
 
 // localEntry 是本机目录里的一项。路径是绝对路径，只在主线程读写。
@@ -56,6 +63,7 @@ func (a *app) ensureLocalList() {
 		if err != nil {
 			a.localErr = "读不到本机的主目录。"
 			a.localGen = 1
+			a.emitLocalFiles()
 			return
 		}
 		dir = home
@@ -73,6 +81,7 @@ func (a *app) openLocal(dir string) {
 	prevDir := a.localDir
 	if prevDir == "" {
 		a.localDir = dir
+		a.emitLocalFiles()
 	}
 	go func() {
 		entries, err := listLocal(dir)
@@ -86,15 +95,17 @@ func (a *app) openLocal(dir string) {
 					a.localEntries = nil
 				}
 				a.localErr = "读不到本地目录 " + filepath.Base(dir) + "。"
+				a.emitLocalFiles()
 				return
 			}
 			a.localDir = dir
 			a.localFailedDir = ""
 			if prevDir != "" && dir != prevDir {
-				a.localFilter = ""
+				a.localFilter.Set("")
 			}
 			a.localEntries = entries
 			a.localErr = ""
+			a.emitLocalFiles()
 		})
 	}()
 }
@@ -304,6 +315,7 @@ func (a *app) acceptPaneDrop(t *tab, destLocal bool, destDir string, item paneDr
 		a.pendingDownloads = append(a.pendingDownloads, &pendingDownload{
 			tab: t, remotePath: item.path, localPath: local, fileName: item.name,
 		})
+		a.emitPendingDownloads()
 		return
 	}
 	if item.dir {
@@ -344,7 +356,9 @@ func (a *app) toggleRemoteBookmark(t *tab) {
 		a.toast(ui.Toast{Title: "保存目录书签失败", Description: err.Error(), Type: "error"})
 		return
 	}
-	t.host.Bookmarks = slices.Clone(next)
+	updated := t.host
+	updated.Bookmarks = slices.Clone(next)
+	t.setHost(updated)
 }
 
 func (a *app) removeRemoteBookmark(t *tab, dir string) {
@@ -361,196 +375,213 @@ func (a *app) removeRemoteBookmark(t *tab, dir string) {
 		a.toast(ui.Toast{Title: "删除目录书签失败", Description: err.Error(), Type: "error"})
 		return
 	}
-	t.host.Bookmarks = slices.Clone(next)
+	updated := t.host
+	updated.Bookmarks = slices.Clone(next)
+	t.setHost(updated)
 }
 
-func fileToolIconButton(c *ui.Context, colors design.Colors, icon, label string, fn func()) ui.Element {
-	t := c.Theme()
-	b := ui.ButtonBase(c).Size(24, 24).Center().Radius(design.RadiusRow - 2).Label(label).Tooltip(label).Shrink(0)
-	if b.Hovered() {
-		b.Background(colors.Hover)
-	}
-	b.Children(func() {
-		ui.Icon(c, design.Icon(icon)).FontSize(13).TextColor(t.TextMuted)
-	})
-	return b.OnClick(fn)
+func fileToolIconButton[L ui.StringValue](icon string, label L, fn func()) ui.Element {
+	return ui.ButtonBase().Size(24, 24).
+		Style(style.Align(style.Center), style.Justify(style.Center), style.Radius(design.RadiusRow-2), style.NoShrink(true), design.Hover, hoverBgAttr).
+		Label(label).Tooltip(label).
+		Children(func() {
+			ui.Icon(design.Icon(icon)).Style(style.FontSize(13), style.TextColor(style.Palette.TextMuted))
+		}).
+		OnClick(fn)
 }
 
-func fileFilterSubbar(c *ui.Context, colors design.Colors, keyPrefix string, filter *string, filterLabel, clearLabel, hiddenLabel, sortLabel string, sortBy *int, sortDesc, hideHidden *bool, disabled bool) {
-	t := c.Theme()
-	ui.Row(c.Key(keyPrefix+"Subbar")).Height(28).Shrink(0).Padding(0, 10, 4, 10).Gap(4).AlignItems(ui.Center).
-		BorderWidth(0, 0, 1, 0).BorderColor(colors.Hairline).Children(func() {
-		ui.Row(c).Height(22).Grow(1).MinWidth(0).Padding(0, 4, 0, 6).Gap(4).AlignItems(ui.Center).
-			Radius(4).Background(colors.Chip).Children(func() {
-			ui.Icon(c, design.Icon("search")).FontSize(12).TextColor(colors.TextFaint).Shrink(0)
-			c.Key(keyPrefix + "FilterInput")
-			ui.TextInput(c, filter).Placeholder(locales.FileFilterPlaceholder()).Label(filterLabel).Disabled(disabled).
-				Grow(1).MinWidth(0).FontSize(design.TextSmall-1).Border(0, ui.Transparent).Background(ui.Transparent)
-			if *filter != "" {
-				clr := ui.ButtonBase(c.Key(keyPrefix+"FilterClear")).Label(clearLabel).Tooltip(clearLabel).
-					Size(18, 18).Center().Radius(4).Shrink(0)
-				if clr.Hovered() {
-					clr.Background(colors.Hover)
-				}
-				clr.Children(func() {
-					ui.Icon(c, design.Icon("x")).FontSize(11).TextColor(colors.TextFaint)
-				}).OnClick(func() { *filter = "" })
-			}
-		})
-		hiddenIcon, hiddenTip := "eye", locales.FileHideDotfiles()
-		if *hideHidden {
-			hiddenIcon, hiddenTip = "eye-off", locales.FileShowDotfiles()
-		}
-		hBtn := ui.ButtonBase(c.Key(keyPrefix+"ToggleHidden")).Size(22, 22).Center().Radius(4).
-			Label(hiddenLabel).Tooltip(hiddenTip).Shrink(0).Disabled(disabled)
-		if hBtn.Hovered() {
-			hBtn.Background(colors.Hover)
-		}
-		if *hideHidden {
-			hBtn.Background(t.Accent.Alpha(0.14))
-		}
-		hBtn.Children(func() {
-			ui.Icon(c, design.Icon(hiddenIcon)).FontSize(12).TextColor(t.TextMuted)
-		}).OnClick(func() { *hideHidden = !*hideHidden })
-
-		sortBtn := ui.ButtonBase(c.Key(keyPrefix+"SortBtn")).Size(22, 22).Center().Radius(4).
-			Label(sortLabel).Tooltip(sortLabel).Shrink(0).Disabled(disabled)
-		if sortBtn.Hovered() {
-			sortBtn.Background(colors.Hover)
-		}
-		if *sortBy != fileSortName || *sortDesc {
-			sortBtn.Background(t.Accent.Alpha(0.14))
-		}
-		sortBtn.Children(func() {
-			ui.Icon(c, design.Icon("arrow-up-down")).FontSize(12).TextColor(t.TextMuted)
-		}).PopoverMenuButton(func(m *ui.Menu) {
-			nameLabel := locales.FileSortName()
-			sizeLabel := locales.FileSortSize()
-			timeLabel := locales.FileSortTime()
-			if *sortBy == fileSortName {
-				nameLabel = "✓ " + nameLabel
-			}
-			if *sortBy == fileSortSize {
-				sizeLabel = "✓ " + sizeLabel
-			}
-			if *sortBy == fileSortTime {
-				timeLabel = "✓ " + timeLabel
-			}
-			if m.Item(nameLabel).Chosen() {
-				*sortBy = fileSortName
-			}
-			if m.Item(sizeLabel).Chosen() {
-				*sortBy = fileSortSize
-			}
-			if m.Item(timeLabel).Chosen() {
-				*sortBy = fileSortTime
-			}
-			m.Separator()
-			descLabel := locales.FileSortDescending()
-			if *sortDesc {
-				descLabel = "✓ " + descLabel
-			}
-			if m.Item(descLabel).Chosen() {
-				*sortDesc = !*sortDesc
-			}
-		}, menuButtonOptions(colors))
-	})
-}
-
-func (a *app) localColumn(c *ui.Context, colors design.Colors, t *tab) {
-	theme := c.Theme()
-	col := ui.Column(c.Key("localPane")).Grow(1).MinWidth(0).MinHeight(0)
-	if item, ok := ui.Drop[paneDrag](col); ok {
-		a.acceptPaneDrop(t, true, a.localDir, item)
-	}
-	if over, ok := ui.DragOver[paneDrag](col); ok && !over.local {
-		col.Background(theme.Accent.Alpha(0.08))
-	}
-	col.Children(func() {
-		ui.Row(c).Height(32).Shrink(0).Padding(4, 6, 0, 14).Gap(2).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, locales.ViewLocal()).FontSize(design.TextSmall).TextColor(theme.TextMuted).Grow(1).MinWidth(0).SingleLine()
-			fileToolIconButton(c.Key("localNewFile"), colors, "file-plus", locales.LocalNewFile(), a.openLocalNewFile).
-				Disabled(a.localDir == "")
-			fileToolIconButton(c.Key("localNewFolder"), colors, "folder-plus", locales.LocalNewFolder(), a.openLocalNewFolder).
-				Disabled(a.localDir == "")
-			parent := filepath.Dir(a.localDir)
-			fileToolIconButton(c, colors, "arrow-up", locales.LocalParentDirectory(), func() { a.openLocal(parent) }).
-				Disabled(a.localDir == "" || parent == a.localDir)
-			fileToolIconButton(c, colors, "refresh-cw", locales.LocalRefresh(), func() { a.openLocal(a.localDir) }).
-				Disabled(a.localDir == "")
-		})
-		ui.Row(c).Height(26).Shrink(0).Padding(0, 6, 2, 14).Gap(2).AlignItems(ui.Center).Children(func() {
-			if a.editingLocalPath {
-				c.Key("localPathInput")
-				in := ui.TextInput(c, &a.localPathDraft).Height(22).Grow(1).MinWidth(0).
-					FontSize(design.TextSmall).AutoFocus()
-				if in.Focused() {
-					a.localPathFocused = true
-				} else if a.localPathFocused {
-					a.editingLocalPath = false
-					a.localPathFocused = false
-				}
-				in.OnShortcut(0, ui.KeyEscape, func() {
-					a.editingLocalPath = false
-					a.localPathFocused = false
-				})
-				if in.Submitted() {
-					target := strings.TrimSpace(a.localPathDraft)
-					a.editingLocalPath = false
-					a.localPathFocused = false
-					if target != "" {
-						a.openLocal(target)
-					}
-				}
-				return
-			}
-			title := drawerPath(filepath.ToSlash(a.localDir))
-			if a.localDir == "" || a.localDir == "." {
-				title = locales.ThisMachine()
-			}
-			b := ui.ButtonBase(c.Key("editLocalPath")).Label(locales.LocalEditPath()).Tooltip(a.localDir).
-				Height(22).Grow(1).MinWidth(0).Justify(ui.Start).AlignItems(ui.Center).Radius(4).
-				Disabled(a.localDir == "")
-			if b.Hovered() {
-				b.Background(colors.Hover)
-			}
-			b.Children(func() {
-				ui.Text(c.Key("localTitle"), title).FontSize(design.TextSmall).FontWeight(600).
-					Grow(1).MinWidth(0).SingleLine().TruncateStart().Ellipsis("…")
-			}).OnClick(func() {
-				a.editingLocalPath = true
-				a.localPathFocused = false
-				a.localPathDraft = a.localDir
+func fileFilterSubbar(keyPrefix string, filter *ui.Signal[string], filterLabel, clearLabel, hiddenLabel, sortLabel string, sortBy *ui.Signal[int], sortDesc, hideHidden *ui.Signal[bool], disabled func() bool) {
+	ui.Row().Key(keyPrefix+"Subbar").Style(style.Height(28), style.NoShrink(true), style.Padding(0, 10, 4, 10), style.Gap(4), style.Align(style.Center), style.BorderColor(design.ColorHairline), style.BorderWidth(0, 0, 1, 0)).Children(func() {
+		ui.Row().Style(style.Height(22), style.Grow(1), style.MinWidth(0), style.Padding(0, 4, 0, 6), style.Gap(4), style.Align(style.Center), style.Radius(4), style.Background(design.ColorChip)).Children(func() {
+			ui.Icon(design.Icon("search")).Style(style.FontSize(12), style.TextColor(design.ColorTextFaint), style.NoShrink(true))
+			ui.TextInput(filter).Placeholder(locales.FileFilterPlaceholder()).
+				Key(keyPrefix+"FilterInput").Label(filterLabel).Disabled(disabled).
+				Style(style.Grow(1), style.MinWidth(0), style.FontSize(design.TextSmall-1), style.BorderWidth(0), style.BorderColor(style.Transparent), style.Background(style.Transparent))
+			ui.Show(func() bool { return filter.Get() != "" }, func() {
+				ui.ButtonBase().Key(keyPrefix+"FilterClear").Label(clearLabel).Tooltip(clearLabel).
+					Size(18, 18).
+					Style(style.Align(style.Center), style.Justify(style.Center), style.Radius(4), style.NoShrink(true), design.Hover, hoverBgAttr).
+					Children(func() {
+						ui.Icon(design.Icon("x")).Style(style.FontSize(11), style.TextColor(design.ColorTextFaint))
+					}).
+					OnClick(func() { filter.Set("") })
 			})
-			quickDirs := a.localQuickDirs(t)
-			quickBtn := ui.ButtonBase(c.Key("localBookmarks")).Size(22, 22).Center().Radius(4).
-				Label(locales.LocalQuickDirs()).Tooltip(locales.LocalQuickDirsTooltip()).Shrink(0).Disabled(len(quickDirs) == 0)
-			if quickBtn.Hovered() {
-				quickBtn.Background(colors.Hover)
-			}
-			quickBtn.Children(func() {
-				ui.Icon(c, design.Icon("bookmark")).FontSize(13).TextColor(theme.TextMuted)
-			}).PopoverMenuButton(func(m *ui.Menu) {
-				for _, q := range quickDirs {
-					dir := q.path
-					if m.Item(q.label + "  " + drawerPath(filepath.ToSlash(dir))).Chosen() {
-						a.openLocal(dir)
-					}
-				}
-			}, menuButtonOptions(colors))
 		})
-		fileFilterSubbar(c, colors, "local", &a.localFilter, "筛选本地文件", "清除本地筛选", "本地隐藏文件", "本地排序方式",
-			&a.localSortBy, &a.localSortDesc, &a.localHideHidden, a.localDir == "")
-		if a.localErr != "" {
-			ui.Row(c).Padding(8, 14).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, a.localErr).TextColor(colors.Danger).FontSize(design.TextSmall).Grow(1).MinWidth(0).Selectable()
-				ui.Button(c.Key("localRetry"), "重试").Height(22).Padding(0, 8).Shrink(0).OnClick(func() {
+		hiddenTip := func() string {
+			if hideHidden.Get() {
+				return locales.FileShowDotfiles()
+			}
+			return locales.FileHideDotfiles()
+		}
+		ui.ButtonBase().Key(keyPrefix+"ToggleHidden").Size(22, 22).
+			Style(
+				style.Align(style.Center), style.Justify(style.Center), style.Radius(4), style.NoShrink(true),
+				design.Hover, hoverBgAttr,
+				style.When(hideHidden, accentSoftAttr),
+			).
+			Label(hiddenLabel).Tooltip(hiddenTip).Disabled(disabled).
+			Children(func() {
+				ui.Show(hideHidden, func() {
+					ui.Icon(design.Icon("eye-off")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+				}, func() {
+					ui.Icon(design.Icon("eye")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+				})
+			}).
+			OnClick(func() { hideHidden.Set(!hideHidden.Peek()) })
+
+		sortActive := func() bool { return sortBy.Get() != fileSortName || sortDesc.Get() }
+		ui.ButtonBase().Key(keyPrefix+"SortBtn").Size(22, 22).
+			Style(
+				style.Align(style.Center), style.Justify(style.Center), style.Radius(4), style.NoShrink(true),
+				design.Hover, hoverBgAttr,
+				style.When(sortActive, accentSoftAttr),
+			).
+			Label(sortLabel).Tooltip(sortLabel).Disabled(disabled).
+			Children(func() {
+				ui.Icon(design.Icon("arrow-up-down")).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+			}).
+			PopoverMenuButton(func(m *ui.Menu) {
+				styleGlassMenu(m)
+				curBy := sortBy.Peek()
+				curDesc := sortDesc.Peek()
+				nameLabel := locales.FileSortName()
+				sizeLabel := locales.FileSortSize()
+				timeLabel := locales.FileSortTime()
+				if curBy == fileSortName {
+					nameLabel = "✓ " + nameLabel
+				}
+				if curBy == fileSortSize {
+					sizeLabel = "✓ " + sizeLabel
+				}
+				if curBy == fileSortTime {
+					timeLabel = "✓ " + timeLabel
+				}
+				m.Item(nameLabel).OnClick(func() { sortBy.Set(fileSortName) })
+				m.Item(sizeLabel).OnClick(func() { sortBy.Set(fileSortSize) })
+				m.Item(timeLabel).OnClick(func() { sortBy.Set(fileSortTime) })
+				m.Separator()
+				descLabel := locales.FileSortDescending()
+				if curDesc {
+					descLabel = "✓ " + descLabel
+				}
+				m.Item(descLabel).OnClick(func() { sortDesc.Set(!curDesc) })
+			}, menuButtonOptions())
+	})
+}
+
+func (a *app) localColumn(t *tab) {
+	dragOver := ui.NewSignal(false)
+	col := ui.Column().Key("localPane").
+		Style(
+			style.Grow(1), style.MinWidth(0), style.MinHeight(0),
+			style.When(dragOver, paneDropHighlight),
+		).
+		OnDrop(func(item paneDrag, _ ui.Point) {
+			dragOver.Set(false)
+			a.acceptPaneDrop(t, true, a.localDir, item)
+		}).
+		OnDragOver(func(over paneDrag, inside bool) {
+			dragOver.Set(inside && !over.local)
+		})
+
+	noDir := func() bool { return a.localDirSig.Get() == "" }
+	noParent := func() bool {
+		dir := a.localDirSig.Get()
+		return dir == "" || filepath.Dir(dir) == dir
+	}
+
+	col.Children(func() {
+		ui.Row().Style(style.Height(32), style.NoShrink(true), style.Padding(4, 6, 0, 14), style.Gap(2), style.Align(style.Center)).Children(func() {
+			ui.Text(locales.ViewLocal()).Style(style.FontSize(design.TextSmall), style.TextColor(style.Palette.TextMuted), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+			fileToolIconButton("file-plus", locales.LocalNewFile(), a.openLocalNewFile).
+				Disabled(noDir)
+			fileToolIconButton("folder-plus", locales.LocalNewFolder(), a.openLocalNewFolder).
+				Disabled(noDir)
+			fileToolIconButton("arrow-up", locales.LocalParentDirectory(), func() {
+				if p := filepath.Dir(a.localDir); p != "" && p != a.localDir {
+					a.openLocal(p)
+				}
+			}).Disabled(noParent)
+			fileToolIconButton("refresh-cw", locales.LocalRefresh(), func() { a.openLocal(a.localDir) }).
+				Disabled(noDir)
+		})
+		ui.Row().Style(style.Height(26), style.NoShrink(true), style.Padding(0, 6, 2, 14), style.Gap(2), style.Align(style.Center)).Children(func() {
+			ui.Show(a.editingLocalPath, func() {
+				in := ui.TextInput(a.localPathDraft).
+					OnSubmit(func() {
+						target := strings.TrimSpace(a.localPathDraft.Peek())
+						a.editingLocalPath.Set(false)
+						if target != "" {
+							a.openLocal(target)
+						}
+					}).
+					Key("localPathInput").
+					Style(style.Height(22), style.Grow(1), style.MinWidth(0), style.FontSize(design.TextSmall)).
+					AutoFocus()
+				in.OnFocus(func(focused bool) {
+					if !focused {
+						a.editingLocalPath.Set(false)
+					}
+				})
+				in.OnShortcut(0, ui.KeyEscape, func() {
+					a.editingLocalPath.Set(false)
+				})
+			}, func() {
+				titleFn := func() string {
+					dir := a.localDirSig.Get()
+					if dir == "" || dir == "." {
+						return locales.ThisMachine()
+					}
+					return drawerPath(filepath.ToSlash(dir))
+				}
+				ui.ButtonBase().Key("editLocalPath").Label(locales.LocalEditPath()).Tooltip(a.localDirSig).
+					Style(style.Height(22), style.Grow(1), style.MinWidth(0), style.Justify(style.Start), style.Align(style.Center), style.Radius(4), design.Hover, hoverBgAttr).
+					Disabled(noDir).
+					Children(func() {
+						ui.Text(titleFn).Key("localTitle").Style(style.FontSize(design.TextSmall), style.FontWeight(600), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…")).TruncateStart()
+					}).
+					OnClick(func() {
+						a.editingLocalPath.Set(true)
+						a.localPathDraft.Set(a.localDir)
+					})
+				hasQuickDirs := func() bool {
+					_ = a.localQuickRev.Get()
+					if t != nil {
+						_ = t.focusSig.Get()
+					}
+					return len(a.localQuickDirs(t)) > 0
+				}
+				ui.ButtonBase().Key("localBookmarks").Size(22, 22).
+					Style(style.Align(style.Center), style.Justify(style.Center), style.Radius(4), style.NoShrink(true), design.Hover, hoverBgAttr).
+					Label(locales.LocalQuickDirs()).Tooltip(locales.LocalQuickDirsTooltip()).
+					Disabled(func() bool { return !hasQuickDirs() }).
+					Children(func() {
+						ui.Icon(design.Icon("bookmark")).Style(style.FontSize(13), style.TextColor(style.Palette.TextMuted))
+					}).
+					PopoverMenuButton(func(m *ui.Menu) {
+						styleGlassMenu(m)
+						for _, q := range a.localQuickDirs(t) {
+							dir := q.path
+							m.Item(q.label + "  " + drawerPath(filepath.ToSlash(dir))).OnClick(func() {
+								a.openLocal(dir)
+							})
+						}
+					}, menuButtonOptions())
+			})
+		})
+		fileFilterSubbar("local", a.localFilter, "筛选本地文件", "清除本地筛选", "本地隐藏文件", "本地排序方式",
+			a.localSortBy, a.localSortDesc, a.localHideHidden, noDir)
+		ui.Show(func() bool { return a.localErrSig.Get() != "" }, func() {
+			ui.Row().Style(style.Padding(8, 14), style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Text(a.localErrSig).Style(style.TextColor(design.ColorDanger), style.FontSize(design.TextSmall), style.Grow(1), style.MinWidth(0)).Selectable()
+				ui.Button("重试").Key("localRetry").Style(style.Height(22), style.Padding(0, 8), style.NoShrink(true)).OnClick(func() {
 					a.localErr = ""
 					target := a.localFailedDir
 					if target == "" {
 						target = a.localDir
 					}
 					a.localFailedDir = ""
+					a.emitLocalFiles()
 					if target != "" {
 						a.openLocal(target)
 					} else {
@@ -559,126 +590,165 @@ func (a *app) localColumn(c *ui.Context, colors design.Colors, t *tab) {
 					}
 				})
 			})
-		}
-		entries := filterLocalEntries(a.localEntries, a.localFilter, a.localSortBy, a.localSortDesc, a.localHideHidden)
-		ui.List(c, nil, len(entries), func(i int) {
-			a.localFileRow(c, colors, t, entries[i])
-		}).Grow(1).MinHeight(0).Padding(6, 6, 8, 6).Children(func() {
-			if len(entries) == 0 && a.localErr == "" && a.localGen > 0 {
-				if len(a.localEntries) == 0 {
-					ui.Text(c, locales.LocalEmptyDirectory()).TextColor(theme.TextMuted).Padding(8, 8)
-				} else if a.localFilter == "" && a.localHideHidden {
-					ui.Column(c).Padding(8, 8).Gap(6).AlignItems(ui.Start).Children(func() {
-						ui.Text(c, fmt.Sprintf("已隐藏 %d 个以 . 开头的项目", len(a.localEntries))).
-							TextColor(theme.TextMuted).FontSize(design.TextSmall)
-						ui.Button(c.Key("localShowHidden"), "显示隐藏文件").Height(24).Padding(0, 10).OnClick(func() {
-							a.localHideHidden = false
-						})
+		})
+		entriesMemo := ui.NewMemo(func() []localEntry {
+			return filterLocalEntries(a.localEntriesSig.Get(), a.localFilter.Get(), a.localSortBy.Get(), a.localSortDesc.Get(), a.localHideHidden.Get())
+		})
+		ui.Show(func() bool { return len(entriesMemo.Get()) > 0 }, func() {
+			ui.List(entriesMemo, func(e localEntry) string { return e.Path }, func(entry localEntry, _ ui.ListRow) {
+				a.localFileRow(t, entry)
+			}).RowHeight(28).Style(style.Grow(1), style.MinHeight(0), style.Padding(6, 6, 8, 6))
+		}, func() {
+			ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Padding(6, 6, 8, 6)).Children(func() {
+				ui.Show(func() bool {
+					_ = a.localEntriesSig.Get()
+					return a.localErrSig.Get() == "" && a.localGen > 0
+				}, func() {
+					ui.DynamicOn(func() int {
+						raw := a.localEntriesSig.Get()
+						if len(raw) == 0 {
+							return 0
+						}
+						if a.localFilter.Get() == "" && a.localHideHidden.Get() {
+							return 1
+						}
+						return 2
+					}, func(kind int) {
+						switch kind {
+						case 0:
+							ui.Text(locales.LocalEmptyDirectory()).Style(style.TextColor(style.Palette.TextMuted), style.Padding(8, 8))
+						case 1:
+							ui.Column().Style(style.Padding(8, 8), style.Gap(6), style.Align(style.Start)).Children(func() {
+								ui.Text(func() string {
+									return fmt.Sprintf("已隐藏 %d 个以 . 开头的项目", len(a.localEntriesSig.Get()))
+								}).Style(style.TextColor(style.Palette.TextMuted), style.FontSize(design.TextSmall))
+								ui.Button("显示隐藏文件").Key("localShowHidden").Style(style.Height(24), style.Padding(0, 10)).OnClick(func() {
+									a.localHideHidden.Set(false)
+								})
+							})
+						default:
+							ui.Column().Style(style.Padding(8, 8), style.Gap(6), style.Align(style.Start)).Children(func() {
+								ui.Text(locales.FileNoMatches()).Style(style.TextColor(style.Palette.TextMuted))
+								ui.Button("清除筛选").Key("localResetFilter").Style(style.Height(24), style.Padding(0, 10)).OnClick(func() {
+									a.localFilter.Set("")
+									a.localHideHidden.Set(false)
+								})
+							})
+						}
 					})
-				} else {
-					ui.Column(c).Padding(8, 8).Gap(6).AlignItems(ui.Start).Children(func() {
-						ui.Text(c, locales.FileNoMatches()).TextColor(theme.TextMuted)
-						ui.Button(c.Key("localResetFilter"), "清除筛选").Height(24).Padding(0, 10).OnClick(func() {
-							a.localFilter = ""
-							a.localHideHidden = false
-						})
-					})
-				}
-			}
+				})
+			})
 		})
 	})
 }
 
-func (a *app) localFileRow(c *ui.Context, colors design.Colors, t *tab, entry localEntry) {
-	theme := c.Theme()
-	canUpload := t != nil && !t.local && t.files != nil && t.dir != ""
+func (a *app) localFileRow(t *tab, entry localEntry) {
+	c := ui.Current()
 	menu := func(m *ui.Menu) {
+		styleGlassMenu(m)
+		canUpload := t != nil && !t.local && t.files != nil && t.dir != ""
 		if entry.IsDir {
-			if m.Item(locales.ViewOpen()).Chosen() {
-				a.openLocal(entry.Path)
-			}
-			if m.Item(locales.ViewUploadFolder()).Disabled(!canUpload).Chosen() {
+			m.Item(locales.ViewOpen()).OnClick(func() { a.openLocal(entry.Path) })
+			m.Item(locales.ViewUploadFolder()).Disabled(!canUpload).OnClick(func() {
 				a.planFolderUpload(t, entry.Path, t.dir)
-			}
+			})
 		} else {
-			if m.Item(locales.Edit()).Chosen() {
-				a.openLocalEditor(entry.Path, entry.Name)
-			}
-			if m.Item(locales.ViewUploadFile()).Disabled(!canUpload).Chosen() {
+			m.Item(locales.Edit()).OnClick(func() { a.openLocalEditor(entry.Path, entry.Name) })
+			m.Item(locales.ViewUploadFile()).Disabled(!canUpload).OnClick(func() {
 				a.uploadTo(t, entry.Path, path.Join(t.dir, entry.Name))
-			}
+			})
 		}
 		m.Separator()
-		if m.Item(locales.Rename()).Chosen() {
-			a.openLocalRenameFile(entry.Path, entry.Name)
-		}
-		if m.Item(locales.ViewCopyPath()).Chosen() {
+		m.Item(locales.Rename()).OnClick(func() { a.openLocalRenameFile(entry.Path, entry.Name) })
+		m.Item(locales.ViewCopyPath()).OnClick(func() {
 			c.WriteClipboard(entry.Path)
 			a.toast(ui.Toast{Title: locales.ViewPathCopied()})
-		}
-		if m.Item(locales.Delete()).Danger().Chosen() {
-			a.askDeleteLocalFile(entry.Path, entry.Name, entry.IsDir)
-		}
-	}
-	line := ui.Row(c.Key("localLine:"+entry.Path)).AlignItems(ui.Center).Radius(design.RadiusRow-2).Padding(0, 2, 0, 0)
-	hovered := line.Hovered()
-	if hovered {
-		line.Background(colors.Hover)
-	}
-	line.Children(func() {
-		// 标签带上“本地”，和远端同名文件同时出现时，点击和读屏不会撞在一起。
-		row := ui.ButtonBase(c.Key("local:"+entry.Path)).Label("本地 "+entry.Name).Tooltip(entry.Name).Height(28).Grow(1).MinWidth(0).
-			Padding(0, 6, 0, 8).Gap(6).Justify(ui.Start).AlignItems(ui.Center).Radius(design.RadiusRow-2).PopoverMenu(menu, menuOptions(colors))
-		row.Drag(paneDrag{local: true, path: entry.Path, name: entry.Name, dir: entry.IsDir})
-		if entry.IsDir {
-			if item, ok := ui.Drop[paneDrag](row); ok {
-				a.acceptPaneDrop(t, true, entry.Path, item)
-			}
-			if over, ok := ui.DragOver[paneDrag](row); ok && over.path != entry.Path {
-				row.Background(theme.Accent.Alpha(0.14))
-			}
-			row.OnClick(func() { a.openLocal(entry.Path) })
-		} else if row.DoubleClicked() {
-			a.openLocalEditor(entry.Path, entry.Name)
-		}
-		row.Children(func() {
-			icon := "file"
-			color := colors.TextFaint
-			if entry.IsDir {
-				icon, color = "folder", theme.Accent
-			}
-			ui.Icon(c, design.Icon(icon)).FontSize(14).TextColor(color).Shrink(0)
-			ui.Text(c, entry.Name).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
-			if !entry.IsDir {
-				ui.Text(c, formatSize(entry.Size)).FontSize(design.TextSmall - 1).TextColor(colors.TextFaint).FontFeatures("tnum").Shrink(0)
-			}
-			if a.paneWidth(true) >= 240 && !entry.ModTime.IsZero() {
-				ui.Text(c, formatShortTime(entry.ModTime)).FontSize(design.TextSmall - 1).TextColor(colors.TextFaint).FontFeatures("tnum").Shrink(0)
-			}
 		})
-		if hovered {
-			more := ui.ButtonBase(c.Key("localFileMore:"+entry.Path)).Label("更多本地操作 "+entry.Name).
-				Size(22, 22).Center().Radius(4).Shrink(0)
-			if more.Hovered() {
-				more.Background(colors.Hover)
+		m.Item(locales.Delete()).Danger().OnClick(func() { a.askDeleteLocalFile(entry.Path, entry.Name, entry.IsDir) })
+	}
+
+	ui.Row().Key("localLine:"+entry.Path).
+		Group().
+		Style(
+			style.Align(style.Center),
+			style.Radius(design.RadiusRow-2),
+			style.Padding(0, 2, 0, 0),
+			design.Hover, hoverBgAttr,
+		).
+		Children(func() {
+			dropOver := ui.NewSignal(false)
+			// 标签带上“本地”，和远端同名文件同时出现时，点击和读屏不会撞在一起。
+			row := ui.ButtonBase().Key("local:"+entry.Path).Label("本地 "+entry.Name).Tooltip(entry.Name).
+				Style(
+					style.Height(28), style.Grow(1), style.MinWidth(0),
+					style.Padding(0, 6, 0, 8), style.Gap(6),
+					style.Justify(style.Start), style.Align(style.Center),
+					style.Radius(design.RadiusRow-2),
+					style.When(dropOver, accentSoftAttr),
+				).
+				PopoverMenu(menu)
+			row.Drag(paneDrag{local: true, path: entry.Path, name: entry.Name, dir: entry.IsDir})
+			if entry.IsDir {
+				row.OnDrop(func(item paneDrag, _ ui.Point) {
+					dropOver.Set(false)
+					a.acceptPaneDrop(t, true, entry.Path, item)
+				})
+				row.OnDragOver(func(over paneDrag, inside bool) {
+					dropOver.Set(inside && over.path != entry.Path)
+				})
+				row.OnClick(func() { a.openLocal(entry.Path) })
+			} else {
+				row.OnPointer(func(ev ui.PointerEvent) {
+					if ev.Kind == ui.PointerPress && ev.Button == 0 && ev.Clicks >= 2 {
+						a.openLocalEditor(entry.Path, entry.Name)
+					}
+				})
 			}
-			more.Children(func() {
-				ui.Icon(c, design.Icon("ellipsis")).FontSize(13).TextColor(theme.TextMuted)
-			}).PopoverMenuButton(menu, menuButtonOptions(colors))
-		}
-	})
+			row.Children(func() {
+				icon := "file"
+				color := design.ColorTextFaint
+				if entry.IsDir {
+					icon, color = "folder", style.Palette.Accent
+				}
+				ui.Icon(design.Icon(icon)).Style(style.FontSize(14), style.TextColor(color), style.NoShrink(true))
+				ui.Text(entry.Name).Style(style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+				if !entry.IsDir {
+					ui.Text(formatSize(entry.Size)).Style(style.FontSize(design.TextSmall-1), style.TextColor(design.ColorTextFaint), style.FontFeatures("tnum"), style.NoShrink(true))
+				}
+				if !entry.ModTime.IsZero() {
+					ui.Show(func() bool { return a.paneWidth(true) >= 240 }, func() {
+						ui.Text(formatShortTime(entry.ModTime)).Style(style.FontSize(design.TextSmall-1), style.TextColor(design.ColorTextFaint), style.FontFeatures("tnum"), style.NoShrink(true))
+					})
+				}
+			})
+			ui.ButtonBase().Key("localFileMore:"+entry.Path).Label("更多本地操作 "+entry.Name).
+				Size(22, 22).
+				Style(
+					style.Align(style.Center), style.Justify(style.Center),
+					style.Radius(4), style.NoShrink(true),
+					style.Opacity(0),
+					style.GroupHover(style.Opacity(1)),
+					design.Hover, hoverBgAttr,
+					style.FocusVisible(style.Opacity(1)),
+				).
+				PopoverMenuButton(menu, menuButtonOptions()).
+				Children(func() {
+					ui.Icon(design.Icon("ellipsis")).Style(style.FontSize(13), style.TextColor(style.Palette.TextMuted))
+				})
+		})
 }
 
 func (a *app) effectiveFilesWidth() float32 {
-	if a.filesWidth <= 0 {
+	w := a.filesWidth.Get()
+	if w <= 0 {
 		return 560
 	}
-	return a.filesWidth
+	return w
 }
 
 func (a *app) paneWidth(isLocal bool) float32 {
 	total := a.effectiveFilesWidth()
-	pct := a.filesSplit
+	pct := a.filesSplit.Get()
 	if pct <= 0 {
 		pct = 50
 	}
@@ -689,159 +759,220 @@ func (a *app) paneWidth(isLocal bool) float32 {
 	return total * (100 - pct) / 100
 }
 
-func (a *app) remoteColumn(c *ui.Context, colors design.Colors, t *tab) {
-	theme := c.Theme()
-	curHost, saved := a.hostByID(t.host.ID)
-	var bookmarks []string
-	if saved {
-		bookmarks = curHost.Bookmarks
-	} else {
-		bookmarks = t.host.Bookmarks
+func findHostInSlice(hostList []hosts.Host, id string) (hosts.Host, bool) {
+	if id == "" {
+		return hosts.Host{}, false
 	}
-	col := ui.Column(c.Key("remotePane")).Grow(1).MinWidth(0).MinHeight(0)
-	if item, ok := ui.Drop[paneDrag](col); ok {
-		a.acceptPaneDrop(t, false, t.dir, item)
+	idx := slices.IndexFunc(hostList, func(h hosts.Host) bool { return h.ID == id })
+	if idx < 0 {
+		return hosts.Host{}, false
 	}
-	if over, ok := ui.DragOver[paneDrag](col); ok && over.local {
-		col.Background(theme.Accent.Alpha(0.08))
-	}
-	var dropHover bool
-	if !t.local && t.dir != "" {
-		if dropped := col.DroppedFiles(); len(dropped) > 0 {
-			a.uploadInto(t, t.dir, dropped)
+	return hostList[idx], true
+}
+
+func (a *app) remoteColumn(t *tab) {
+	dragOver := ui.NewSignal(false)
+	fileDragOver := ui.NewSignal(false)
+
+	bookmarksFor := func(track bool) ([]string, bool) {
+		var h hosts.Host
+		var hostList []hosts.Host
+		if track {
+			h = t.hostSig.Get()
+			hostList = a.hostsSig.Get()
+		} else {
+			h = t.host
+			hostList = a.hosts
 		}
-		dropHover = col.FileDragOver()
+		if savedHost, ok := findHostInSlice(hostList, h.ID); ok {
+			return savedHost.Bookmarks, true
+		}
+		return h.Bookmarks, false
 	}
-	col.Children(func() {
-		ui.Row(c).Height(32).Shrink(0).Padding(4, 6, 0, 14).Gap(2).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, locales.ViewRemote()).FontSize(design.TextSmall).TextColor(theme.TextMuted).Grow(1).MinWidth(0).SingleLine()
-			fileToolIconButton(c, colors, "plus", locales.ViewUploadFile(), func() { a.startUpload(t) }).Disabled(t.dir == "" || t.local)
-			fileToolIconButton(c, colors, "folder-up", locales.ViewUploadFolder(), func() { a.startUploadFolder(t) }).Disabled(t.dir == "" || t.local)
-			fileToolIconButton(c.Key("remoteNewFile"), colors, "file-plus", locales.NewFile(), func() { a.openNewFile(t) }).Disabled(t.dir == "" || t.local)
-			fileToolIconButton(c, colors, "folder-plus", locales.NewFolder(), func() { a.openNewFolder(t) }).Disabled(t.dir == "" || t.local)
-			fileToolIconButton(c, colors, "arrow-up", locales.ViewParentDirectory(), func() { a.openDir(t, path.Dir(t.dir)) }).Disabled(t.dir == "" || t.dir == "/")
-			fileToolIconButton(c, colors, "refresh-cw", locales.ViewRefresh(), func() { a.openDir(t, t.dir) }).Disabled(t.dir == "")
+
+	col := ui.Column().Key("remotePane").
+		Style(
+			style.Grow(1), style.MinWidth(0), style.MinHeight(0),
+			style.When(dragOver, paneDropHighlight),
+		).
+		OnDrop(func(item paneDrag, _ ui.Point) {
+			dragOver.Set(false)
+			a.acceptPaneDrop(t, false, t.dir, item)
+		}).
+		OnDragOver(func(over paneDrag, inside bool) {
+			dragOver.Set(inside && over.local)
+		}).
+		OnFileDrop(func(files []string) {
+			fileDragOver.Set(false)
+			if !t.local && t.dir != "" && len(files) > 0 {
+				a.uploadInto(t, t.dir, files)
+			}
+		}).
+		OnFileDragOver(func(over bool) {
+			fileDragOver.Set(over && !t.local && t.dir != "")
 		})
-		ui.Row(c).Height(26).Shrink(0).Padding(0, 6, 2, 14).Gap(2).AlignItems(ui.Center).Children(func() {
-			if a.editingRemotePath && !t.local && t.files != nil {
-				c.Key("remotePathInput")
-				in := ui.TextInput(c, &a.remotePathDraft).Height(22).Grow(1).MinWidth(0).
-					FontSize(design.TextSmall).AutoFocus()
-				if in.Focused() {
-					a.remotePathFocused = true
-				} else if a.remotePathFocused {
-					a.editingRemotePath = false
-					a.remotePathFocused = false
-				}
-				in.OnShortcut(0, ui.KeyEscape, func() {
-					a.editingRemotePath = false
-					a.remotePathFocused = false
-				})
-				if in.Submitted() {
-					target := strings.TrimSpace(a.remotePathDraft)
-					a.editingRemotePath = false
-					a.remotePathFocused = false
-					if target != "" {
-						a.openDir(t, target)
-					}
-				}
-				return
-			}
-			title := drawerPath(t.dir)
-			if t.dir == "" {
-				title = locales.ViewFiles()
-			}
-			b := ui.ButtonBase(c.Key("editRemotePath")).Label(locales.RemoteEditPath()).Tooltip(t.dir).
-				Height(22).Grow(1).MinWidth(0).Justify(ui.Start).AlignItems(ui.Center).Radius(4).
-				Disabled(t.dir == "" || t.local || t.files == nil)
-			if b.Hovered() {
-				b.Background(colors.Hover)
-			}
-			b.Children(func() {
-				ui.Text(c.Key("filesTitle"), title).FontSize(design.TextSmall).FontWeight(600).
-					Grow(1).MinWidth(0).SingleLine().TruncateStart().Ellipsis("…")
-			}).OnClick(func() {
-				a.editingRemotePath = true
-				a.remotePathFocused = false
-				a.remotePathDraft = t.dir
-			})
-			bmBtn := ui.ButtonBase(c.Key("remoteBookmarks")).Size(22, 22).Center().Radius(4).
-				Label("远程目录书签").Tooltip("远程目录书签").Shrink(0).Disabled(t.dir == "" || t.local || !saved)
-			if bmBtn.Hovered() {
-				bmBtn.Background(colors.Hover)
-			}
-			if saved && t.dir != "" && slices.Contains(bookmarks, path.Clean(t.dir)) {
-				bmBtn.Background(theme.Accent.Alpha(0.14))
-			}
-			bmBtn.Children(func() {
-				ui.Icon(c, design.Icon("bookmark")).FontSize(13).TextColor(theme.TextMuted)
-			}).PopoverMenuButton(func(m *ui.Menu) {
-				curDir := path.Clean(t.dir)
-				toggleLabel := "收藏当前目录"
-				if slices.Contains(bookmarks, curDir) {
-					toggleLabel = "取消收藏当前目录"
-				}
-				if m.Item(toggleLabel).Disabled(t.dir == "").Chosen() {
-					a.toggleRemoteBookmark(t)
-				}
-				if len(bookmarks) > 0 {
-					m.Separator()
-					for _, bm := range bookmarks {
-						dir := bm
-						if m.Item(dir).Chosen() {
-							a.openDir(t, dir)
+
+	noRemoteDir := func() bool { return t.dirSig.Get() == "" || t.local }
+	noRemoteParent := func() bool {
+		d := t.dirSig.Get()
+		return d == "" || d == "/"
+	}
+
+	col.Children(func() {
+		ui.Row().Style(style.Height(32), style.NoShrink(true), style.Padding(4, 6, 0, 14), style.Gap(2), style.Align(style.Center)).Children(func() {
+			ui.Text(locales.ViewRemote()).Style(style.FontSize(design.TextSmall), style.TextColor(style.Palette.TextMuted), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+			fileToolIconButton("plus", locales.ViewUploadFile(), func() { a.startUpload(t) }).Disabled(noRemoteDir)
+			fileToolIconButton("folder-up", locales.ViewUploadFolder(), func() { a.startUploadFolder(t) }).Disabled(noRemoteDir)
+			fileToolIconButton("file-plus", locales.NewFile(), func() { a.openNewFile(t) }).Disabled(noRemoteDir)
+			fileToolIconButton("folder-plus", locales.NewFolder(), func() { a.openNewFolder(t) }).Disabled(noRemoteDir)
+			fileToolIconButton("arrow-up", locales.ViewParentDirectory(), func() { a.openDir(t, path.Dir(t.dir)) }).Disabled(noRemoteParent)
+			fileToolIconButton("refresh-cw", locales.ViewRefresh(), func() { a.openDir(t, t.dir) }).Disabled(func() bool { return t.dirSig.Get() == "" })
+		})
+		ui.Row().Style(style.Height(26), style.NoShrink(true), style.Padding(0, 6, 2, 14), style.Gap(2), style.Align(style.Center)).Children(func() {
+			ui.Show(func() bool {
+				_ = t.dirSig.Get()
+				return a.editingRemotePath.Get() && !t.local && t.files != nil
+			}, func() {
+				in := ui.TextInput(a.remotePathDraft).
+					OnSubmit(func() {
+						target := strings.TrimSpace(a.remotePathDraft.Peek())
+						a.editingRemotePath.Set(false)
+						if target != "" {
+							a.openDir(t, target)
 						}
+					}).
+					Key("remotePathInput").
+					Style(style.Height(22), style.Grow(1), style.MinWidth(0), style.FontSize(design.TextSmall)).
+					AutoFocus()
+				in.OnFocus(func(focused bool) {
+					if !focused {
+						a.editingRemotePath.Set(false)
 					}
-					m.Separator()
-					m.Submenu("删除书签", func(sub *ui.Menu) {
-						for _, bm := range bookmarks {
-							dir := bm
-							if sub.Item(dir).Chosen() {
-								a.removeRemoteBookmark(t, dir)
+				})
+				in.OnShortcut(0, ui.KeyEscape, func() {
+					a.editingRemotePath.Set(false)
+				})
+			}, func() {
+				titleFn := func() string {
+					d := t.dirSig.Get()
+					if d == "" {
+						return locales.ViewFiles()
+					}
+					return drawerPath(d)
+				}
+				ui.ButtonBase().Key("editRemotePath").Label(locales.RemoteEditPath()).Tooltip(t.dirSig).
+					Style(style.Height(22), style.Grow(1), style.MinWidth(0), style.Justify(style.Start), style.Align(style.Center), style.Radius(4), design.Hover, hoverBgAttr).
+					Disabled(func() bool { return t.dirSig.Get() == "" || t.local || t.files == nil }).
+					Children(func() {
+						ui.Text(titleFn).Key("filesTitle").Style(style.FontSize(design.TextSmall), style.FontWeight(600), style.Grow(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…")).TruncateStart()
+					}).
+					OnClick(func() {
+						a.editingRemotePath.Set(true)
+						a.remotePathDraft.Set(t.dir)
+					})
+				bmActive := func() bool {
+					bookmarks, saved := bookmarksFor(true)
+					d := t.dirSig.Get()
+					return saved && d != "" && slices.Contains(bookmarks, path.Clean(d))
+				}
+				bmDisabled := func() bool {
+					_, saved := bookmarksFor(true)
+					return t.dirSig.Get() == "" || t.local || !saved
+				}
+				ui.ButtonBase().Key("remoteBookmarks").Size(22, 22).
+					Style(
+						style.Align(style.Center), style.Justify(style.Center), style.Radius(4), style.NoShrink(true),
+						design.Hover, hoverBgAttr,
+						style.When(bmActive, accentSoftAttr),
+					).
+					Label("远程目录书签").Tooltip("远程目录书签").Disabled(bmDisabled).
+					Children(func() {
+						ui.Icon(design.Icon("bookmark")).Style(style.FontSize(13), style.TextColor(style.Palette.TextMuted))
+					}).
+					PopoverMenuButton(func(m *ui.Menu) {
+						styleGlassMenu(m)
+						bookmarks, _ := bookmarksFor(false)
+						curDir := path.Clean(t.dir)
+						toggleLabel := "收藏当前目录"
+						if slices.Contains(bookmarks, curDir) {
+							toggleLabel = "取消收藏当前目录"
+						}
+						m.Item(toggleLabel).Disabled(t.dir == "").OnClick(func() {
+							a.toggleRemoteBookmark(t)
+						})
+						if len(bookmarks) > 0 {
+							m.Separator()
+							for _, bm := range bookmarks {
+								dir := bm
+								m.Item(dir).OnClick(func() {
+									a.openDir(t, dir)
+								})
 							}
+							m.Separator()
+							m.Submenu("删除书签", func(sub *ui.Menu) {
+								for _, bm := range bookmarks {
+									dir := bm
+									sub.Item(dir).OnClick(func() {
+										a.removeRemoteBookmark(t, dir)
+									})
+								}
+							})
+						}
+					}, menuButtonOptions())
+
+				pinTip := func() string {
+					if t.filesPinned.Get() {
+						return locales.RemoteUnpinDir()
+					}
+					return locales.RemotePinDir()
+				}
+				ui.ButtonBase().Key("remotePin").Size(22, 22).
+					Style(
+						style.Align(style.Center), style.Justify(style.Center), style.Radius(4), style.NoShrink(true),
+						design.Hover, hoverBgAttr,
+						style.When(t.filesPinned, accentSoftAttr),
+					).
+					Label(pinTip).Tooltip(pinTip).Disabled(func() bool {
+					_ = t.dirSig.Get()
+					return t.local || t.files == nil
+				}).
+					Children(func() {
+						ui.Show(t.filesPinned, func() {
+							ui.Icon(design.Icon("pin-off")).Style(style.FontSize(13), style.TextColor(style.Palette.TextMuted))
+						}, func() {
+							ui.Icon(design.Icon("pin")).Style(style.FontSize(13), style.TextColor(style.Palette.TextMuted))
+						})
+					}).
+					OnClick(func() {
+						pinned := !t.filesPinned.Peek()
+						t.filesPinned.Set(pinned)
+						if !pinned {
+							a.followCwd(t)
 						}
 					})
-				}
-			}, menuButtonOptions(colors))
 
-			pinIcon, pinLabel := "pin", locales.RemotePinDir()
-			if t.filesPinned {
-				pinIcon, pinLabel = "pin-off", locales.RemoteUnpinDir()
-			}
-			pinBtn := ui.ButtonBase(c.Key("remotePin")).Size(22, 22).Center().Radius(4).
-				Label(pinLabel).Tooltip(pinLabel).Shrink(0).Disabled(t.local || t.files == nil)
-			if pinBtn.Hovered() {
-				pinBtn.Background(colors.Hover)
-			}
-			if t.filesPinned {
-				pinBtn.Background(theme.Accent.Alpha(0.14))
-			}
-			pinBtn.Children(func() {
-				ui.Icon(c, design.Icon(pinIcon)).FontSize(13).TextColor(theme.TextMuted)
-			}).OnClick(func() {
-				t.filesPinned = !t.filesPinned
-				if !t.filesPinned {
-					a.followCwd(t)
-				}
+				fileToolIconButton("terminal", locales.RemoteCdTerminal(), func() {
+					a.cdTerminalToRemoteDir(t)
+				}).Size(22, 22).Disabled(func() bool {
+					f := t.focusSig.Get()
+					return t.local || t.dirSig.Get() == "" || f == nil || f.ended
+				})
 			})
-
-			fileToolIconButton(c.Key("remoteCdTerm"), colors, "terminal", locales.RemoteCdTerminal(), func() {
-				a.cdTerminalToRemoteDir(t)
-			}).Size(22, 22).Disabled(t.local || t.dir == "" || t.focus == nil || t.focus.ended)
 		})
-		fileFilterSubbar(c, colors, "remote", &t.filesFilter, "筛选远程文件", "清除远程筛选", "远程隐藏文件", "远程排序方式",
-			&t.filesSortBy, &t.filesSortDesc, &t.filesHideHidden, t.local || t.dir == "")
-		if t.scanningFolders > 0 {
-			ui.Row(c.Key("scanningFoldersHint")).Padding(4, 14).Gap(6).AlignItems(ui.Center).Children(func() {
-				loading.Arc(c, loading.Options{Size: 12, Color: theme.Accent}).Label("正在扫描文件夹").Shrink(0)
-				ui.Text(c, "正在扫描文件夹…").FontSize(design.TextSmall).TextColor(theme.TextMuted)
+		fileFilterSubbar("remote", t.filesFilter, "筛选远程文件", "清除远程筛选", "远程隐藏文件", "远程排序方式",
+			t.filesSortBy, t.filesSortDesc, t.filesHideHidden, noRemoteDir)
+		ui.Show(func() bool { return t.scanningFoldersSig.Get() > 0 }, func() {
+			ui.Row().Key("scanningFoldersHint").Style(style.Padding(4, 14), style.Gap(6), style.Align(style.Center)).Children(func() {
+				loading.Arc(loading.Options{Size: 12, Color: style.Palette.Accent}).Label("正在扫描文件夹").Style(style.NoShrink(true))
+				ui.Text("正在扫描文件夹…").Style(style.FontSize(design.TextSmall), style.TextColor(style.Palette.TextMuted))
 			})
-		}
-		if t.filesError != "" {
-			ui.Row(c).Padding(8, 14).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, t.filesError).TextColor(colors.Danger).FontSize(design.TextSmall).Grow(1).MinWidth(0).Selectable()
-				ui.Button(c.Key("remoteRetry"), "重试").Height(22).Padding(0, 8).Shrink(0).OnClick(func() {
+		})
+		ui.Show(func() bool { return t.filesErrorSig.Get() != "" }, func() {
+			ui.Row().Style(style.Padding(8, 14), style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Text(t.filesErrorSig).Style(style.TextColor(design.ColorDanger), style.FontSize(design.TextSmall), style.Grow(1), style.MinWidth(0)).Selectable()
+				ui.Button("重试").Key("remoteRetry").Style(style.Height(22), style.Padding(0, 8), style.NoShrink(true)).OnClick(func() {
 					t.filesError = ""
+					t.emitFilesState()
 					if t.files == nil {
 						a.ensureFiles(t)
 						return
@@ -857,53 +988,86 @@ func (a *app) remoteColumn(c *ui.Context, colors design.Colors, t *tab) {
 					a.openDir(t, target)
 				})
 			})
-		}
-		if t.filesBusy {
-			ui.Row(c).Padding(10, 14).Gap(6).AlignItems(ui.Center).Children(func() {
-				loading.Arc(c, loading.Options{Size: 13, Color: theme.Accent}).Label(locales.ViewOpeningFiles()).Shrink(0)
-				ui.Text(c, locales.ViewOpeningFiles()).TextColor(theme.TextMuted)
-			})
-		}
-		if t.local {
-			ui.Text(c, locales.ViewLocalFilesHint()).
-				TextColor(theme.TextMuted).FontSize(design.TextSmall).Padding(10, 14)
-		}
-		entries := filterRemoteEntries(t.entries, t.filesFilter, t.filesSortBy, t.filesSortDesc, t.filesHideHidden)
-		ui.List(c, nil, len(entries), func(i int) {
-			a.fileRow(c, colors, t, entries[i])
-		}).Grow(1).MinHeight(0).Padding(6, 6, 8, 6).Children(func() {
-			if len(entries) == 0 && t.files != nil && t.filesError == "" && !t.local {
-				if len(t.entries) == 0 {
-					ui.Text(c, locales.ViewEmptyDirectory()).TextColor(theme.TextMuted).Padding(8, 8)
-				} else if t.filesFilter == "" && t.filesHideHidden {
-					ui.Column(c).Padding(8, 8).Gap(6).AlignItems(ui.Start).Children(func() {
-						ui.Text(c, fmt.Sprintf("已隐藏 %d 个以 . 开头的项目", len(t.entries))).
-							TextColor(theme.TextMuted).FontSize(design.TextSmall)
-						ui.Button(c.Key("remoteShowHidden"), "显示隐藏文件").Height(24).Padding(0, 10).OnClick(func() {
-							t.filesHideHidden = false
-						})
-					})
-				} else {
-					ui.Column(c).Padding(8, 8).Gap(6).AlignItems(ui.Start).Children(func() {
-						ui.Text(c, locales.FileNoMatches()).TextColor(theme.TextMuted)
-						ui.Button(c.Key("remoteResetFilter"), "清除筛选").Height(24).Padding(0, 10).OnClick(func() {
-							t.filesFilter = ""
-							t.filesHideHidden = false
-						})
-					})
-				}
-			}
 		})
-		if dropHover {
-			ui.Box(c.Key("remoteDropOverlay")).Absolute().Top(0).Right(0).Bottom(0).Left(0).
-				Background(theme.Accent.Alpha(0.08)).Border(1.5, theme.Accent.Alpha(0.6)).
-				Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-				ui.Column(c).Padding(10, 14).Gap(3).AlignItems(ui.Center).Radius(design.RadiusRow).
-					Material(glass.Glass{}).Border(1, colors.CardBorder).Shadow(0, 8, 24, -8, colors.CardShadow).Children(func() {
-					ui.Text(c, locales.ViewReleaseToUpload()).FontWeight(600).FontSize(design.TextSmall)
-					ui.Text(c, locales.ViewUploadTo(shortPath(t.dir))).FontSize(design.TextSmall - 1).TextColor(theme.TextMuted).SingleLine().TruncateStart().Ellipsis("…").MaxWidth(280)
+		ui.Show(t.filesBusySig, func() {
+			ui.Row().Style(style.Padding(10, 14), style.Gap(6), style.Align(style.Center)).Children(func() {
+				loading.Arc(loading.Options{Size: 13, Color: style.Palette.Accent}).Label(locales.ViewOpeningFiles()).Style(style.NoShrink(true))
+				ui.Text(locales.ViewOpeningFiles()).Style(style.TextColor(style.Palette.TextMuted))
+			})
+		})
+		if t.local {
+			ui.Text(locales.ViewLocalFilesHint()).
+				Style(style.TextColor(style.Palette.TextMuted), style.FontSize(design.TextSmall), style.Padding(10, 14))
+		}
+		entriesMemo := ui.NewMemo(func() []sshconn.Entry {
+			return filterRemoteEntries(t.entriesSig.Get(), t.filesFilter.Get(), t.filesSortBy.Get(), t.filesSortDesc.Get(), t.filesHideHidden.Get())
+		})
+		ui.Show(func() bool { return len(entriesMemo.Get()) > 0 }, func() {
+			ui.List(entriesMemo, func(e sshconn.Entry) string { return e.Path }, func(entry sshconn.Entry, _ ui.ListRow) {
+				a.fileRow(t, entry)
+			}).RowHeight(28).Style(style.Grow(1), style.MinHeight(0), style.Padding(6, 6, 8, 6))
+		}, func() {
+			ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Padding(6, 6, 8, 6)).Children(func() {
+				ui.Show(func() bool {
+					_ = t.dirSig.Get()
+					_ = t.filesBusySig.Get()
+					return t.files != nil && t.filesErrorSig.Get() == "" && !t.local
+				}, func() {
+					ui.DynamicOn(func() int {
+						raw := t.entriesSig.Get()
+						if len(raw) == 0 {
+							return 0
+						}
+						if t.filesFilter.Get() == "" && t.filesHideHidden.Get() {
+							return 1
+						}
+						return 2
+					}, func(kind int) {
+						switch kind {
+						case 0:
+							ui.Text(locales.ViewEmptyDirectory()).Style(style.TextColor(style.Palette.TextMuted), style.Padding(8, 8))
+						case 1:
+							ui.Column().Style(style.Padding(8, 8), style.Gap(6), style.Align(style.Start)).Children(func() {
+								ui.Text(func() string {
+									return fmt.Sprintf("已隐藏 %d 个以 . 开头的项目", len(t.entriesSig.Get()))
+								}).Style(style.TextColor(style.Palette.TextMuted), style.FontSize(design.TextSmall))
+								ui.Button("显示隐藏文件").Key("remoteShowHidden").Style(style.Height(24), style.Padding(0, 10)).OnClick(func() {
+									t.filesHideHidden.Set(false)
+								})
+							})
+						default:
+							ui.Column().Style(style.Padding(8, 8), style.Gap(6), style.Align(style.Start)).Children(func() {
+								ui.Text(locales.FileNoMatches()).Style(style.TextColor(style.Palette.TextMuted))
+								ui.Button("清除筛选").Key("remoteResetFilter").Style(style.Height(24), style.Padding(0, 10)).OnClick(func() {
+									t.filesFilter.Set("")
+									t.filesHideHidden.Set(false)
+								})
+							})
+						}
+					})
 				})
 			})
-		}
+		})
+		ui.Show(func() bool { return !t.local && t.dirSig.Get() != "" && fileDragOver.Get() }, func() {
+			ui.Box().Key("remoteDropOverlay").Style(
+				style.Position(style.Absolute), style.Top(0), style.Right(0), style.Bottom(0), style.Left(0),
+				style.Background(style.Palette.Accent.Alpha(0.08)),
+				style.BorderWidth(1.5),
+				style.BorderColor(style.Palette.Accent.Alpha(0.6)),
+				style.Justify(style.Center), style.Align(style.Center),
+			).Children(func() {
+				ui.Column().Style(
+					style.Padding(10, 14), style.Gap(3), style.Align(style.Center),
+					style.Radius(design.RadiusRow), style.BorderWidth(1),
+					style.BorderColor(design.ColorCardBorder),
+					style.Shadow(style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: -8, Color: design.ColorCardShadow}),
+				).Material(glass.Glass{}).Children(func() {
+					ui.Text(locales.ViewReleaseToUpload()).Style(style.FontWeight(600), style.FontSize(design.TextSmall))
+					ui.Text(func() string { return locales.ViewUploadTo(shortPath(t.dirSig.Get())) }).
+						Style(style.FontSize(design.TextSmall-1), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"), style.MaxWidth(280)).
+						TruncateStart()
+				})
+			})
+		})
 	})
 }

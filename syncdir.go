@@ -132,6 +132,7 @@ func (a *app) stopSyncDir() {
 	}
 	a.askConflicts = false
 	a.pendingConflicts = nil
+	a.emitSync()
 }
 
 // setSyncDir 记住用户选的同步文件夹。空字符串表示停用。路径只留在本机。
@@ -159,7 +160,7 @@ func (a *app) setSyncDir(dir string) error {
 // chooseSyncDir 弹出系统的文件夹选择框。选择框会阻塞，放在后台，结果回到主线程。
 func (a *app) chooseSyncDir() {
 	if a.chooseFolder == nil {
-		a.settingsPanel.err = "这台设备不能选择文件夹。"
+		a.settingsPanel.err.Set("这台设备不能选择文件夹。")
 		return
 	}
 	choose := a.chooseFolder
@@ -167,17 +168,17 @@ func (a *app) chooseSyncDir() {
 		dir, err := choose()
 		a.post(func() {
 			if err != nil {
-				a.settingsPanel.err = "没能打开文件夹选择框，请再试一次。"
+				a.settingsPanel.err.Set("没能打开文件夹选择框，请再试一次。")
 				return
 			}
 			if dir == "" {
 				return // 用户取消
 			}
 			if err := a.setSyncDir(dir); err != nil {
-				a.settingsPanel.err = err.Error()
+				a.settingsPanel.err.Set(err.Error())
 				return
 			}
-			a.settingsPanel.err = ""
+			a.settingsPanel.err.Set("")
 			a.toast(ui.Toast{Title: "已使用同步文件夹"})
 		})
 	}()
@@ -202,14 +203,17 @@ func (a *app) exportSyncDir() {
 		}
 		if id := fileVaultID(existing); id != "" && id != a.vault.ID() {
 			a.syncErr = "同步文件夹里是另一个保险库，没有覆盖它。"
+			a.emitSync()
 			return
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		a.syncErr = "没能读取同步文件夹里的保险库。"
+		a.emitSync()
 		return
 	}
 	if err := writePrivateFile(path, body); err != nil {
 		a.syncErr = "没能把保险库写进同步文件夹。"
+		a.emitSync()
 	}
 }
 
@@ -239,8 +243,10 @@ func (a *app) exportAISyncDir(dir string) {
 func (a *app) consumeSyncDir(snap syncDirSnap) {
 	if snap.err != nil {
 		a.syncErr = "没能读取同步文件夹。"
+		a.emitSync()
 		return
 	}
+	syncChanged := false
 	if snap.missing {
 		a.exportSyncDir()
 	} else if len(snap.vault) > 0 {
@@ -253,9 +259,11 @@ func (a *app) consumeSyncDir(snap syncDirSnap) {
 				} else {
 					a.syncErr = "没能合并同步文件夹里的保险库，本机的修改还在。"
 				}
+				syncChanged = true
 			} else if changed {
 				a.syncErr = ""
 				a.lastSync = time.Now()
+				syncChanged = true
 				a.reload()
 			}
 			// 读盘到合并之间，同步软件可能又写了一版。这时不能把旧快照的结果写回去。
@@ -268,6 +276,9 @@ func (a *app) consumeSyncDir(snap syncDirSnap) {
 		}
 	}
 	if a.askConflicts {
+		if syncChanged {
+			a.emitSync()
+		}
 		return
 	}
 	var fresh []syncConflict
@@ -280,6 +291,7 @@ func (a *app) consumeSyncDir(snap syncDirSnap) {
 	if len(fresh) > 0 {
 		a.pendingConflicts = fresh
 		a.askConflicts = true
+		syncChanged = true
 	}
 
 	if a.local.SyncAIChats && a.aiVault != nil && a.aiVault.State() == vault.Unlocked {
@@ -292,6 +304,7 @@ func (a *app) consumeSyncDir(snap syncDirSnap) {
 				if err == nil && changed {
 					a.syncErr = ""
 					a.lastSync = time.Now()
+					syncChanged = true
 					a.reload()
 				}
 				if err == nil {
@@ -303,38 +316,64 @@ func (a *app) consumeSyncDir(snap syncDirSnap) {
 			}
 		}
 	}
+	if syncChanged {
+		a.emitSync()
+	}
 }
 
 // syncConflictDialog 在删除冲突副本前请用户确认。默认按钮是取消。
-func (a *app) syncConflictDialog(c *ui.Context) {
-	if !a.askConflicts {
-		return
-	}
-	names := make([]string, 0, len(a.pendingConflicts))
-	for i, f := range a.pendingConflicts {
-		if i == 5 {
-			names = append(names, "等")
-			break
+func (a *app) syncConflictDialog() {
+	ui.DynamicOn(a.askConflictsSig.Get, func(show bool) {
+		if !show {
+			return
 		}
-		names = append(names, f.name)
-	}
-	message := "同步软件留下了冲突副本。确认后会把它们合并进保险库，再删除这些文件。\n" + strings.Join(names, "\n")
-	choice := ui.AlertDialog(c, &a.askConflicts, "发现冲突副本", message, "合并并删除", "取消")
-	if choice == -1 && a.askConflicts {
-		return
-	}
-	pending := a.pendingConflicts
-	a.pendingConflicts = nil
-	if choice != 0 {
-		if a.ignoredConflicts == nil {
-			a.ignoredConflicts = map[string]string{}
+		names := make([]string, 0, len(a.pendingConflicts))
+		for i, f := range a.pendingConflicts {
+			if i == 5 {
+				names = append(names, "等")
+				break
+			}
+			names = append(names, f.name)
 		}
-		for _, f := range pending {
-			a.ignoredConflicts[f.path] = f.sum
+		message := "同步软件留下了冲突副本。确认后会把它们合并进保险库，再删除这些文件。\n" + strings.Join(names, "\n")
+		open := ui.NewSignal(true)
+		handled := false
+		ignore := func() {
+			if handled {
+				return
+			}
+			handled = true
+			a.askConflicts = false
+			pending := a.pendingConflicts
+			a.pendingConflicts = nil
+			a.emitSync()
+			if a.ignoredConflicts == nil {
+				a.ignoredConflicts = map[string]string{}
+			}
+			for _, f := range pending {
+				a.ignoredConflicts[f.path] = f.sum
+			}
 		}
-		return
-	}
-	a.mergeConflictCopies(pending)
+		ui.Watch(open.Get, func(cur, prev bool) {
+			if prev && !cur {
+				ignore()
+			}
+		})
+		ui.AlertDialog(open, "发现冲突副本", message,
+			ui.AlertButton{Label: "合并并删除", OnClick: func() {
+				if handled {
+					return
+				}
+				handled = true
+				a.askConflicts = false
+				pending := a.pendingConflicts
+				a.pendingConflicts = nil
+				a.emitSync()
+				a.mergeConflictCopies(pending)
+			}},
+			ui.AlertButton{Label: "取消", OnClick: ignore},
+		)
+	})
 }
 
 func (a *app) mergeConflictCopies(files []syncConflict) {
@@ -370,6 +409,7 @@ func (a *app) mergeConflictCopies(files []syncConflict) {
 		a.reload()
 		a.exportSyncDir()
 	}
+	a.emitSync()
 }
 
 func readSyncDir(dir string) syncDirSnap {

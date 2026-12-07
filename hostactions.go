@@ -111,7 +111,7 @@ func (a *app) probeAllHosts(force bool) {
 	} else {
 		for id, st := range a.health {
 			if st.state == probeChecking {
-				a.health[id] = hostHealth{state: probeUnknown, at: st.at}
+				a.setHostHealth(id, hostHealth{state: probeUnknown, at: st.at})
 			}
 		}
 	}
@@ -136,7 +136,7 @@ func (a *app) probeAllHosts(force bool) {
 					state = probeOK
 					errText = ""
 				}
-				a.health[h.ID] = hostHealth{state: state, err: errText, at: time.Now()}
+				a.setHostHealth(h.ID, hostHealth{state: state, err: errText, at: time.Now()})
 			}
 			continue
 		}
@@ -149,7 +149,7 @@ func (a *app) probeAllHosts(force bool) {
 				continue
 			}
 		}
-		a.health[h.ID] = hostHealth{state: probeChecking, at: time.Now()}
+		a.setHostHealth(h.ID, hostHealth{state: probeChecking, at: time.Now()})
 		jobs = append(jobs, job{id: h.ID, spec: spec})
 	}
 	if len(jobs) == 0 {
@@ -180,10 +180,10 @@ func (a *app) probeAllHosts(force bool) {
 					a.health = map[string]hostHealth{}
 				}
 				if err != nil {
-					a.health[id] = hostHealth{state: probeFail, err: friendlyProbeError(err), at: time.Now()}
+					a.setHostHealth(id, hostHealth{state: probeFail, err: friendlyProbeError(err), at: time.Now()})
 					return
 				}
-				a.health[id] = hostHealth{state: probeOK, latency: rtt, at: time.Now()}
+				a.setHostHealth(id, hostHealth{state: probeOK, latency: rtt, at: time.Now()})
 			})
 		}(j.id, j.spec)
 	}
@@ -196,17 +196,17 @@ func (a *app) probeOneHost(h hosts.Host) {
 	} else {
 		for id, st := range a.health {
 			if st.state == probeChecking {
-				a.health[id] = hostHealth{state: probeUnknown, at: st.at}
+				a.setHostHealth(id, hostHealth{state: probeUnknown, at: st.at})
 			}
 		}
 	}
 	if h.EffectiveProtocol() == hosts.ProtocolSerial {
 		ports := serial.ListPorts()
 		if slices.Contains(ports, h.Address) {
-			a.health[h.ID] = hostHealth{state: probeOK, at: time.Now()}
+			a.setHostHealth(h.ID, hostHealth{state: probeOK, at: time.Now()})
 			a.toast(ui.Toast{Title: fmt.Sprintf("%s 串口设备可用", h.Name)})
 		} else {
-			a.health[h.ID] = hostHealth{state: probeFail, err: "串口设备当前未检测到", at: time.Now()}
+			a.setHostHealth(h.ID, hostHealth{state: probeFail, err: "串口设备当前未检测到", at: time.Now()})
 			a.toast(ui.Toast{Title: fmt.Sprintf("%s 串口未就绪", h.Name), Description: "未在系统中检测到 " + h.Address, Type: "error"})
 		}
 		return
@@ -216,7 +216,7 @@ func (a *app) probeOneHost(h hosts.Host) {
 		a.toast(ui.Toast{Title: fmt.Sprintf("无法检测 %s", h.Name), Description: "主机地址或代理配置不完整。", Type: "error"})
 		return
 	}
-	a.health[h.ID] = hostHealth{state: probeChecking, at: time.Now()}
+	a.setHostHealth(h.ID, hostHealth{state: probeChecking, at: time.Now()})
 	vctx := a.vaultContext()
 	go func() {
 		ctx, cancel := context.WithTimeout(vctx, 3*time.Second)
@@ -239,11 +239,11 @@ func (a *app) probeOneHost(h hosts.Host) {
 			}
 			if err != nil {
 				msg := friendlyProbeError(err)
-				a.health[h.ID] = hostHealth{state: probeFail, err: msg, at: time.Now()}
+				a.setHostHealth(h.ID, hostHealth{state: probeFail, err: msg, at: time.Now()})
 				a.toast(ui.Toast{Title: fmt.Sprintf("%s 不可达", h.Name), Description: msg, Type: "error"})
 				return
 			}
-			a.health[h.ID] = hostHealth{state: probeOK, latency: rtt, at: time.Now()}
+			a.setHostHealth(h.ID, hostHealth{state: probeOK, latency: rtt, at: time.Now()})
 			a.toast(ui.Toast{Title: fmt.Sprintf("%s 可达 · %s", h.Name, formatLatency(rtt))})
 		})
 	}()
@@ -394,7 +394,7 @@ func (a *app) openSplit(h hosts.Host, vertical bool) {
 	}
 	for i, t := range a.tabs {
 		if !t.local && t.host.ID == h.ID && t.client != nil {
-			a.active = i
+			a.setActiveTab(i)
 			a.split(t, vertical)
 			return
 		}
@@ -416,12 +416,12 @@ func (a *app) openFilesForHost(h hosts.Host) {
 	}
 	for i, t := range a.tabs {
 		if !t.local && t.host.ID == h.ID && t.client != nil {
-			a.active = i
-			t.filesOpen = true
+			a.setActiveTab(i)
+			t.filesOpen.Set(true)
 			t.lastDrawer = "files"
 			a.syncTabDrawers()
-			a.filesOpen = true
-			a.lastDrawer = "files"
+			a.filesOpen.Set(true)
+			a.lastDrawer.Set("files")
 			a.ensureFiles(t)
 			a.saveSessionLayout()
 			return
@@ -450,30 +450,7 @@ func formatTags(tags []string) string {
 	return strings.Join(tags, ", ")
 }
 
-// allTags 返回所有主机使用过的去重标签，按不区分大小写顺序排序（按 dataRev 缓存）。
+// allTags 返回所有主机使用过的去重标签，按不区分大小写顺序排序。
 func (a *app) allTags() []string {
-	if a.dataRev > 0 && a.cachedTagsRev == a.dataRev && a.cachedTags != nil {
-		return a.cachedTags
-	}
-	var tags []string
-	seen := make(map[string]struct{})
-	for _, h := range a.hosts {
-		for _, tag := range h.Tags {
-			if tag != "" {
-				if _, ok := seen[tag]; !ok {
-					seen[tag] = struct{}{}
-					tags = append(tags, tag)
-				}
-			}
-		}
-	}
-	slices.SortFunc(tags, func(x, y string) int {
-		if c := strings.Compare(strings.ToLower(x), strings.ToLower(y)); c != 0 {
-			return c
-		}
-		return strings.Compare(x, y)
-	})
-	a.cachedTagsRev = a.dataRev
-	a.cachedTags = tags
-	return tags
+	return computeAllTags(a.hosts)
 }

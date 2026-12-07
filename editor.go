@@ -18,6 +18,7 @@ import (
 	"serval/design"
 	"serval/locales"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -29,62 +30,118 @@ var errLocalFileChanged = errors.New("本地文件已变化")
 
 // editorState 是正在编辑的远程或本地文本文件。字段只在主线程读写。
 type editorState struct {
-	open, fresh bool
+	open        *ui.Signal[bool]
 	loading     bool
 	loadingName string
 	local       bool
 	tab         *tab
-	path, name  string
+	path, name  *ui.Signal[string]
 	buf         *ui.TextBuffer
 	// size 和 modUnix/modNano 是打开时（或上次成功保存时）文件的大小和修改时间。
 	size    int64
 	modUnix int64
 	modNano int64
 	// version 是上次和磁盘/远端一致时的文本版本。和 buf.Version() 不同就表示还没保存。
-	version       uint64
-	statusVersion uint64
-	statusText    string
-	dirty         bool
-	busy          bool
-	err           string
+	version    uint64
+	statusText *ui.Signal[string]
+	dirty      *ui.Signal[bool]
+	busy       *ui.Signal[bool]
+	err        *ui.Signal[string]
 
-	askDiscard        bool
-	askOverwrite      bool
+	askDiscard        *ui.Signal[bool]
+	askOverwrite      *ui.Signal[bool]
 	closeAfterSave    bool
 	closeTabAfterSave *tab
 	// closeAfterDiscard 是“放弃修改”确认后要一并关闭的标签页。
 	// 从标签页触发确认时记录；取消或从编辑器自己的关闭按钮触发时保持为空。
 	closeAfterDiscard *tab
+	skipDiscardAsk    bool
+}
+
+func (e *editorState) init() {
+	if e.open != nil {
+		return
+	}
+	e.open = ui.NewSignal(false)
+	e.path = ui.NewSignal("")
+	e.name = ui.NewSignal("")
+	e.buf = ui.NewTextBuffer("")
+	e.statusText = ui.NewSignal("")
+	e.dirty = ui.NewSignal(false)
+	e.busy = ui.NewSignal(false)
+	e.err = ui.NewSignal("")
+	e.askDiscard = ui.NewSignal(false)
+	e.askOverwrite = ui.NewSignal(false)
+}
+
+func (e *editorState) syncFromBuffer() {
+	if e.buf == nil {
+		return
+	}
+	e.dirty.Set(e.buf.Version() != e.version)
+	e.statusText.Set(editorStatusSummary(e.buf.String()))
+}
+
+func (e *editorState) reset() {
+	e.init()
+	e.loading = false
+	e.loadingName = ""
+	e.local = false
+	e.tab = nil
+	e.path.Set("")
+	e.name.Set("")
+	e.size = 0
+	e.modUnix = 0
+	e.modNano = 0
+	if e.buf != nil {
+		e.buf.Set("")
+		e.version = e.buf.Version()
+	} else {
+		e.version = 0
+	}
+	e.statusText.Set("")
+	e.dirty.Set(false)
+	e.busy.Set(false)
+	e.err.Set("")
+	e.askDiscard.Set(false)
+	e.askOverwrite.Set(false)
+	e.closeAfterSave = false
+	e.closeTabAfterSave = nil
+	e.closeAfterDiscard = nil
+	e.skipDiscardAsk = false
+	e.open.Set(false)
 }
 
 func (a *app) openEditor(t *tab, remotePath, name string) {
 	if t == nil || t.local || t.files == nil {
 		return
 	}
-	if a.editor.loading {
-		if a.editor.loadingName != "" {
-			a.toast(ui.Toast{Title: "正在打开 " + a.editor.loadingName + "，请稍候"})
+	ed := &a.editor
+	ed.init()
+	if ed.loading {
+		if ed.loadingName != "" {
+			a.toast(ui.Toast{Title: "正在打开 " + ed.loadingName + "，请稍候"})
 		}
 		return
 	}
-	if a.editor.open && a.editor.dirty {
-		a.toast(ui.Toast{Title: "请先处理正在编辑的 " + a.editor.name})
+	if ed.open.Peek() && ed.dirty.Peek() {
+		a.toast(ui.Toast{Title: "请先处理正在编辑的 " + ed.name.Peek()})
 		return
 	}
 	if err := validateFileName(name); err != nil {
 		a.toast(ui.Toast{Title: "不能编辑这个文件", Description: err.Error(), Type: "error"})
 		return
 	}
-	a.editor.loading = true
-	a.editor.loadingName = name
+	ed.loading = true
+	ed.loadingName = name
 	files := t.files
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		data, mod, err := files.ReadLimited(ctx, remotePath, maxEditorBytes)
 		a.post(func() {
-			a.editor.loading = false
-			a.editor.loadingName = ""
+			ed.loading = false
+			ed.loadingName = ""
 			if !slices.Contains(a.tabs, t) {
 				return
 			}
@@ -92,11 +149,16 @@ func (a *app) openEditor(t *tab, remotePath, name string) {
 				a.toast(ui.Toast{Title: "不能编辑 " + name, Description: editorReason(err, false), Type: "error"})
 				return
 			}
-			buf := ui.NewTextBuffer(string(data))
-			a.editor = editorState{
-				open: true, fresh: true, tab: t, path: remotePath, name: name,
-				buf: buf, size: int64(len(data)), modUnix: mod.Unix(), version: buf.Version(),
-			}
+			ed.reset()
+			ed.tab = t
+			ed.path.Set(remotePath)
+			ed.name.Set(name)
+			ed.buf.Set(string(data))
+			ed.size = int64(len(data))
+			ed.modUnix = mod.Unix()
+			ed.version = ed.buf.Version()
+			ed.syncFromBuffer()
+			ed.open.Set(true)
 		})
 	}()
 }
@@ -106,27 +168,29 @@ func (a *app) openLocalEditor(localPath, name string) {
 	if localPath == "" {
 		return
 	}
-	if a.editor.loading {
-		if a.editor.loadingName != "" {
-			a.toast(ui.Toast{Title: "正在打开 " + a.editor.loadingName + "，请稍候"})
+	ed := &a.editor
+	ed.init()
+	if ed.loading {
+		if ed.loadingName != "" {
+			a.toast(ui.Toast{Title: "正在打开 " + ed.loadingName + "，请稍候"})
 		}
 		return
 	}
-	if a.editor.open && a.editor.dirty {
-		a.toast(ui.Toast{Title: "请先处理正在编辑的 " + a.editor.name})
+	if ed.open.Peek() && ed.dirty.Peek() {
+		a.toast(ui.Toast{Title: "请先处理正在编辑的 " + ed.name.Peek()})
 		return
 	}
 	if err := validateFileName(name); err != nil {
 		a.toast(ui.Toast{Title: "不能编辑这个文件", Description: err.Error(), Type: "error"})
 		return
 	}
-	a.editor.loading = true
-	a.editor.loadingName = name
+	ed.loading = true
+	ed.loadingName = name
 	go func() {
 		data, mod, err := readLocalLimited(localPath, maxEditorBytes)
 		a.post(func() {
-			a.editor.loading = false
-			a.editor.loadingName = ""
+			ed.loading = false
+			ed.loadingName = ""
 			if !a.vaultOpen() {
 				return
 			}
@@ -134,11 +198,17 @@ func (a *app) openLocalEditor(localPath, name string) {
 				a.toast(ui.Toast{Title: "不能编辑 " + name, Description: editorReason(err, true), Type: "error"})
 				return
 			}
-			buf := ui.NewTextBuffer(string(data))
-			a.editor = editorState{
-				open: true, fresh: true, local: true, path: localPath, name: name,
-				buf: buf, size: int64(len(data)), modUnix: mod.unix, modNano: mod.nano, version: buf.Version(),
-			}
+			ed.reset()
+			ed.local = true
+			ed.path.Set(localPath)
+			ed.name.Set(name)
+			ed.buf.Set(string(data))
+			ed.size = int64(len(data))
+			ed.modUnix = mod.unix
+			ed.modNano = mod.nano
+			ed.version = ed.buf.Version()
+			ed.syncFromBuffer()
+			ed.open.Set(true)
 		})
 	}()
 }
@@ -237,27 +307,30 @@ func editorReason(err error, isLocal bool) string {
 }
 
 func (a *app) requestCloseEditor() {
-	if a.editor.dirty {
-		a.editor.askDiscard = true
-		a.editor.closeAfterDiscard = nil
+	ed := &a.editor
+	ed.init()
+	if ed.dirty.Peek() {
+		ed.askDiscard.Set(true)
+		ed.closeAfterDiscard = nil
 		return
 	}
-	a.editor = editorState{}
+	ed.reset()
 }
 
 func (a *app) reloadEditor() {
 	ed := &a.editor
-	if !ed.open || ed.busy || ed.buf == nil {
+	ed.init()
+	if !ed.open.Peek() || ed.busy.Peek() || ed.buf == nil {
 		return
 	}
 	if !ed.local && (ed.tab == nil || ed.tab.files == nil || !slices.Contains(a.tabs, ed.tab)) {
 		return
 	}
-	ed.busy = true
-	ed.err = ""
+	ed.busy.Set(true)
+	ed.err.Set("")
 	ed.closeAfterSave = false
 	ed.closeTabAfterSave = nil
-	isLocal, targetPath, name := ed.local, ed.path, ed.name
+	isLocal, targetPath, name := ed.local, ed.path.Peek(), ed.name.Peek()
 	var files *sshconn.Files
 	if !isLocal {
 		files = ed.tab.files
@@ -274,22 +347,21 @@ func (a *app) reloadEditor() {
 			data, mod, err = files.ReadLimited(ctx, targetPath, maxEditorBytes)
 		}
 		a.post(func() {
-			if a.editor.path != targetPath || a.editor.local != isLocal || a.editor.buf == nil {
+			if ed.path.Peek() != targetPath || ed.local != isLocal || ed.buf == nil {
 				return
 			}
-			a.editor.busy = false
+			ed.busy.Set(false)
 			if err != nil {
-				a.editor.err = editorReason(err, isLocal)
-				a.toast(ui.Toast{Title: "重新加载失败", Description: a.editor.err, Type: "error"})
+				msg := editorReason(err, isLocal)
+				ed.err.Set(msg)
+				a.toast(ui.Toast{Title: "重新加载失败", Description: msg, Type: "error"})
 				return
 			}
-			a.editor.buf.Set(string(data))
-			a.editor.size = int64(len(data))
-			a.editor.modUnix = mod.Unix()
-			a.editor.version = a.editor.buf.Version()
-			a.editor.statusVersion = 0
-			a.editor.statusText = ""
-			a.editor.dirty = false
+			ed.buf.Set(string(data))
+			ed.size = int64(len(data))
+			ed.modUnix = mod.Unix()
+			ed.version = ed.buf.Version()
+			ed.syncFromBuffer()
 			a.toast(ui.Toast{Title: "已重新加载 " + name})
 		})
 	}()
@@ -297,7 +369,8 @@ func (a *app) reloadEditor() {
 
 func (a *app) saveEditor(force bool) {
 	ed := &a.editor
-	if !ed.open || ed.busy || ed.buf == nil {
+	ed.init()
+	if !ed.open.Peek() || ed.busy.Peek() || ed.buf == nil {
 		return
 	}
 	if !ed.local {
@@ -305,22 +378,22 @@ func (a *app) saveEditor(force bool) {
 			return
 		}
 		if !slices.Contains(a.tabs, ed.tab) {
-			a.editor = editorState{}
+			ed.reset()
 			return
 		}
 	}
 	text := ed.buf.String()
 	if strings.ContainsRune(text, 0) || !utf8.ValidString(text) {
-		ed.err = "内容不是文本，没有保存。"
+		ed.err.Set("内容不是文本，没有保存。")
 		ed.closeAfterSave = false
 		ed.closeTabAfterSave = nil
 		return
 	}
 	data := []byte(text)
 	savedVersion := ed.buf.Version()
-	ed.busy = true
-	ed.err = ""
-	isLocal, path, name := ed.local, ed.path, ed.name
+	ed.busy.Set(true)
+	ed.err.Set("")
+	isLocal, targetPath, name := ed.local, ed.path.Peek(), ed.name.Peek()
 	expectSize, expectUnix, expectNano := ed.size, ed.modUnix, ed.modNano
 	t := ed.tab
 	var files *sshconn.Files
@@ -331,43 +404,44 @@ func (a *app) saveEditor(force bool) {
 		var err error
 		var stamp editorMod
 		if isLocal {
-			stamp, err = writeLocalFile(path, data, expectSize, expectNano, force)
+			stamp, err = writeLocalFile(targetPath, data, expectSize, expectNano, force)
 		} else {
 			writeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			err = files.WriteFile(writeCtx, path, data, expectSize, expectUnix, force)
+			err = files.WriteFile(writeCtx, targetPath, data, expectSize, expectUnix, force)
 			if err == nil {
-				stamp = edMod(files, path)
+				stamp = edMod(files, targetPath)
 				err = stamp.err
 			}
 		}
 		a.post(func() {
-			if a.editor.path != path || a.editor.local != isLocal || a.editor.buf == nil {
+			if ed.path.Peek() != targetPath || ed.local != isLocal || ed.buf == nil {
 				return
 			}
-			a.editor.busy = false
+			ed.busy.Set(false)
 			if errors.Is(err, sshconn.ErrRemoteChanged) || errors.Is(err, errLocalFileChanged) {
-				a.editor.askOverwrite = true
+				ed.askOverwrite.Set(true)
 				return
 			}
 			if err != nil {
-				a.editor.closeAfterSave = false
-				a.editor.closeTabAfterSave = nil
-				a.editor.err = editorReason(err, isLocal)
-				a.toast(ui.Toast{Title: "没有保存 " + name, Description: a.editor.err, Type: "error"})
+				ed.closeAfterSave = false
+				ed.closeTabAfterSave = nil
+				msg := editorReason(err, isLocal)
+				ed.err.Set(msg)
+				a.toast(ui.Toast{Title: "没有保存 " + name, Description: msg, Type: "error"})
 				return
 			}
-			a.editor.size = stamp.size
-			a.editor.modUnix = stamp.unix
-			a.editor.modNano = stamp.nano
-			if a.editor.buf.Version() == savedVersion {
-				a.editor.version = savedVersion
-				a.editor.dirty = false
+			ed.size = stamp.size
+			ed.modUnix = stamp.unix
+			ed.modNano = stamp.nano
+			if ed.buf.Version() == savedVersion {
+				ed.version = savedVersion
+				ed.dirty.Set(false)
 			}
-			closeEd := a.editor.closeAfterSave
-			closeTab := a.editor.closeTabAfterSave
-			a.editor.closeAfterSave = false
-			a.editor.closeTabAfterSave = nil
+			closeEd := ed.closeAfterSave
+			closeTab := ed.closeTabAfterSave
+			ed.closeAfterSave = false
+			ed.closeTabAfterSave = nil
 			a.toast(ui.Toast{Title: locales.EditorSavedNamed(name)})
 			if isLocal {
 				if a.localDir != "" {
@@ -376,8 +450,8 @@ func (a *app) saveEditor(force bool) {
 			} else if slices.Contains(a.tabs, t) {
 				a.openDir(t, t.dir)
 			}
-			if closeEd && a.editor.buf != nil && a.editor.buf.Version() == savedVersion {
-				a.editor = editorState{}
+			if closeEd && ed.buf != nil && ed.buf.Version() == savedVersion {
+				ed.reset()
 				if closeTab != nil && slices.Contains(a.tabs, closeTab) {
 					a.closeTab(closeTab)
 				}
@@ -417,188 +491,247 @@ func editorStatusSummary(text string) string {
 	return locales.EditorStatusSummary(lines, formatSize(int64(len(text))), eol)
 }
 
-func (a *app) editorDialog(c *ui.Context, colors design.Colors) {
+func (a *app) editorDialog() {
+	c := ui.Current()
 	ed := &a.editor
-	if ed.open && !ed.local && ed.tab != nil && !slices.Contains(a.tabs, ed.tab) {
-		a.editor = editorState{}
-		return
-	}
-	if ed.askDiscard || ed.askOverwrite {
-		a.editorConfirm(c)
-		return
-	}
-	if !ed.open || a.setup.open || ed.buf == nil {
-		return
-	}
-	if ed.buf.Version() != ed.version {
-		ed.dirty = true
-	}
-	if ed.statusText == "" || ed.statusVersion != ed.buf.Version() {
-		ed.statusText = editorStatusSummary(ed.buf.String())
-		ed.statusVersion = ed.buf.Version()
-	}
-	t := c.Theme()
-	windowW, windowH := c.Size()
-	panelW := float32(680)
-	if windowW > 0 {
-		panelW = min(max(windowW-120, 520), 840)
-		if windowW < 560 {
-			panelW = max(windowW-32, 320)
+	ed.init()
+	a.editorConfirm()
+
+	noWrapSig := ui.NewSignal(a.local.EditorNoWrap)
+	wrapSig := ui.NewSignal(!a.local.EditorNoWrap)
+	ui.Watch(func() bool { return a.localSig.Get().EditorNoWrap }, func(nw, _ bool) {
+		noWrapSig.Set(nw)
+		wrapSig.Set(!nw)
+	})
+
+	ui.Watch(func() bool {
+		return ed.open.Get() && !ed.local && ed.tab != nil && !slices.Contains(a.tabsSig.Get(), ed.tab)
+	}, func(stale, _ bool) {
+		if stale {
+			ed.reset()
 		}
-	}
-	editorH := float32(360)
-	if windowH > 0 {
-		editorH = min(max(windowH-240, 260), 620)
-		if windowH < 460 {
-			editorH = max(windowH-180, 160)
+	})
+
+	ui.Watch(ed.open.Get, func(cur, prev bool) {
+		if prev && !cur {
+			if ed.skipDiscardAsk {
+				ed.skipDiscardAsk = false
+				return
+			}
+			if ed.busy.Peek() {
+				ed.open.Set(true)
+				return
+			}
+			if ed.dirty.Peek() && !ed.askDiscard.Peek() {
+				ed.open.Set(true)
+				ed.askDiscard.Set(true)
+				ed.closeAfterDiscard = nil
+				return
+			}
+			if !ed.askDiscard.Peek() && !ed.askOverwrite.Peek() {
+				ed.reset()
+			}
 		}
-	}
-	title := "编辑 " + ed.name
-	saveText := "保存"
-	if ed.busy {
-		saveText = "正在保存…"
-	}
-	triggerManualSave := func() {
-		if ed.busy {
-			return
-		}
-		ed.closeAfterSave = false
-		ed.closeTabAfterSave = nil
-		a.saveEditor(false)
-	}
-	panel := sheet(c, colors, &ed.open, &ed.fresh, panelW, 22, func() {
-		ui.Column(c).Gap(10).OnShortcut(chromeShortcut(), ui.KeyS, triggerManualSave).Children(func() {
-			ui.Column(c).Gap(3).Children(func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					tooltipIfTruncated(
-						ui.Text(c, title).FontSize(design.TextHeading).FontWeight(600).SingleLine().Ellipsis("…").MinWidth(0).Grow(1),
-						title,
-					)
-					if ed.dirty {
-						chip(c, "未保存", t.Accent, t.Accent.Alpha(0.14))
-					}
-					ui.Button(c.Key("editorAIReviewBtn"), "AI 审查").Height(24).Padding(0, 8).Shrink(0).OnClick(func() {
-						path := ed.path
-						content := ed.buf.String()
-						ed.open = false
-						a.openAI()
-						if !a.local.DisableAIRedact {
-							content, _ = ai.RedactSecrets(content)
-						}
-						if len(content) > 6000 {
-							content = content[:6000] + "\n...[已截断]"
-						}
-						a.ai.query = fmt.Sprintf("请审查以下配置文件并指出潜在风险或改进建议（路径：%s）：\n\n```\n%s\n```", path, content)
+	})
+
+	ui.Show(func() bool {
+		return !a.setup.open.Get() && !ed.askDiscard.Get() && !ed.askOverwrite.Get()
+	}, func() {
+		showSheetBase(ed.open, []s.Attr{
+			s.Width(func() float32 {
+				windowW := c.Size().Get().Width
+				if windowW > 0 && windowW < 560 {
+					return max(windowW-32, 320)
+				}
+				return 680
+			}),
+			s.Padding(22),
+		}, func() {
+			triggerManualSave := func() {
+				if ed.busy.Peek() {
+					return
+				}
+				ed.closeAfterSave = false
+				ed.closeTabAfterSave = nil
+				a.saveEditor(false)
+			}
+			saveText := func() string {
+				if ed.busy.Get() {
+					return "正在保存…"
+				}
+				return "保存"
+			}
+			ui.Column().Style(s.Gap(10)).OnShortcut(chromeShortcut(), ui.KeyS, triggerManualSave).Children(func() {
+				ui.Column().Style(s.Gap(3)).Children(func() {
+					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+						ui.Text(func() string { return "编辑 " + ed.name.Get() }).
+							Style(s.FontSize(design.TextHeading), s.FontWeight(600), s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0), s.Grow(1)).
+							TooltipTruncated()
+						ui.Show(ed.dirty, func() {
+							chip("未保存", s.Palette.Accent, s.Palette.Accent.Alpha(0.14))
+						})
+						ui.Button("AI 审查").Key("editorAIReviewBtn").Style(s.Height(24), s.Padding(0, 8), s.NoShrink(true)).OnClick(func() {
+							path := ed.path.Peek()
+							content := ""
+							if ed.buf != nil {
+								content = ed.buf.String()
+							}
+							ed.skipDiscardAsk = true
+							ed.open.Set(false)
+							a.openAI()
+							if !a.local.DisableAIRedact {
+								content, _ = ai.RedactSecrets(content)
+							}
+							if len(content) > 6000 {
+								content = content[:6000] + "\n...[已截断]"
+							}
+							a.ai.query.Set(fmt.Sprintf("请审查以下配置文件并指出潜在风险或改进建议（路径：%s）：\n\n```\n%s\n```", path, content))
+						})
+					})
+					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+						ui.Text(ed.path).
+							Style(s.FontSize(design.TextSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0), s.Grow(1)).
+							TruncateStart().TooltipTruncated()
+						ui.Text(shortcutText("S")+" 保存").Style(s.FontSize(design.TextSmall), s.TextColor(design.ColorTextFaint), s.NoWrap(true), s.NoShrink(true))
 					})
 				})
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					tooltipIfTruncated(
-						ui.Text(c, ed.path).FontSize(design.TextSmall).TextColor(t.TextMuted).
-							SingleLine().TruncateStart().Ellipsis("…").MinWidth(0).Grow(1),
-						ed.path,
-					)
-					ui.Text(c, shortcutText("S")+" 保存").FontSize(design.TextSmall).TextColor(colors.TextFaint).NoWrap().Shrink(0)
+				ui.Show(func() bool { return ed.err.Get() != "" }, func() {
+					ui.Text(ed.err).Style(s.FontSize(design.TextSmall), s.TextColor(design.ColorDanger)).Selectable()
 				})
-			})
-			if ed.err != "" {
-				ui.Text(c, ed.err).FontSize(design.TextSmall).TextColor(colors.Danger).Selectable()
-			}
-			c.Key("editorText")
-			area := ui.TextAreaBuffer(c, ed.buf).Label("编辑内容").Height(editorH).
-				Font(design.FontTerminal).FontSize(design.TextBody).
-				ReadOnly(ed.busy).AutoFocus()
-			if a.local.EditorNoWrap {
-				area.NoWrap()
-			}
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c.Key("editorStatus"), ed.statusText).
-					FontSize(design.TextSmall).TextColor(colors.TextFaint).FontFeatures("tnum").
-					SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
-				wrap := !a.local.EditorNoWrap
-				c.Key("editorWrap")
-				if ui.Checkbox(c, &wrap, "自动换行").Changed() {
-					a.local.EditorNoWrap = !wrap
-					if a.devicePath != "" {
-						_ = a.saveLocal(a.local)
-					}
-				}
-				ui.Button(c.Key("editorClose"), "关闭").Disabled(ed.busy).OnClick(func() { a.requestCloseEditor() })
-				ui.PrimaryButton(c.Key("editorSave"), saveText).Disabled(ed.busy).OnClick(triggerManualSave)
+				ui.TextAreaBuffer(ed.buf).
+					ReadOnly(ed.busy).
+					OnChange(ed.syncFromBuffer).
+					Label("编辑内容").
+					Key("editorText").
+					Style(
+						s.Height(func() float32 {
+							h := c.Size().Get().Height
+							if h <= 0 {
+								return 360
+							}
+							if h < 460 {
+								return max(h-180, 160)
+							}
+							return min(max(h-240, 260), 620)
+						}),
+						s.Font(design.FontTerminal),
+						s.FontSize(design.TextBody),
+						s.NoWrap(noWrapSig),
+					).
+					AutoFocus()
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Text(ed.statusText).Key("editorStatus").
+						Style(s.FontSize(design.TextSmall), s.TextColor(design.ColorTextFaint), s.FontFeatures("tnum"), s.SingleLine(true), s.Ellipsis("…"), s.MinWidth(0), s.Grow(1))
+					ui.Checkbox(wrapSig, "自动换行").Key("editorWrap").OnChange(func() {
+						noWrap := !wrapSig.Peek()
+						noWrapSig.Set(noWrap)
+						a.local.EditorNoWrap = noWrap
+						if a.devicePath != "" {
+							_ = a.saveLocal(a.local)
+						}
+					})
+					ui.Button("关闭").Key("editorClose").Disabled(ed.busy).OnClick(a.requestCloseEditor)
+					ui.PrimaryButton(saveText).Key("editorSave").Disabled(ed.busy).OnClick(triggerManualSave)
+				})
 			})
 		})
 	})
-	if panel.Valid() && panel.Dismissed() {
-		if ed.busy {
-			ed.open = true
-		} else if ed.dirty {
-			ed.open = true
-			ed.askDiscard = true
-			ed.closeAfterDiscard = nil
-		} else {
-			a.editor = editorState{}
-		}
-	}
 }
 
-func (a *app) editorConfirm(c *ui.Context) {
+func (a *app) editorConfirm() {
 	ed := &a.editor
-	if ed.askDiscard {
-		open := true
-		choice := ui.AlertDialogWith(c, &open, "放弃修改？", ed.name+" 有未保存的修改。",
-			ui.AlertButton{Label: "放弃修改", Destructive: true},
-			ui.AlertButton{Label: "保存并关闭"},
-			ui.AlertButton{Label: "取消"},
-		)
-		if choice == -1 && open {
+	ui.DynamicOn(ed.askDiscard.Get, func(show bool) {
+		if !show {
 			return
 		}
-		ed.askDiscard = false
-		switch choice {
-		case 0:
-			// 确认来自关标签时，放弃修改后把那个标签也关掉。
-			t := ed.closeAfterDiscard
-			a.editor = editorState{}
-			if t != nil && slices.Contains(a.tabs, t) {
-				a.closeTab(t)
+		open := ui.NewSignal(true)
+		handled := false
+		dismiss := func() {
+			if handled {
+				return
 			}
-		case 1:
-			ed.closeAfterSave = true
-			ed.closeTabAfterSave = ed.closeAfterDiscard
-			ed.closeAfterDiscard = nil
-			a.saveEditor(false)
-		default:
+			handled = true
+			ed.askDiscard.Set(false)
 			ed.closeAfterDiscard = nil
 		}
-		return
-	}
-	if !ed.askOverwrite {
-		return
-	}
-	title := "服务器上的文件已变化"
-	body := "保存会覆盖服务器上的新内容。"
-	if ed.local {
-		title = locales.EditorLocalChanged()
-		body = locales.EditorLocalChangedBody()
-	}
-	open := true
-	choice := ui.AlertDialogWith(c, &open, title, body,
-		ui.AlertButton{Label: "仍然保存", Destructive: true},
-		ui.AlertButton{Label: "重新加载"},
-		ui.AlertButton{Label: locales.Cancel()},
-	)
-	if choice == -1 && open {
-		return
-	}
-	ed.askOverwrite = false
-	switch choice {
-	case 0:
-		if ed.local || slices.Contains(a.tabs, ed.tab) {
-			a.saveEditor(true)
+		ui.Watch(open.Get, func(cur, prev bool) {
+			if prev && !cur {
+				dismiss()
+			}
+		})
+		ui.AlertDialog(open, "放弃修改？", ed.name.Peek()+" 有未保存的修改。",
+			ui.AlertButton{Label: "放弃修改", Destructive: true, OnClick: func() {
+				if handled {
+					return
+				}
+				handled = true
+				t := ed.closeAfterDiscard
+				ed.reset()
+				if t != nil && slices.Contains(a.tabs, t) {
+					a.closeTab(t)
+				}
+			}},
+			ui.AlertButton{Label: "保存并关闭", OnClick: func() {
+				if handled {
+					return
+				}
+				handled = true
+				ed.askDiscard.Set(false)
+				ed.closeAfterSave = true
+				ed.closeTabAfterSave = ed.closeAfterDiscard
+				ed.closeAfterDiscard = nil
+				a.saveEditor(false)
+			}},
+			ui.AlertButton{Label: "取消", OnClick: dismiss},
+		)
+	})
+
+	ui.DynamicOn(ed.askOverwrite.Get, func(show bool) {
+		if !show {
+			return
 		}
-	case 1:
-		a.reloadEditor()
-	default:
-		ed.closeAfterSave = false
-		ed.closeTabAfterSave = nil
-	}
+		title := "服务器上的文件已变化"
+		body := "保存会覆盖服务器上的新内容。"
+		if ed.local {
+			title = locales.EditorLocalChanged()
+			body = locales.EditorLocalChangedBody()
+		}
+		open := ui.NewSignal(true)
+		handled := false
+		dismiss := func() {
+			if handled {
+				return
+			}
+			handled = true
+			ed.askOverwrite.Set(false)
+			ed.closeAfterSave = false
+			ed.closeTabAfterSave = nil
+		}
+		ui.Watch(open.Get, func(cur, prev bool) {
+			if prev && !cur {
+				dismiss()
+			}
+		})
+		ui.AlertDialog(open, title, body,
+			ui.AlertButton{Label: "仍然保存", Destructive: true, OnClick: func() {
+				if handled {
+					return
+				}
+				handled = true
+				ed.askOverwrite.Set(false)
+				if ed.local || slices.Contains(a.tabs, ed.tab) {
+					a.saveEditor(true)
+				}
+			}},
+			ui.AlertButton{Label: "重新加载", OnClick: func() {
+				if handled {
+					return
+				}
+				handled = true
+				ed.askOverwrite.Set(false)
+				a.reloadEditor()
+			}},
+			ui.AlertButton{Label: locales.Cancel(), OnClick: dismiss},
+		)
+	})
 }

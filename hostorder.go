@@ -7,6 +7,8 @@ import (
 
 	"serval/core/hosts"
 	"serval/core/vault"
+
+	"github.com/egoist/mygo/ui"
 )
 
 // hostDrag 表示在侧栏中被拖动的主机数据。
@@ -178,11 +180,13 @@ func (a *app) renameGroup(oldName, newName string) error {
 	}
 	if !slices.Equal(a.customGroups, updated) {
 		a.customGroups = updated
+		a.emitCustomGroups()
 		if err := a.saveCustomGroups(); err != nil {
 			return err
 		}
 	} else {
 		a.customGroups = updated
+		a.emitCustomGroups()
 	}
 	if slices.Contains(a.local.CollapsedGroups, oldName) {
 		next := a.local
@@ -208,8 +212,9 @@ func (a *app) deleteEmptyGroup(name string) {
 		return
 	}
 	a.customGroups = next
+	a.emitCustomGroups()
 	if err := a.saveCustomGroups(); err != nil {
-		a.notice = "保存分组列表失败：" + err.Error()
+		a.notice.Set("保存分组列表失败：" + err.Error())
 		return
 	}
 	if slices.Contains(a.local.CollapsedGroups, name) {
@@ -250,15 +255,18 @@ func (a *app) moveTab(draggedID, targetID int) {
 	if a.active >= 0 && a.active < len(a.tabs) {
 		activeTab = a.tabs[a.active]
 	}
-	moved := a.tabs[from]
-	a.tabs = slices.Delete(a.tabs, from, from+1)
+	next := slices.Clone(a.tabs)
+	moved := next[from]
+	next = slices.Delete(next, from, from+1)
 	// 从左往右拖时删除原元素使 target 前移一位，不减一才能插到 target 之后；从右往左则插到 target 之前。
-	a.tabs = slices.Insert(a.tabs, to, moved)
+	next = slices.Insert(next, to, moved)
+	active := a.active
 	if activeTab != nil {
-		if idx := slices.Index(a.tabs, activeTab); idx >= 0 {
-			a.active = idx
+		if idx := slices.Index(next, activeTab); idx >= 0 {
+			active = idx
 		}
 	}
+	a.setTabs(next, active)
 	a.saveSessionLayout()
 }
 
@@ -273,8 +281,7 @@ func (a *app) moveTabStep(delta int) {
 	}
 	next := slices.Clone(a.tabs)
 	next[a.active], next[target] = next[target], next[a.active]
-	a.tabs = next
-	a.active = target
+	a.setTabs(next, target)
 	a.saveSessionLayout()
 }
 
@@ -294,12 +301,13 @@ func (a *app) moveTabItem(t *tab, delta int) {
 	}
 	next := slices.Clone(a.tabs)
 	next[idx], next[target] = next[target], next[idx]
-	a.tabs = next
+	active := a.active
 	if activeTab != nil {
-		if cur := slices.Index(a.tabs, activeTab); cur >= 0 {
-			a.active = cur
+		if cur := slices.Index(next, activeTab); cur >= 0 {
+			active = cur
 		}
 	}
+	a.setTabs(next, active)
 	a.saveSessionLayout()
 }
 
@@ -312,7 +320,7 @@ func (a *app) switchTabStep(delta int) {
 	if cur < 0 || cur >= len(a.tabs) {
 		cur = 0
 	}
-	a.active = (cur + delta + len(a.tabs)) % len(a.tabs)
+	a.setActiveTab((cur + delta + len(a.tabs)) % len(a.tabs))
 	a.saveSessionLayout()
 }
 
@@ -328,44 +336,70 @@ func (a *app) switchToTabNumber(n int) {
 	if target == a.active {
 		return
 	}
-	a.active = target
+	a.setActiveTab(target)
 	a.saveSessionLayout()
 }
 
 type groupDialogState struct {
-	open, fresh, rename bool
-	oldName, name, err  string
+	open, rename *ui.Signal[bool]
+	oldName      string
+	name, err    *ui.Signal[string]
+}
+
+func (s *groupDialogState) init() {
+	if s.open == nil {
+		s.open = ui.NewSignal(false)
+		s.rename = ui.NewSignal(false)
+		s.name = ui.NewSignal("")
+		s.err = ui.NewSignal("")
+	}
+}
+
+func (s *groupDialogState) reset() {
+	s.init()
+	s.open.Set(false)
+	s.rename.Set(false)
+	s.oldName = ""
+	s.name.Set("")
+	s.err.Set("")
 }
 
 func (a *app) openNewGroup() {
-	a.groupSheet = groupDialogState{open: true, fresh: true}
+	a.groupSheet.reset()
+	a.groupSheet.open.Set(true)
 }
 
 func (a *app) openRenameGroup(oldName string) {
-	a.groupSheet = groupDialogState{open: true, fresh: true, rename: true, oldName: oldName, name: oldName}
+	a.groupSheet.reset()
+	a.groupSheet.rename.Set(true)
+	a.groupSheet.oldName = oldName
+	a.groupSheet.name.Set(oldName)
+	a.groupSheet.open.Set(true)
 }
 
 func (a *app) submitGroupDialog() {
-	name := strings.TrimSpace(a.groupSheet.name)
+	a.groupSheet.init()
+	name := strings.TrimSpace(a.groupSheet.name.Peek())
 	if name == "" {
-		a.groupSheet.err = "请填写分组名称"
+		a.groupSheet.err.Set("请填写分组名称")
 		return
 	}
-	if a.groupSheet.rename {
+	if a.groupSheet.rename.Peek() {
 		if err := a.renameGroup(a.groupSheet.oldName, name); err != nil {
-			a.groupSheet.err = err.Error()
+			a.groupSheet.err.Set(err.Error())
 			return
 		}
 	} else {
 		if slices.Contains(a.groups(), name) {
-			a.groupSheet.err = "分组名称已存在，请换一个名称"
+			a.groupSheet.err.Set("分组名称已存在，请换一个名称")
 			return
 		}
 		a.customGroups = append(a.customGroups, name)
+		a.emitCustomGroups()
 		if err := a.saveCustomGroups(); err != nil {
-			a.groupSheet.err = err.Error()
+			a.groupSheet.err.Set(err.Error())
 			return
 		}
 	}
-	a.groupSheet = groupDialogState{}
+	a.groupSheet.reset()
 }

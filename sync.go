@@ -14,6 +14,7 @@ import (
 	"serval/core/vault"
 	"serval/design"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -235,77 +236,66 @@ type s3FieldKeys struct {
 	vendor, region, bucket, accessID, secret, endpoint, subDir string
 }
 
-func (a *app) syncGuideCard(c *ui.Context, colors design.Colors, keyPrefix, summary string, expanded *bool, steps []string, links []syncGuideLink) {
-	t := c.Theme()
-	ui.Column(c).Padding(8, 10).Gap(6).Radius(design.RadiusRow).Background(colors.Hover).Border(1, colors.Hairline).Children(func() {
-		ui.Text(c, summary).FontSize(design.TextSmall).TextColor(t.TextMuted)
+var (
+	guideStepBtnStyle = style.Of(style.Background(design.ColorChip), style.Hover(style.Background(style.Palette.Accent.Alpha(0.12))))
+	guideLinkBtnStyle = style.Of(style.Background(style.Palette.Accent.Alpha(0.12)), style.Hover(style.Background(style.Palette.Accent.Alpha(0.20))))
+)
+
+func (a *app) syncGuideCard(keyPrefix, summary string, expanded *ui.Signal[bool], steps []string, links []syncGuideLink) {
+	ui.Column().Style(
+		style.Padding(8, 10), style.Gap(6), style.Radius(design.RadiusRow),
+		style.Background(design.ColorHover), style.BorderWidth(1), style.BorderColor(design.ColorHairline),
+	).Children(func() {
+		ui.Text(summary).Style(style.FontSize(design.TextSmall), style.TextColor(style.Palette.TextMuted))
 		if len(steps) > 0 || len(links) > 0 {
-			ui.Row(c).Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
+			ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
 				if len(steps) > 0 && expanded != nil {
-					label := "查看配置步骤"
-					if *expanded {
-						label = "收起配置步骤"
+					label := func() string {
+						if expanded.Get() {
+							return "收起配置步骤"
+						}
+						return "查看配置步骤"
 					}
-					stepBtn := ui.ButtonBase(c.Key(keyPrefix+"GuideToggle")).Label(label).
-						Height(22).Padding(0, 8).Radius(design.RadiusRow).
-						Background(colors.Chip).AlignItems(ui.Center).Transition(design.Hover)
-					if stepBtn.Hovered() {
-						stepBtn.Background(t.Accent.Alpha(0.12))
-					}
-					stepBtn.Children(func() {
-						ui.Text(c, label).FontSize(design.TextSmall).FontWeight(500).TextColor(t.Text).NoWrap()
-					}).OnClick(func() {
-						*expanded = !*expanded
-					})
+					ui.ButtonBase().Key(keyPrefix+"GuideToggle").Label(label).
+						Style(style.Height(22), style.Padding(0, 8), style.Radius(design.RadiusRow), style.Align(style.Center), design.Hover, guideStepBtnStyle).
+						Children(func() {
+							ui.Text(label).Style(style.FontSize(design.TextSmall), style.FontWeight(500), style.TextColor(style.Palette.Text), style.NoWrap(true))
+						}).
+						OnClick(func() { expanded.Set(!expanded.Peek()) })
 				}
 				for i, item := range links {
 					link := item
-					btn := ui.ButtonBase(c.Key(fmt.Sprintf("%sGuideLink:%d", keyPrefix, i))).
-						Label(link.Label).Height(22).Padding(0, 8).Gap(4).Radius(design.RadiusRow).
-						Background(t.Accent.Alpha(0.12)).AlignItems(ui.Center).Transition(design.Hover)
-					if btn.Hovered() {
-						btn.Background(t.Accent.Alpha(0.20))
-					}
-					btn.Children(func() {
-						ui.Icon(c, design.Icon("external-link")).FontSize(12).TextColor(t.Accent)
-						ui.Text(c, link.Label).FontSize(design.TextSmall).FontWeight(500).TextColor(t.Accent).NoWrap()
-					}).OnClick(func() {
-						if a.openURL != nil {
-							_ = a.openURL(link.URL)
-						}
-					})
+					ui.ButtonBase().Key(fmt.Sprintf("%sGuideLink:%d", keyPrefix, i)).
+						Label(link.Label).
+						Style(style.Height(22), style.Padding(0, 8), style.Gap(4), style.Radius(design.RadiusRow), style.Align(style.Center), design.Hover, guideLinkBtnStyle).
+						Children(func() {
+							ui.Icon(design.Icon("external-link")).Style(style.FontSize(12), style.TextColor(style.Palette.Accent))
+							ui.Text(link.Label).Style(style.FontSize(design.TextSmall), style.FontWeight(500), style.TextColor(style.Palette.Accent), style.NoWrap(true))
+						}).
+						OnClick(func() {
+							if a.openURL != nil {
+								_ = a.openURL(link.URL)
+							}
+						})
 				}
 			})
 		}
-		if expanded != nil && *expanded {
-			for _, step := range steps {
-				ui.Text(c, step).FontSize(design.TextSmall).TextColor(t.TextMuted)
-			}
+		if len(steps) > 0 && expanded != nil {
+			ui.Show(expanded, func() {
+				for _, step := range steps {
+					ui.Text(step).Style(style.FontSize(design.TextSmall), style.TextColor(style.Palette.TextMuted))
+				}
+			})
 		}
 	})
 }
 
-func (a *app) webdavConfigFields(c *ui.Context, colors design.Colors, keys webdavFieldKeys,
-	vendor, server, user, password *string, showPassword *bool, subDir *string, showGuide *bool,
-	passwordPlaceholder, subDirPlaceholder string, fillDefaultDir bool,
-) {
-	if !slices.Contains(webdavVendors, *vendor) {
-		*vendor = "自定义"
-	}
-	ui.Field(c, "服务商", func() {
-		c.Key(keys.vendor)
-		ui.Select(c, vendor, webdavVendors)
-	})
-	placeholder := "https://example.com/dav/"
-	summary := "填写 WebDAV 目录地址与账号密码即可，无需手动写 /vault.json。"
-	var steps []string
-	var links []syncGuideLink
-	switch *vendor {
+func webdavGuideForVendor(vendor string) (placeholder, summary string, steps []string, links []syncGuideLink) {
+	placeholder = "https://example.com/dav/"
+	summary = "填写 WebDAV 目录地址与账号密码即可，无需手动写 /vault.json。"
+	switch vendor {
 	case "坚果云":
 		placeholder = "https://dav.jianguoyun.com/dav/"
-		if *server == "" {
-			*server = "https://dav.jianguoyun.com/dav/"
-		}
 		summary = "坚果云请到「安全选项 → 第三方应用管理」生成专用应用密码（勿填登录密码）。"
 		steps = []string{
 			"1. 登录坚果云网页端，点右上角账号 →「账户信息 → 安全选项 → 第三方应用管理」。",
@@ -327,23 +317,51 @@ func (a *app) webdavConfigFields(c *ui.Context, colors design.Colors, keys webda
 			"2. 地址通常为 https://你的NAS地址:5006/home/，建议单独开一个同步用权限账号。",
 		}
 	}
-	if summary != "" {
-		a.syncGuideCard(c, colors, keys.vendor, summary, showGuide, steps, links)
+	return
+}
+
+func (a *app) webdavConfigFields(keys webdavFieldKeys,
+	vendor, server, user, password *ui.Signal[string], showPassword *ui.Signal[bool], subDir *ui.Signal[string], showGuide *ui.Signal[bool],
+	passwordPlaceholder, subDirPlaceholder string, fillDefaultDir bool, onDirty func(),
+) {
+	touch := func() {
+		if onDirty != nil {
+			onDirty()
+		}
 	}
-
-	ui.Field(c, "WebDAV 服务器地址", func() {
-		c.Key(keys.server)
-		ui.TextInput(c, server).Placeholder(placeholder)
-	}).Description("填服务器目录地址即可，无需手动写 /vault.json。")
-
-	ui.Field(c, "WebDAV 账户", func() {
-		c.Key(keys.user)
-		ui.TextInput(c, user).Placeholder("账号或邮箱")
+	ui.Field("服务商", func() {
+		ui.Select(vendor, webdavVendors).Key(keys.vendor).OnChange(func() {
+			if vendor.Peek() == "坚果云" && server.Peek() == "" {
+				server.Set("https://dav.jianguoyun.com/dav/")
+			}
+			touch()
+		})
 	})
 
-	ui.Field(c, "WebDAV 密码", func() {
-		passwordInput(c, colors, keys.password, "WebDAV 密码", password, showPassword, func(el ui.Element) {
-			el.Placeholder(passwordPlaceholder)
+	ui.DynamicOn(vendor.Get, func(curVendor string) {
+		_, summary, steps, links := webdavGuideForVendor(curVendor)
+		if summary != "" {
+			a.syncGuideCard(keys.vendor, summary, showGuide, steps, links)
+		}
+	})
+
+	ui.Field("WebDAV 服务器地址", func() {
+		ui.TextInput(server).
+			Placeholder(func() string {
+				ph, _, _, _ := webdavGuideForVendor(vendor.Get())
+				return ph
+			}).
+			OnChange(touch).
+			Key(keys.server)
+	}).Description("填服务器目录地址即可，无需手动写 /vault.json。")
+
+	ui.Field("WebDAV 账户", func() {
+		ui.TextInput(user).Placeholder("账号或邮箱").OnChange(touch).Key(keys.user)
+	})
+
+	ui.Field("WebDAV 密码", func() {
+		passwordInput(keys.password, "WebDAV 密码", password, showPassword, func(el *ui.TextInputElement) {
+			el.Placeholder(passwordPlaceholder).OnChange(touch)
 		})
 	}).Description("凭据只保存在这台设备的系统安全存储中。")
 
@@ -351,78 +369,98 @@ func (a *app) webdavConfigFields(c *ui.Context, colors design.Colors, keys webda
 	if !fillDefaultDir {
 		dirDesc = "如另一台设备保留默认子目录 serval 可填 serval；若直接存在服务器根目录请留空。"
 	}
-	ui.Field(c, "远程根目录", func() {
-		c.Key(keys.subDir)
-		ui.TextInput(c, subDir).Placeholder(subDirPlaceholder)
+	ui.Field("远程根目录", func() {
+		ui.TextInput(subDir).Placeholder(subDirPlaceholder).OnChange(touch).Key(keys.subDir)
 	}).Description(dirDesc)
 }
 
-func (a *app) s3ConfigFields(c *ui.Context, colors design.Colors, keys s3FieldKeys,
-	vendor, lastVendor, lastEndpoint, region, bucket, accessID, secret *string, showSecret *bool,
-	endpoint, subDir *string, showGuide *bool, secretPlaceholder string,
+func (a *app) s3ConfigFields(keys s3FieldKeys,
+	vendor *ui.Signal[string], lastVendor, lastEndpoint *string,
+	region, bucket, accessID, secret *ui.Signal[string], showSecret *ui.Signal[bool],
+	endpoint, subDir *ui.Signal[string], showGuide *ui.Signal[bool], secretPlaceholder string, onDirty func(),
 ) {
-	if !slices.Contains(s3Vendors, *vendor) {
-		*vendor = "AWS S3"
-	}
-	ui.Field(c, "服务商", func() {
-		c.Key(keys.vendor)
-		ui.Select(c, vendor, s3Vendors)
-	})
-	meta := s3MetaFor(*vendor)
-	if *lastVendor != *vendor {
-		prevMeta := s3MetaFor(*lastVendor)
-		if *region == "" || *region == prevMeta.DefaultRegion {
-			*region = meta.DefaultRegion
+	touch := func() {
+		if onDirty != nil {
+			onDirty()
 		}
-		*lastVendor = *vendor
 	}
-	if *region == "" && meta.DefaultRegion != "" {
-		*region = meta.DefaultRegion
-	}
-	if *endpoint != *lastEndpoint {
-		prevInferred := inferS3Region(*vendor, *lastEndpoint)
-		if inferred := inferS3Region(*vendor, *endpoint); inferred != "" &&
-			(*region == "" || *region == meta.DefaultRegion || *region == prevInferred) {
-			*region = inferred
-		}
-		*lastEndpoint = *endpoint
-	}
-
-	a.syncGuideCard(c, colors, keys.vendor, meta.Summary, showGuide, meta.Steps, meta.Links)
-
-	ui.Field(c, "Endpoint 终端节点", func() {
-		c.Key(keys.endpoint)
-		ui.TextInput(c, endpoint).Placeholder(meta.EndpointPlaceholder)
-	}).Description(meta.EndpointHint)
-
-	ui.Field(c, "区域 (Region)", func() {
-		c.Key(keys.region)
-		ui.TextInput(c, region).Placeholder(meta.RegionPlaceholder)
-	})
-
-	ui.Field(c, "存储桶 (Bucket)", func() {
-		c.Key(keys.bucket)
-		ui.TextInput(c, bucket).Placeholder(meta.BucketPlaceholder)
-	})
-
-	ui.Field(c, "Access Key ID", func() {
-		c.Key(keys.accessID)
-		ui.TextInput(c, accessID).Placeholder(meta.AccessIDPlaceholder)
-	})
-
-	secretDesc := meta.SecretHint
-	if secretDesc == "" {
-		secretDesc = "密钥只保存在这台设备的系统安全存储中。"
-	}
-	ui.Field(c, "Secret Access Key", func() {
-		passwordInput(c, colors, keys.secret, "Secret Access Key", secret, showSecret, func(el ui.Element) {
-			el.Placeholder(secretPlaceholder)
+	ui.Field("服务商", func() {
+		ui.Select(vendor, s3Vendors).Key(keys.vendor).OnChange(func() {
+			curVendor := vendor.Peek()
+			meta := s3MetaFor(curVendor)
+			if *lastVendor != curVendor {
+				prevMeta := s3MetaFor(*lastVendor)
+				if region.Peek() == "" || region.Peek() == prevMeta.DefaultRegion {
+					region.Set(meta.DefaultRegion)
+				}
+				*lastVendor = curVendor
+			}
+			if region.Peek() == "" && meta.DefaultRegion != "" {
+				region.Set(meta.DefaultRegion)
+			}
+			touch()
 		})
-	}).Description(secretDesc)
+	})
 
-	ui.Field(c, "远程根目录", func() {
-		c.Key(keys.subDir)
-		ui.TextInput(c, subDir).Placeholder("默认 serval")
+	ui.DynamicOn(vendor.Get, func(curVendor string) {
+		meta := s3MetaFor(curVendor)
+		a.syncGuideCard(keys.vendor, meta.Summary, showGuide, meta.Steps, meta.Links)
+	})
+
+	ui.Field("Endpoint 终端节点", func() {
+		ui.TextInput(endpoint).
+			Placeholder(func() string { return s3MetaFor(vendor.Get()).EndpointPlaceholder }).
+			OnChange(func() {
+				curVendor := vendor.Peek()
+				curEndpoint := endpoint.Peek()
+				meta := s3MetaFor(curVendor)
+				if curEndpoint != *lastEndpoint {
+					prevInferred := inferS3Region(curVendor, *lastEndpoint)
+					if inferred := inferS3Region(curVendor, curEndpoint); inferred != "" &&
+						(region.Peek() == "" || region.Peek() == meta.DefaultRegion || region.Peek() == prevInferred) {
+						region.Set(inferred)
+					}
+					*lastEndpoint = curEndpoint
+				}
+				touch()
+			}).
+			Key(keys.endpoint)
+	}).Description(func() string { return s3MetaFor(vendor.Get()).EndpointHint })
+
+	ui.Field("区域 (Region)", func() {
+		ui.TextInput(region).
+			Placeholder(func() string { return s3MetaFor(vendor.Get()).RegionPlaceholder }).
+			OnChange(touch).
+			Key(keys.region)
+	})
+
+	ui.Field("存储桶 (Bucket)", func() {
+		ui.TextInput(bucket).
+			Placeholder(func() string { return s3MetaFor(vendor.Get()).BucketPlaceholder }).
+			OnChange(touch).
+			Key(keys.bucket)
+	})
+
+	ui.Field("Access Key ID", func() {
+		ui.TextInput(accessID).
+			Placeholder(func() string { return s3MetaFor(vendor.Get()).AccessIDPlaceholder }).
+			OnChange(touch).
+			Key(keys.accessID)
+	})
+
+	ui.Field("Secret Access Key", func() {
+		passwordInput(keys.secret, "Secret Access Key", secret, showSecret, func(el *ui.TextInputElement) {
+			el.Placeholder(secretPlaceholder).OnChange(touch)
+		})
+	}).Description(func() string {
+		if hint := s3MetaFor(vendor.Get()).SecretHint; hint != "" {
+			return hint
+		}
+		return "密钥只保存在这台设备的系统安全存储中。"
+	})
+
+	ui.Field("远程根目录", func() {
+		ui.TextInput(subDir).Placeholder("默认 serval").OnChange(touch).Key(keys.subDir)
 	}).Description("数据将保存在该目录下（例如 serval/vault.json），多设备恢复时请保持一致。")
 }
 
@@ -484,18 +522,18 @@ func probeSyncRemote(ctx context.Context, fileURL, user, password string) error 
 }
 
 func (d *syncDraft) buildS3FileURL() (string, error) {
-	bucket := strings.TrimSpace(d.s3Bucket)
+	bucket := strings.TrimSpace(d.s3Bucket.Peek())
 	if bucket == "" {
 		return "", errors.New("请填写存储桶 (Bucket)")
 	}
-	cleanSub := strings.Trim(strings.TrimSpace(d.syncSubDir), "/")
+	cleanSub := strings.Trim(strings.TrimSpace(d.syncSubDir.Peek()), "/")
 	key := "vault.json"
 	if cleanSub != "" {
 		key = cleanSub + "/vault.json"
 	}
 	return syncer.S3Target{
-		Endpoint: strings.TrimSpace(d.s3Endpoint),
-		Region:   strings.TrimSpace(d.s3Region),
+		Endpoint: strings.TrimSpace(d.s3Endpoint.Peek()),
+		Region:   strings.TrimSpace(d.s3Region.Peek()),
 		Bucket:   bucket,
 		Key:      key,
 	}.FormatURL(), nil
@@ -503,22 +541,22 @@ func (d *syncDraft) buildS3FileURL() (string, error) {
 
 // buildSyncURLFromDraft 根据草稿面板字段构建规范的同步地址及账号、密码。
 func (p *settingsPanel) buildDraftConfig() (fileURL string, user string, password string, err error) {
-	subDir := strings.TrimSpace(p.syncSubDir)
-	kind := strings.TrimSpace(p.syncKind)
-	if kind == "S3 兼容存储" || syncer.IsS3URL(p.syncURL) {
+	subDir := strings.TrimSpace(p.syncSubDir.Peek())
+	kind := strings.TrimSpace(p.syncKind.Peek())
+	if kind == "S3 兼容存储" || syncer.IsS3URL(p.syncURL.Peek()) {
 		fileURL, err = p.buildS3FileURL()
 		if err != nil {
 			return "", "", "", err
 		}
-		user = strings.TrimSpace(p.s3AccessID)
-		password = p.s3Secret
+		user = strings.TrimSpace(p.s3AccessID.Peek())
+		password = p.s3Secret.Peek()
 		return fileURL, user, password, nil
 	}
 
 	// WebDAV
-	server := strings.TrimSpace(p.webdavServer)
+	server := strings.TrimSpace(p.webdavServer.Peek())
 	if server == "" {
-		server = strings.TrimSpace(p.syncURL)
+		server = strings.TrimSpace(p.syncURL.Peek())
 	}
 	if server == "" {
 		return "", "", "", errors.New("请填写 WebDAV 服务器地址")
@@ -527,13 +565,13 @@ func (p *settingsPanel) buildDraftConfig() (fileURL string, user string, passwor
 	if err != nil {
 		return "", "", "", err
 	}
-	user = strings.TrimSpace(p.webdavUser)
+	user = strings.TrimSpace(p.webdavUser.Peek())
 	if user == "" {
-		user = strings.TrimSpace(p.syncUser)
+		user = strings.TrimSpace(p.syncUser.Peek())
 	}
-	password = p.webdavPassword
+	password = p.webdavPassword.Peek()
 	if password == "" {
-		password = p.syncPassword
+		password = p.syncPassword.Peek()
 	}
 	return fileURL, user, password, nil
 }
@@ -579,6 +617,7 @@ func (a *app) configureSyncWithMeta(rawURL, user, password string, enabled bool,
 	} else if !enabled {
 		a.stopSyncLoop()
 	}
+	a.emitSync()
 	return nil
 }
 
@@ -586,46 +625,47 @@ func (a *app) configureSyncWithMeta(rawURL, user, password string, enabled bool,
 // 地址会规范成 vault.json 的 URL。开启并且保险库未锁定、窗口已就绪时立刻同步一次。
 func (a *app) configureSync(rawURL, user, password string, enabled bool) error {
 	return a.configureSyncWithMeta(rawURL, user, password, enabled,
-		a.settingsPanel.syncKind, a.settingsPanel.syncVendor, a.settingsPanel.syncSubDir)
+		a.settingsPanel.syncKind.Peek(), a.settingsPanel.syncVendor.Peek(), a.settingsPanel.syncSubDir.Peek())
 }
 
 // saveSyncSettings 把设置页里的草稿写入本机。密码留空时不覆盖系统安全存储里已有的密码。
 // 已有数据的设备第一次开启同步时，先说明会按记录合并，不会整份覆盖。
 func (a *app) saveSyncSettings() {
 	p := &a.settingsPanel
-	p.probeMsg = ""
-	if p.syncOn && !a.local.SyncOn && a.vault != nil && !a.vault.Empty() && !p.allowMerge {
-		p.askSyncMerge = true
+	p.probeMsg.Set("")
+	syncOn := p.syncOn.Peek()
+	if syncOn && !a.local.SyncOn && a.vault != nil && !a.vault.Empty() && !p.allowMerge {
+		p.askSyncMerge.Set(true)
 		return
 	}
 	p.allowMerge = false
 
 	fileURL, user, password, err := p.buildDraftConfig()
-	if err != nil && p.syncOn {
-		p.err = err.Error()
+	if err != nil && syncOn {
+		p.err.Set(err.Error())
 		return
 	}
 	if err == nil {
-		p.syncURL = fileURL
-		p.syncUser = user
+		p.syncURL.Set(fileURL)
+		p.syncUser.Set(user)
 		if password != "" {
-			p.syncPassword = password
+			p.syncPassword.Set(password)
 		}
 	}
 
-	if err := a.configureSync(p.syncURL, p.syncUser, p.syncPassword, p.syncOn); err != nil {
-		p.err = err.Error()
+	if err := a.configureSync(p.syncURL.Peek(), p.syncUser.Peek(), p.syncPassword.Peek(), syncOn); err != nil {
+		p.err.Set(err.Error())
 		return
 	}
-	p.err = ""
-	p.syncPassword = ""
-	p.webdavPassword = ""
-	p.s3Secret = ""
-	p.showSyncPassword = false
-	p.showS3Secret = false
-	p.syncURL = a.local.SyncURL
-	p.syncUser = a.local.SyncUser
-	p.syncOn = a.local.SyncOn
+	p.err.Set("")
+	p.syncPassword.Set("")
+	p.webdavPassword.Set("")
+	p.s3Secret.Set("")
+	p.showSyncPassword.Set(false)
+	p.showS3Secret.Set(false)
+	p.syncURL.Set(a.local.SyncURL)
+	p.syncUser.Set(a.local.SyncUser)
+	p.syncOn.Set(a.local.SyncOn)
 	a.toast(ui.Toast{Title: "已保存同步设置"})
 }
 
@@ -633,7 +673,7 @@ func (a *app) saveSyncSettings() {
 // 若从关闭改为开启同步且本机保险库已有数据、尚未确认合并，仅保存服务器与凭据草稿而不跳过合并确认。
 func (a *app) commitSyncDraft() {
 	p := &a.settingsPanel
-	if p.askSyncMerge {
+	if p.askSyncMerge.Peek() {
 		return
 	}
 	fileURL, user, password, err := p.buildDraftConfig()
@@ -641,7 +681,7 @@ func (a *app) commitSyncDraft() {
 		return
 	}
 	user = strings.TrimSpace(user)
-	wantOn := p.syncOn
+	wantOn := p.syncOn.Peek()
 	if wantOn && !a.local.SyncOn && a.vault != nil && !a.vault.Empty() && !p.allowMerge {
 		wantOn = false
 	}
@@ -649,60 +689,60 @@ func (a *app) commitSyncDraft() {
 		user != a.local.SyncUser ||
 		password != "" ||
 		wantOn != a.local.SyncOn ||
-		(a.local.SyncVendor != "" && strings.TrimSpace(p.syncVendor) != a.local.SyncVendor) ||
-		(a.local.SyncKind != "" && strings.TrimSpace(p.syncKind) != a.local.SyncKind) ||
-		(a.local.SyncURL != "" && strings.TrimSpace(p.syncSubDir) != a.local.SyncSubDir)
+		(a.local.SyncVendor != "" && strings.TrimSpace(p.syncVendor.Peek()) != a.local.SyncVendor) ||
+		(a.local.SyncKind != "" && strings.TrimSpace(p.syncKind.Peek()) != a.local.SyncKind) ||
+		(a.local.SyncURL != "" && strings.TrimSpace(p.syncSubDir.Peek()) != a.local.SyncSubDir)
 	if !changed {
 		return
 	}
 	if err := a.configureSync(fileURL, user, password, wantOn); err != nil {
-		p.err = err.Error()
+		p.err.Set(err.Error())
 		return
 	}
-	p.syncURL = a.local.SyncURL
-	p.syncUser = a.local.SyncUser
-	p.syncOn = a.local.SyncOn
-	p.syncPassword = ""
-	p.webdavPassword = ""
-	p.s3Secret = ""
-	p.showSyncPassword = false
-	p.showS3Secret = false
+	p.syncURL.Set(a.local.SyncURL)
+	p.syncUser.Set(a.local.SyncUser)
+	p.syncOn.Set(a.local.SyncOn)
+	p.syncPassword.Set("")
+	p.webdavPassword.Set("")
+	p.s3Secret.Set("")
+	p.showSyncPassword.Set(false)
+	p.showS3Secret.Set(false)
 }
 
 // testSyncFromPanel 用当前草稿试一次连接，不保存、不上传。密码留空时用已保存的密码。
 func (a *app) testSyncFromPanel() {
 	p := &a.settingsPanel
-	if p.probeBusy {
+	if p.probeBusy.Peek() {
 		return
 	}
 	fileURL, user, password, err := p.buildDraftConfig()
 	if err != nil {
 		// 回退兼容老字段
-		rawURL := strings.TrimSpace(p.syncURL)
+		rawURL := strings.TrimSpace(p.syncURL.Peek())
 		if rawURL != "" {
 			fileURL, err = normalizeSyncURL(rawURL)
-			user = strings.TrimSpace(p.syncUser)
-			password = p.syncPassword
+			user = strings.TrimSpace(p.syncUser.Peek())
+			password = p.syncPassword.Peek()
 		}
 	}
 	if err != nil {
-		p.probeOK = false
-		p.probeMsg = err.Error()
-		p.err = ""
+		p.probeOK.Set(false)
+		p.probeMsg.Set(err.Error())
+		p.err.Set("")
 		return
 	}
 	if password == "" {
 		password = a.syncPassword()
 	}
 	if a.post == nil {
-		p.probeOK = false
-		p.probeMsg = "窗口还没准备好，稍后再试。"
+		p.probeOK.Set(false)
+		p.probeMsg.Set("窗口还没准备好，稍后再试。")
 		return
 	}
-	p.probeBusy = true
-	p.probeOK = false
-	p.probeMsg = ""
-	p.err = ""
+	p.probeBusy.Set(true)
+	p.probeOK.Set(false)
+	p.probeMsg.Set("")
+	p.err.Set("")
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -713,12 +753,12 @@ func (a *app) testSyncFromPanel() {
 			msg = syncUserMessage(err)
 		}
 		a.post(func() {
-			if !a.settingsPanel.open {
+			if !a.settingsPanel.open.Peek() {
 				return
 			}
-			a.settingsPanel.probeBusy = false
-			a.settingsPanel.probeOK = ok
-			a.settingsPanel.probeMsg = msg
+			a.settingsPanel.probeBusy.Set(false)
+			a.settingsPanel.probeOK.Set(ok)
+			a.settingsPanel.probeMsg.Set(msg)
 		})
 	}()
 }
@@ -728,115 +768,167 @@ func formatSyncTime(t time.Time) string {
 }
 
 func (a *app) openRestore() {
-	a.settingsPanel = settingsPanel{}
-	a.restore = restorePanel{
-		open:  true,
-		fresh: true,
-		syncDraft: syncDraft{
-			syncKind:     "WebDAV",
-			syncVendor:   "自定义",
-			lastS3Vendor: "AWS S3",
-			s3Region:     "us-east-1",
-		},
-	}
+	a.settingsPanel.reset()
+	a.restore.reset()
+	a.restore.syncKind.Set("WebDAV")
+	a.restore.syncVendor.Set("自定义")
+	a.restore.lastS3Vendor = "AWS S3"
+	a.restore.s3Region.Set("us-east-1")
+	a.restore.open.Set(true)
 }
 
 // restoreDialog 让空设备下载已有的保险库，再用原来的主密码解锁。
-func (a *app) restoreDialog(c *ui.Context, colors design.Colors) {
+func (a *app) restoreDialog() {
+	c := ui.Current()
 	p := &a.restore
-	if !p.open || a.setup.open {
-		return
+	size := c.Size()
+	maxH := func() float32 {
+		if h := size.Get().Height; h > 0 {
+			return max(h-240, 220)
+		}
+		return 360
 	}
-	if p.syncKind == "" {
-		p.syncKind = "WebDAV"
-	}
-	_, windowHeight := c.Size()
-	sheet(c, colors, &p.open, &p.fresh, 520, 22, func() {
-		ui.Column(c).Gap(12).Children(func() {
-			ui.Text(c, "恢复保险库").FontSize(design.TextHeading).FontWeight(600)
-			ui.Text(c, "选择你在原设备使用的同步服务；下载后输入原来的主密码即可解锁全部主机与密钥。").
-				FontSize(design.TextSmall).TextColor(c.Theme().TextMuted)
-			ui.Field(c, "同步方式", func() {
-				c.Key("restoreKind")
-				ui.Select(c, &p.syncKind, syncKindOptions)
-			})
-			ui.Scroll(c.Key("restoreScroll")).MaxHeight(max(windowHeight-240, 220)).Children(func() {
-				ui.Column(c).Gap(10).Children(func() {
-					if p.syncKind == "S3 兼容存储" {
-						if p.syncSubDir == "" && p.lastS3Vendor == "AWS S3" && p.s3Bucket == "" && p.s3Endpoint == "" {
-							p.syncSubDir = "serval"
-						}
-						a.s3ConfigFields(c, colors, s3FieldKeys{
-							vendor:   "restoreS3Vendor",
-							region:   "restoreS3Region",
-							bucket:   "restoreS3Bucket",
-							accessID: "restoreS3AccessID",
-							secret:   "restoreS3Secret",
-							endpoint: "restoreS3Endpoint",
-							subDir:   "restoreS3SubDir",
-						}, &p.syncVendor, &p.lastS3Vendor, &p.lastS3Endpoint,
-							&p.s3Region, &p.s3Bucket, &p.user, &p.password, &p.showPassword, &p.s3Endpoint, &p.syncSubDir,
-							&p.showSyncGuide, "输入 Secret Access Key")
-					} else {
-						a.webdavConfigFields(c, colors, webdavFieldKeys{
-							vendor:   "restoreWebdavVendor",
-							server:   "restoreURL",
-							user:     "restoreUser",
-							password: "restorePassword",
-							subDir:   "restoreSubDir",
-						}, &p.syncVendor, &p.url, &p.user, &p.password, &p.showPassword, &p.syncSubDir,
-							&p.showSyncGuide, "输入同步密码（坚果云填第三方应用密码）", "通常为 serval，若直接存在根目录可留空", false)
-					}
-				})
-			})
-			if p.err != "" {
-				ui.Text(c.Key("restoreError"), p.err).FontSize(design.TextSmall).TextColor(colors.Danger).Selectable()
+	ui.Watch(p.open.Get, func(cur, prev bool) {
+		if prev && !cur {
+			if p.busy.Peek() {
+				p.open.Set(true)
+				return
 			}
-			ui.Row(c).Justify(ui.End).Gap(8).Children(func() {
-				ui.Button(c.Key("restoreCancel"), "取消").Disabled(p.busy).OnClick(func() {
-					a.restore = restorePanel{}
+			p.reset()
+		}
+	})
+	ui.Show(func() bool { return !a.setup.open.Get() }, func() {
+		showSheetBase(p.open, []style.Attr{style.Width(520), style.Padding(22)}, func() {
+			ui.Column().Style(style.Gap(12)).Children(func() {
+				ui.Text("恢复保险库").Style(style.FontSize(design.TextHeading), style.FontWeight(600))
+				ui.Text("选择你在原设备使用的同步服务；下载后输入原来的主密码即可解锁全部主机与密钥。").
+					Style(style.FontSize(design.TextSmall), style.TextColor(style.Palette.TextMuted))
+				ui.Field("同步方式", func() {
+					ui.Select(p.syncKind, syncKindOptions).Key("restoreKind").OnChange(func() {
+						if p.syncKind.Peek() == "S3 兼容存储" && p.syncSubDir.Peek() == "" && p.lastS3Vendor == "AWS S3" && p.s3Bucket.Peek() == "" && p.s3Endpoint.Peek() == "" {
+							p.syncSubDir.Set("serval")
+						}
+					})
 				})
-				label := "开始恢复"
-				if p.busy {
-					label = "正在恢复…"
-				}
-				ui.PrimaryButton(c.Key("restoreSubmit"), label).Disabled(p.busy).OnClick(a.submitRestore)
+				ui.ScrollView().Key("restoreScroll").Style(style.MaxHeight(maxH)).Children(func() {
+					ui.Column().Style(style.Gap(10)).Children(func() {
+						ui.DynamicOn(func() bool { return p.syncKind.Get() == "S3 兼容存储" }, func(isS3 bool) {
+							if isS3 {
+								a.s3ConfigFields(s3FieldKeys{
+									vendor:   "restoreS3Vendor",
+									region:   "restoreS3Region",
+									bucket:   "restoreS3Bucket",
+									accessID: "restoreS3AccessID",
+									secret:   "restoreS3Secret",
+									endpoint: "restoreS3Endpoint",
+									subDir:   "restoreS3SubDir",
+								}, p.syncVendor, &p.lastS3Vendor, &p.lastS3Endpoint,
+									p.s3Region, p.s3Bucket, p.user, p.password, p.showPassword, p.s3Endpoint, p.syncSubDir,
+									p.showSyncGuide, "输入 Secret Access Key", nil)
+							} else {
+								a.webdavConfigFields(webdavFieldKeys{
+									vendor:   "restoreWebdavVendor",
+									server:   "restoreURL",
+									user:     "restoreUser",
+									password: "restorePassword",
+									subDir:   "restoreSubDir",
+								}, p.syncVendor, p.url, p.user, p.password, p.showPassword, p.syncSubDir,
+									p.showSyncGuide, "输入同步密码（坚果云填第三方应用密码）", "通常为 serval，若直接存在根目录可留空", false, nil)
+							}
+						})
+					})
+				})
+				ui.Show(func() bool { return p.err.Get() != "" }, func() {
+					ui.Text(p.err).Key("restoreError").Style(style.FontSize(design.TextSmall), style.TextColor(design.ColorDanger)).Selectable()
+				})
+				ui.Row().Style(style.Justify(style.End), style.Gap(8)).Children(func() {
+					ui.Button("取消").Key("restoreCancel").Disabled(p.busy).OnClick(func() {
+						p.reset()
+					})
+					ui.PrimaryButton(func() string {
+						if p.busy.Get() {
+							return "正在恢复…"
+						}
+						return "开始恢复"
+					}).Key("restoreSubmit").Disabled(p.busy).OnClick(a.submitRestore)
+				})
 			})
 		})
 	})
-	if !p.open {
-		a.restore = restorePanel{}
-	}
 }
 
 // syncMergeDialog 在已有数据的设备开启同步前说明合并规则。默认按钮是取消。
-func (a *app) syncMergeDialog(c *ui.Context) {
+func (a *app) syncMergeDialog() {
 	p := &a.settingsPanel
-	if !p.askSyncMerge {
-		return
-	}
-	choice := ui.AlertDialog(c, &p.askSyncMerge, "与已有数据合并？",
-		"这台设备上已经有数据。同步会按记录合并，不会用一边覆盖另一边。",
-		"合并并同步", "取消")
-	if choice == 0 {
-		p.allowMerge = true
-		a.saveSyncSettings()
-	}
+	ui.DynamicOn(p.askSyncMerge.Get, func(asking bool) {
+		if !asking {
+			return
+		}
+		open := ui.NewSignal(true)
+		handled := false
+		dismiss := func() {
+			if handled {
+				return
+			}
+			handled = true
+			p.askSyncMerge.Set(false)
+		}
+		ui.Watch(open.Get, func(cur, prev bool) {
+			if prev && !cur {
+				dismiss()
+			}
+		})
+		ui.AlertDialog(open, "与已有数据合并？",
+			"这台设备上已经有数据。同步会按记录合并，不会用一边覆盖另一边。",
+			ui.AlertButton{Label: "合并并同步", OnClick: func() {
+				if handled {
+					return
+				}
+				handled = true
+				p.askSyncMerge.Set(false)
+				p.allowMerge = true
+				a.saveSyncSettings()
+			}},
+			ui.AlertButton{Label: "取消", OnClick: dismiss},
+		)
+	})
 }
 
 // syncOverwriteDialog 在远端是另一个保险库时询问是否覆盖。默认按钮是取消。
-func (a *app) syncOverwriteDialog(c *ui.Context) {
-	if !a.syncOverwriteAsk {
-		return
-	}
-	choice := ui.AlertDialogWith(c, &a.syncOverwriteAsk, "用本机数据覆盖远端？",
-		"远端已存在属于另一个保险库的文件（可能是历史测试遗留数据）。覆盖后远端历史文件将被替换为当前设备的数据。",
-		ui.AlertButton{Label: "覆盖远端", Destructive: true},
-		ui.AlertButton{Label: "取消"},
-	)
-	if choice == 0 {
-		a.overwriteRemote()
-	}
+func (a *app) syncOverwriteDialog() {
+	ui.DynamicOn(a.syncOverwriteAskSig.Get, func(asking bool) {
+		if !asking {
+			return
+		}
+		open := ui.NewSignal(true)
+		handled := false
+		dismiss := func() {
+			if handled {
+				return
+			}
+			handled = true
+			a.syncOverwriteAsk = false
+			a.emitSync()
+		}
+		ui.Watch(open.Get, func(cur, prev bool) {
+			if prev && !cur {
+				dismiss()
+			}
+		})
+		ui.AlertDialog(open, "用本机数据覆盖远端？",
+			"远端已存在属于另一个保险库的文件（可能是历史测试遗留数据）。覆盖后远端历史文件将被替换为当前设备的数据。",
+			ui.AlertButton{Label: "覆盖远端", Destructive: true, OnClick: func() {
+				if handled {
+					return
+				}
+				handled = true
+				a.syncOverwriteAsk = false
+				a.emitSync()
+				a.overwriteRemote()
+			}},
+			ui.AlertButton{Label: "取消", OnClick: dismiss},
+		)
+	})
 }
 
 // overwriteRemote 用当前本地的保险库强制覆盖远端。
@@ -850,6 +942,7 @@ func (a *app) overwriteRemote() {
 	a.syncing = true
 	a.syncErr = ""
 	a.syncDifferentVault = false
+	a.emitSync()
 	go func() {
 		ctx, cancel := context.WithTimeout(vctx, 45*time.Second)
 		defer cancel()
@@ -858,6 +951,7 @@ func (a *app) overwriteRemote() {
 			a.post(func() {
 				a.syncing = false
 				a.syncErr = syncUserMessage(err)
+				a.emitSync()
 			})
 			return
 		}
@@ -866,6 +960,7 @@ func (a *app) overwriteRemote() {
 			a.post(func() {
 				a.syncing = false
 				a.syncErr = err.Error()
+				a.emitSync()
 			})
 			return
 		}
@@ -874,6 +969,7 @@ func (a *app) overwriteRemote() {
 		a.post(func() {
 			a.syncing = false
 			if !a.vaultOpen() || a.vault != v {
+				a.emitSync()
 				return
 			}
 			if err != nil {
@@ -886,21 +982,22 @@ func (a *app) overwriteRemote() {
 				a.reload()
 				a.toast(ui.Toast{Title: "已用本机覆盖远端"})
 			}
+			a.emitSync()
 		})
 	}()
 }
 
 func (p *restorePanel) buildRestoreTarget() (fileURL, fallbackURL, kind, vendor, subDir string, err error) {
-	rawURL := strings.TrimSpace(p.url)
-	subDir = strings.TrimSpace(p.syncSubDir)
-	kind = strings.TrimSpace(p.syncKind)
+	rawURL := strings.TrimSpace(p.url.Peek())
+	subDir = strings.TrimSpace(p.syncSubDir.Peek())
+	kind = strings.TrimSpace(p.syncKind.Peek())
 	if kind == "" {
 		kind = "WebDAV"
 	}
-	vendor = strings.TrimSpace(p.syncVendor)
+	vendor = strings.TrimSpace(p.syncVendor.Peek())
 
 	// 兼容直接在 url 填入 s3://... 的快捷恢复或测试场景
-	if syncer.IsS3URL(rawURL) && strings.TrimSpace(p.s3Bucket) == "" {
+	if syncer.IsS3URL(rawURL) && strings.TrimSpace(p.s3Bucket.Peek()) == "" {
 		fileURL, err = normalizeSyncURL(rawURL)
 		if err != nil {
 			return "", "", "", "", "", err
@@ -917,7 +1014,7 @@ func (p *restorePanel) buildRestoreTarget() (fileURL, fallbackURL, kind, vendor,
 	}
 
 	if kind == "S3 兼容存储" {
-		bucket := strings.TrimSpace(p.s3Bucket)
+		bucket := strings.TrimSpace(p.s3Bucket.Peek())
 		if bucket == "" {
 			return "", "", "", "", "", errors.New("请填写存储桶 (Bucket)")
 		}
@@ -926,16 +1023,16 @@ func (p *restorePanel) buildRestoreTarget() (fileURL, fallbackURL, kind, vendor,
 		if cleanSub != "" {
 			key = cleanSub + "/vault.json"
 		}
-		reg := strings.TrimSpace(p.s3Region)
+		reg := strings.TrimSpace(p.s3Region.Peek())
 		if reg == "" {
-			if inferred := inferS3Region(vendor, p.s3Endpoint); inferred != "" {
+			if inferred := inferS3Region(vendor, p.s3Endpoint.Peek()); inferred != "" {
 				reg = inferred
 			} else {
 				reg = s3MetaFor(vendor).DefaultRegion
 			}
 		}
 		target := syncer.S3Target{
-			Endpoint: strings.TrimSpace(p.s3Endpoint),
+			Endpoint: strings.TrimSpace(p.s3Endpoint.Peek()),
 			Region:   reg,
 			Bucket:   bucket,
 			Key:      key,
@@ -973,25 +1070,25 @@ func (p *restorePanel) buildRestoreTarget() (fileURL, fallbackURL, kind, vendor,
 // submitRestore 下载远端保险库。本地是空的才整份换上；已有数据时拒绝覆盖。
 func (a *app) submitRestore() {
 	p := &a.restore
-	if p.busy {
+	if p.busy.Peek() {
 		return
 	}
 	fileURL, fallbackURL, kind, vendor, subDir, err := p.buildRestoreTarget()
 	if err != nil {
-		p.err = err.Error()
+		p.err.Set(err.Error())
 		return
 	}
 	if a.vault == nil || !a.vault.Empty() {
-		p.err = "这台设备已有数据，不能整份替换。请在设置的“同步”里开启同步，两边会按记录合并。"
+		p.err.Set("这台设备已有数据，不能整份替换。请在设置的“同步”里开启同步，两边会按记录合并。")
 		return
 	}
 	if a.post == nil {
-		p.err = "窗口还没准备好，稍后再试。"
+		p.err.Set("窗口还没准备好，稍后再试。")
 		return
 	}
-	user, password := strings.TrimSpace(p.user), p.password
-	p.busy = true
-	p.err = ""
+	user, password := strings.TrimSpace(p.user.Peek()), p.password.Peek()
+	p.busy.Set(true)
+	p.err.Set("")
 	v := a.vault
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
@@ -1001,9 +1098,9 @@ func (a *app) submitRestore() {
 		remote, err := newSyncRemote(fileURL, user, password)
 		if err != nil {
 			a.post(func() {
-				if a.vault == v && p.open {
-					p.busy = false
-					p.err = err.Error()
+				if a.vault == v && p.open.Peek() {
+					p.busy.Set(false)
+					p.err.Set(err.Error())
 				}
 			})
 			return
@@ -1031,30 +1128,33 @@ func (a *app) submitRestore() {
 		}
 		a.post(func() {
 			p := &a.restore
-			p.busy = false
-			if a.vault != v || !p.open {
+			p.busy.Set(false)
+			if a.vault != v || !p.open.Peek() {
 				return
 			}
 			if err != nil {
 				if errors.Is(err, syncer.ErrNotFound) {
-					p.err = "远端还没有保险库。如果这是第一台设备，请在设置里开启同步，把本机数据传上去。"
+					p.err.Set("远端还没有保险库。如果这是第一台设备，请在设置里开启同步，把本机数据传上去。")
 					return
 				}
-				p.err = syncUserMessage(err)
+				p.err.Set(syncUserMessage(err))
 				return
 			}
 			if err := v.Adopt(body); err != nil {
-				p.err = err.Error()
+				p.err.Set(err.Error())
 				return
 			}
 			if err := a.configureSyncWithMeta(usedURL, user, password, true, kind, vendor, usedSubDir); err != nil {
-				p.err = err.Error()
+				p.err.Set(err.Error())
 				return
 			}
-			a.restore = restorePanel{}
+			a.restore.reset()
 			a.hosts, a.keys, a.proxies = nil, nil, nil
 			a.settings = settings{}
+			a.emitVaultData()
 			if a.vault.State() == vault.Locked {
+				a.unlock.reset(a.deviceAvailable())
+				a.vaultLocked.Set(true)
 				a.toast(ui.Toast{Title: "已下载保险库", Description: "输入原来的主密码即可解锁。"})
 				return
 			}
@@ -1245,6 +1345,7 @@ func (a *app) syncNow(manual bool) {
 		return
 	}
 	a.syncing = true
+	a.emitSync()
 	fileURL, user, pass := a.local.SyncURL, a.local.SyncUser, a.syncPassword()
 	syncAI := a.local.SyncAIChats
 	v := a.vault
@@ -1273,6 +1374,7 @@ func (a *app) syncNow(manual bool) {
 		a.post(func() {
 			a.syncing = false
 			if !a.vaultOpen() || a.vault != v {
+				a.emitSync()
 				return
 			}
 			if err != nil {
@@ -1300,6 +1402,7 @@ func (a *app) syncNow(manual bool) {
 					}
 				}
 			}
+			a.emitSync()
 			if a.syncAgain {
 				againManual := a.syncManual
 				a.syncAgain, a.syncManual = false, false

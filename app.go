@@ -3621,8 +3621,8 @@ func (a *app) switchAIProviderModel(providerID, modelName string) error {
 		if err := a.saveSettings(next); err != nil {
 			return err
 		}
-		if a.settingsPanel.open && a.settingsPanel.editingProfileID == norm.ID {
-			a.settingsPanel.aiModel = modelName
+		if a.settingsPanel.open.Peek() && a.settingsPanel.editingProfileID.Peek() == norm.ID {
+			a.settingsPanel.aiModel.Set(modelName)
 		}
 		a.isolateConversationOnProviderChange(oldProviderID, norm.ID)
 		return nil
@@ -3634,8 +3634,8 @@ func (a *app) switchAIProviderModel(providerID, modelName string) error {
 		if err := a.saveSettings(next); err != nil {
 			return err
 		}
-		if a.settingsPanel.open {
-			a.settingsPanel.aiModel = modelName
+		if a.settingsPanel.open.Peek() {
+			a.settingsPanel.aiModel.Set(modelName)
 		}
 	}
 	return nil
@@ -3674,7 +3674,7 @@ func (a *app) configuredAIProfiles() []aiProfile {
 func (a *app) openAISettings() {
 	a.openSettings()
 	a.settingsPanel.tab.Set(settingsTabAI)
-	if a.settingsPanel.editingProfileID != "" && len(a.settingsPanel.aiModels.Peek()) == 0 {
+	if a.settingsPanel.editingProfileID.Peek() != "" && len(a.settingsPanel.aiModels.Peek()) == 0 {
 		a.fetchAIModels(false)
 	}
 }

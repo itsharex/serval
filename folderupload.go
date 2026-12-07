@@ -53,6 +53,7 @@ func (a *app) planFolderUploadOwned(t *tab, localRoot, remoteParent string, owne
 	name := filepath.Base(localRoot)
 	loginUser := strings.TrimSpace(t.host.User)
 	t.scanningFolders++
+	t.emitFilesState()
 	go func() {
 		plan, err := scanFolder(localRoot)
 		if err == nil {
@@ -64,6 +65,7 @@ func (a *app) planFolderUploadOwned(t *tab, localRoot, remoteParent string, owne
 		a.post(func() {
 			if t.scanningFolders > 0 {
 				t.scanningFolders--
+				t.emitFilesState()
 			}
 			if !slices.Contains(a.tabs, t) {
 				return
@@ -84,6 +86,7 @@ func (a *app) planFolderUploadOwned(t *tab, localRoot, remoteParent string, owne
 			}
 			if len(plan.conflicts) > 0 {
 				a.pendingFolders = append(a.pendingFolders, plan)
+				a.emitPendingFolders()
 				return
 			}
 			a.runFolderUpload(plan, false)
@@ -174,50 +177,66 @@ func (plan *folderPlan) checkRemote(files *sshconn.Files) error {
 }
 
 // folderConflictDialog 询问远端已有同名文件时怎么办。默认按钮是“取消”。
-func (a *app) folderConflictDialog(c *ui.Context) {
-	if len(a.pendingFolders) == 0 {
-		return
-	}
-	plan := a.pendingFolders[0]
-	var names []string
-	for _, f := range plan.files {
-		if plan.conflicts[f.rel] {
-			names = append(names, f.rel)
-			if len(names) == 3 {
-				break
+func (a *app) folderConflictDialog() {
+	ui.DynamicOn(a.pendingFoldersHead.Get, func(plan *folderPlan) {
+		if plan == nil {
+			return
+		}
+		var names []string
+		for _, f := range plan.files {
+			if plan.conflicts[f.rel] {
+				names = append(names, f.rel)
+				if len(names) == 3 {
+					break
+				}
 			}
 		}
-	}
-	list := strings.Join(names, locales.FileListSeparator())
-	if len(plan.conflicts) > len(names) {
-		list += locales.FolderConflictEtc()
-	}
-	body := locales.FolderConflictsBody(plan.remoteRoot, list)
-	if len(a.pendingFolders) > 1 {
-		body = fmt.Sprintf("%s\n\n还有 %d 个文件夹待确认。", body, len(a.pendingFolders)-1)
-	}
-	open := true
-	choice := ui.AlertDialogWith(c, &open, locales.FolderConflictsTitle(plan.name, len(plan.conflicts)),
-		body,
-		ui.AlertButton{Label: locales.FolderReplaceAll(), Destructive: true},
-		ui.AlertButton{Label: locales.FolderSkipAll()},
-		ui.AlertButton{Label: locales.Cancel()},
-	)
-	if choice == -1 && open {
-		return
-	}
-	a.pendingFolders = a.pendingFolders[1:]
-	if !slices.Contains(a.tabs, plan.tab) {
-		return
-	}
-	switch choice {
-	case 0:
-		a.runFolderUpload(plan, false)
-	case 1:
-		a.runFolderUpload(plan, true)
-	default:
-		a.maybeScheduleHideFloatingQueue(plan.tab)
-	}
+		list := strings.Join(names, locales.FileListSeparator())
+		if len(plan.conflicts) > len(names) {
+			list += locales.FolderConflictEtc()
+		}
+		body := locales.FolderConflictsBody(plan.remoteRoot, list)
+		if n := len(a.pendingFolders); n > 1 {
+			body = fmt.Sprintf("%s\n\n还有 %d 个文件夹待确认。", body, n-1)
+		}
+		open := ui.NewSignal(true)
+		handled := false
+		pop := func() bool {
+			if handled {
+				return false
+			}
+			handled = true
+			if len(a.pendingFolders) > 0 && a.pendingFolders[0] == plan {
+				a.pendingFolders = a.pendingFolders[1:]
+				a.emitPendingFolders()
+			}
+			return slices.Contains(a.tabs, plan.tab)
+		}
+		cancel := func() {
+			if pop() {
+				a.maybeScheduleHideFloatingQueue(plan.tab)
+			}
+		}
+		ui.Watch(open.Get, func(cur, prev bool) {
+			if prev && !cur {
+				cancel()
+			}
+		})
+		ui.AlertDialog(open, locales.FolderConflictsTitle(plan.name, len(plan.conflicts)),
+			body,
+			ui.AlertButton{Label: locales.FolderReplaceAll(), Destructive: true, OnClick: func() {
+				if pop() {
+					a.runFolderUpload(plan, false)
+				}
+			}},
+			ui.AlertButton{Label: locales.FolderSkipAll(), OnClick: func() {
+				if pop() {
+					a.runFolderUpload(plan, true)
+				}
+			}},
+			ui.AlertButton{Label: locales.Cancel(), OnClick: cancel},
+		)
+	})
 }
 
 // runFolderUpload 在后台按计划上传，传输队列里显示成一行，进度按字节和文件数汇总。
@@ -242,14 +261,16 @@ func (a *app) runFolderUpload(plan *folderPlan, skipExisting bool) {
 	tr.total.Store(total)
 	tr.filesTotal.Store(int64(len(todo)))
 	t.transfers = append(t.transfers, tr)
+	t.emitTransfers()
 	a.noteTransferStarted(t)
 	files := t.files
 	loginUser := strings.TrimSpace(t.host.User)
 	go func() {
-		chownErr, err := a.uploadFolderFiles(ctx, files, plan, todo, tr)
+		chownErr, err := a.uploadFolderFiles(ctx, t, files, plan, todo, tr)
 		a.post(func() {
 			defer cancel()
 			tr.done.Store(true)
+			t.emitTransfers()
 			done := tr.filesDone.Load()
 			switch {
 			case ctx.Err() != nil:
@@ -289,7 +310,7 @@ func (a *app) runFolderUpload(plan *folderPlan, skipExisting bool) {
 }
 
 // uploadFolderFiles 建好目录后逐个上传文件。任何一个失败就停止并报告，不跳过错误继续传。
-func (a *app) uploadFolderFiles(ctx context.Context, files *sshconn.Files, plan *folderPlan, todo []folderFile, tr *fileTransfer) (chownErr, err error) {
+func (a *app) uploadFolderFiles(ctx context.Context, t *tab, files *sshconn.Files, plan *folderPlan, todo []folderFile, tr *fileTransfer) (chownErr, err error) {
 	if cErr, mkErr := files.MkdirAllOwned(plan.remoteRoot, plan.owner); mkErr != nil {
 		return cErr, mkErr
 	} else if cErr != nil && chownErr == nil {
@@ -320,7 +341,7 @@ func (a *app) uploadFolderFiles(ctx context.Context, files *sshconn.Files, plan 
 				tr.speed.Store((sent - lastBytes) * int64(time.Second) / int64(dur))
 				lastBytes, lastTime = sent, time.Now()
 			}
-			a.wakeUI(&lastWake, 100*time.Millisecond)
+			a.wakeUI(&lastWake, 100*time.Millisecond, t.emitTransfers)
 		})
 		if cErr != nil && chownErr == nil {
 			chownErr = cErr
@@ -337,7 +358,7 @@ func (a *app) uploadFolderFiles(ctx context.Context, files *sshconn.Files, plan 
 		finished += f.size
 		tr.transferred.Store(finished)
 		tr.filesDone.Add(1)
-		a.wakeUI(&lastWake, 100*time.Millisecond)
+		a.wakeUI(&lastWake, 100*time.Millisecond, t.emitTransfers)
 	}
 	return chownErr, nil
 }
