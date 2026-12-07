@@ -113,6 +113,7 @@ func (a *app) unlockedView() {
 	a.paletteDialog()
 	a.broadcastDialog()
 	a.updateDialog()
+	a.aiDialogs()
 }
 
 // backdrop 给窗口铺上底色渐变。开启毛玻璃时渐变略透明，让桌面的颜色微微透出来，
@@ -166,7 +167,12 @@ func (a *app) hasModalOpenState(track bool) bool {
 		readBool(a.update.sheetOpen) ||
 		readBool(a.askingLock) ||
 		readBool(a.syncOverwriteAskSig) ||
-		readBool(a.askConflictsSig) {
+		readBool(a.askConflictsSig) ||
+		readBool(a.ai.confirmDanger) ||
+		readBool(a.ai.rollbackOpen) ||
+		readBool(a.ai.fullOutputOpen) ||
+		readBool(a.ai.diffModalOpen) ||
+		readBool(a.ai.auditOpen) {
 		return true
 	}
 	if track {
@@ -758,75 +764,28 @@ func (a *app) sidebar() {
 
 func (a *app) sidebarResizeHandle() {
 	// 放在侧栏最右侧 6px 范围内，紧邻内容区左缘而不伸进内容区，避免后续列遮挡命中区域。
-	held := ui.NewSignal(false)
-	var dragStartX float32
-	var dragStartW float32
-	saveWidth := func() {
-		if a.devicePath != "" {
-			next := a.local
-			next.SidebarWidth = a.sidebarWidth.Peek()
-			_ = a.saveLocal(next)
-		}
-	}
-	ui.Row().Key("sidebarResize").
-		Group().
-		Style(
-			style.Width(6), style.NoShrink(true),
-			style.Margin(0, 0, 0, -6),
-			style.Justify(style.End), style.Align(style.Stretch),
-			style.Cursor(style.CursorResizeEW),
-		).
-		Focusable().
-		Label("调整侧栏宽度").
-		OnPointer(func(ev ui.PointerEvent) {
-			switch ev.Kind {
-			case ui.PointerPress:
-				if ev.Button != 0 {
-					return
-				}
-				if ev.Clicks >= 2 {
-					a.sidebarWidth.Set(240)
-					saveWidth()
-					return
-				}
-				held.Set(true)
-				dragStartX = ev.Window.X
-				dragStartW = a.effectiveSidebarWidth()
-			case ui.PointerMove:
-				if !held.Peek() {
-					return
-				}
-				dx := ev.Window.X - dragStartX
-				a.sidebarWidth.Set(min(max(dragStartW+dx, 200), 360))
-			case ui.PointerRelease, ui.PointerCancel:
-				if held.Peek() {
-					held.Set(false)
-					saveWidth()
-				}
+	verticalResizeHandle(resizeHandleConfig{
+		key:          "sidebarResize",
+		label:        "调整侧栏宽度",
+		width:        6,
+		margin:       style.Margin(0, 0, 0, -6),
+		justify:      style.End,
+		lineWidth:    1.5,
+		lineMarginV:  12,
+		defaultWidth: 240,
+		minWidth:     200,
+		maxWidth:     func() float32 { return 360 },
+		step:         16,
+		getWidth:     a.effectiveSidebarWidth,
+		setWidth:     func(w float32) { a.sidebarWidth.Set(w) },
+		onCommit: func() {
+			if a.devicePath != "" {
+				next := a.local
+				next.SidebarWidth = a.sidebarWidth.Peek()
+				_ = a.saveLocal(next)
 			}
-		}).
-		OnShortcut(0, ui.KeyRight, func() {
-			a.sidebarWidth.Set(min(a.effectiveSidebarWidth()+16, 360))
-			saveWidth()
-		}).
-		OnShortcut(0, ui.KeyLeft, func() {
-			a.sidebarWidth.Set(max(a.effectiveSidebarWidth()-16, 200))
-			saveWidth()
-		}).
-		Children(func() {
-			ui.Box().Style(
-				style.Width(1.5),
-				style.Margin(12, 0),
-				style.Background(style.Palette.Accent),
-				style.Opacity(func() float32 {
-					if held.Get() {
-						return 1
-					}
-					return 0
-				}),
-				style.GroupHover(style.Opacity(1)),
-			)
-		})
+		},
+	})
 }
 
 func noticeBanner(key, dismissKey, dismissLabel string, message *ui.Signal[string], dismiss func()) {
@@ -2042,7 +2001,7 @@ func (a *app) paneView(t *tab) {
 			var dragStartPtr, dragStartPct float32
 
 			gripKey := fmt.Sprintf("paneSplit:%d", s.id)
-			grip := ui.Row().Key(gripKey)
+			var grip ui.Element
 			if s.vertical {
 				grip = ui.Column().Key(gripKey)
 				grip.Style(
@@ -2057,6 +2016,7 @@ func (a *app) paneView(t *tab) {
 					style.Cursor(style.CursorResizeNS),
 				)
 			} else {
+				grip = ui.Row().Key(gripKey)
 				grip.Style(
 					style.Position(style.Absolute),
 					style.Left(func() style.Length { return style.Percent(sRect.Get().x) }),
@@ -2546,78 +2506,30 @@ func (a *app) filesDrawer(t *tab, widthFn, maxWFn func() float32) {
 	}
 
 	// 终端与文件抽屉之间的拖动分隔条：负外边距贴在两张卡片之间的空隙里，不改变卡片间距；
-	// 拖动改变抽屉宽度，双击恢复默认宽度。
-	held := ui.NewSignal(false)
-	var dragStartX float32
-	var dragStartW float32
-	saveWidth := func() {
-		if a.devicePath != "" {
-			next := a.local
-			next.FilesWidth = a.filesWidth.Peek()
-			_ = a.saveLocal(next)
-		}
-	}
-	ui.Row().Key("drawerResize").
-		Group().
-		Style(
-			style.Width(8),
-			style.NoShrink(true),
-			style.Margin(design.Gap/2, -4),
-			style.Justify(style.Center),
-			style.Align(style.Stretch),
-			style.Cursor(style.CursorResizeEW),
-		).
-		Focusable().
-		Label("调整文件抽屉宽度").
-		OnPointer(func(ev ui.PointerEvent) {
-			switch ev.Kind {
-			case ui.PointerPress:
-				if ev.Button != 0 {
-					return
-				}
-				if ev.Clicks >= 2 {
-					a.filesWidth.Set(560)
-					saveWidth()
-					return
-				}
-				held.Set(true)
-				dragStartX = ev.Window.X
-				dragStartW = widthFn()
-			case ui.PointerMove:
-				if !held.Peek() {
-					return
-				}
-				dx := ev.Window.X - dragStartX
-				a.filesWidth.Set(min(max(dragStartW-dx, 300), clampedMaxW()))
-			case ui.PointerRelease, ui.PointerCancel:
-				if held.Peek() {
-					held.Set(false)
-					saveWidth()
-				}
+	// 拖动改变抽屉宽度，双击或 Enter/Space 恢复默认宽度。
+	verticalResizeHandle(resizeHandleConfig{
+		key:          "drawerResize",
+		label:        "调整文件抽屉宽度",
+		width:        8,
+		margin:       style.Margin(design.Gap/2, -4),
+		justify:      style.Center,
+		lineWidth:    1,
+		lineMarginV:  8,
+		defaultWidth: 560,
+		minWidth:     300,
+		maxWidth:     clampedMaxW,
+		step:         20,
+		invertDrag:   true,
+		getWidth:     widthFn,
+		setWidth:     func(w float32) { a.filesWidth.Set(w) },
+		onCommit: func() {
+			if a.devicePath != "" {
+				next := a.local
+				next.FilesWidth = a.filesWidth.Peek()
+				_ = a.saveLocal(next)
 			}
-		}).
-		OnShortcut(0, ui.KeyLeft, func() {
-			a.filesWidth.Set(min(widthFn()+20, clampedMaxW()))
-			saveWidth()
-		}).
-		OnShortcut(0, ui.KeyRight, func() {
-			a.filesWidth.Set(max(widthFn()-20, 300))
-			saveWidth()
-		}).
-		Children(func() {
-			ui.Box().Style(
-				style.Width(1),
-				style.Margin(8, 0),
-				style.Background(style.Palette.Accent),
-				style.Opacity(func() float32 {
-					if held.Get() {
-						return 1
-					}
-					return 0
-				}),
-				style.GroupHover(style.Opacity(1)),
-			)
-		})
+		},
+	})
 
 	// 两栏并排，支持拖动调整抽屉总宽和内部左右栏比例；不做宽度动画，避免终端连续收到几十次 SIGWINCH。
 	// 抽屉的宽度一步到位，终端只改一次尺寸；内容从右侧滑入。

@@ -997,6 +997,7 @@ func (a *app) hostDialog() {
 }
 
 func (a *app) hostDialogBody(c *ui.Context, f *hostForm) {
+	winSize := c.Size()
 	title := func() string {
 		if f.editing.Get() != "" {
 			return locales.HostEdit()
@@ -1017,7 +1018,7 @@ func (a *app) hostDialogBody(c *ui.Context, f *hostForm) {
 	ui.Column().Style(style.Gap(12)).Children(func() {
 		ui.Text(title).Style(style.FontSize(design.TextHeading), style.FontWeight(600))
 		ui.ScrollView().Key("hostFormScroll").Style(style.MaxHeight(func() float32 {
-			return max(c.Size().Get().Height-180, 120)
+			return max(winSize.Get().Height-180, 120)
 		})).Children(func() {
 			ui.Column().Style(style.Gap(12), style.Padding(0, 4, 0, 0)).Children(func() {
 				ui.Field("协议", func() {

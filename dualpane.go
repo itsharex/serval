@@ -78,6 +78,7 @@ func (a *app) openLocal(dir string) {
 	}
 	a.localGen++
 	gen := a.localGen
+	a.localLoadingDir = dir
 	prevDir := a.localDir
 	if prevDir == "" {
 		a.localDir = dir
@@ -89,6 +90,7 @@ func (a *app) openLocal(dir string) {
 			if gen != a.localGen {
 				return
 			}
+			a.localLoadingDir = ""
 			if err != nil {
 				a.localFailedDir = dir
 				if prevDir == "" {
@@ -108,6 +110,19 @@ func (a *app) openLocal(dir string) {
 			a.emitLocalFiles()
 		})
 	}()
+}
+
+// refreshLocalDir 在本地文件变更完成后刷新当前目标目录：
+// 若此时已有切换到另一目录的请求在途（localLoadingDir），改刷新 localLoadingDir 而非旧的 localDir。
+func (a *app) refreshLocalDir() {
+	target := a.localLoadingDir
+	if target == "" {
+		target = a.localDir
+	}
+	if target == "" {
+		return
+	}
+	a.openLocal(target)
 }
 
 func listLocal(dir string) ([]localEntry, error) {
@@ -503,7 +518,7 @@ func (a *app) localColumn(t *tab) {
 					a.openLocal(p)
 				}
 			}).Disabled(noParent)
-			fileToolIconButton("refresh-cw", locales.LocalRefresh(), func() { a.openLocal(a.localDir) }).
+			fileToolIconButton("refresh-cw", locales.LocalRefresh(), func() { a.refreshLocalDir() }).
 				Disabled(noDir)
 		})
 		ui.Row().Style(style.Height(26), style.NoShrink(true), style.Padding(0, 6, 2, 14), style.Gap(2), style.Align(style.Center)).Children(func() {
@@ -587,6 +602,7 @@ func (a *app) localColumn(t *tab) {
 						a.openLocal(target)
 					} else {
 						a.localGen = 0
+						a.localLoadingDir = ""
 						a.ensureLocalList()
 					}
 				})
@@ -827,7 +843,7 @@ func (a *app) remoteColumn(t *tab) {
 			fileToolIconButton("file-plus", locales.NewFile(), func() { a.openNewFile(t) }).Disabled(noRemoteDir)
 			fileToolIconButton("folder-plus", locales.NewFolder(), func() { a.openNewFolder(t) }).Disabled(noRemoteDir)
 			fileToolIconButton("arrow-up", locales.ViewParentDirectory(), func() { a.openDir(t, path.Dir(t.dir)) }).Disabled(noRemoteParent)
-			fileToolIconButton("refresh-cw", locales.ViewRefresh(), func() { a.openDir(t, t.dir) }).Disabled(func() bool { return t.dirSig.Get() == "" })
+			fileToolIconButton("refresh-cw", locales.ViewRefresh(), func() { a.refreshRemoteDir(t) }).Disabled(func() bool { return t.dirSig.Get() == "" })
 		})
 		ui.Row().Style(style.Height(26), style.NoShrink(true), style.Padding(0, 6, 2, 14), style.Gap(2), style.Align(style.Center)).Children(func() {
 			ui.Show(func() bool {

@@ -443,8 +443,12 @@ func (a *app) startZmodemDownload(t *tab, p *pane, z *zmodemConn, s *zmodemSessi
 				return // 标签已经关了，连接随之断开，不用再提示结果
 			}
 			a.zmodemFinished(zmodem.Download, len(saved), nil, dir, err)
-			if len(saved) > 0 && a.localDir != "" && dir != "" && filepath.Clean(dir) == filepath.Clean(a.localDir) {
-				a.openLocal(a.localDir)
+			targetLocal := a.localLoadingDir
+			if targetLocal == "" {
+				targetLocal = a.localDir
+			}
+			if len(saved) > 0 && targetLocal != "" && dir != "" && filepath.Clean(dir) == filepath.Clean(targetLocal) {
+				a.refreshLocalDir()
 			}
 		})
 	}()

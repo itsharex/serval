@@ -302,7 +302,7 @@ func (a *app) runFolderUpload(plan *folderPlan, skipExisting bool) {
 			}
 			t.emitTransfers()
 			if slices.Contains(a.tabs, t) {
-				a.openDir(t, t.dir)
+				a.refreshRemoteDir(t)
 			}
 			a.maybeScheduleHideFloatingQueue(t)
 		})

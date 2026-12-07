@@ -444,11 +444,9 @@ func (a *app) saveEditor(force bool) {
 			ed.closeTabAfterSave = nil
 			a.toast(ui.Toast{Title: locales.EditorSavedNamed(name)})
 			if isLocal {
-				if a.localDir != "" {
-					a.openLocal(a.localDir)
-				}
+				a.refreshLocalDir()
 			} else if slices.Contains(a.tabs, t) {
-				a.openDir(t, t.dir)
+				a.refreshRemoteDir(t)
 			}
 			if closeEd && ed.buf != nil && ed.buf.Version() == savedVersion {
 				ed.reset()

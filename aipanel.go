@@ -3198,77 +3198,29 @@ func (a *app) aiDrawer(widthFn, maxWFn func() float32) {
 	}
 
 	// 左侧拖拽手柄（不做宽度动画，避免终端连续收到 SIGWINCH）
-	held := ui.NewSignal(false)
-	var dragStartX float32
-	var dragStartW float32
-	saveWidth := func() {
-		if a.devicePath != "" {
-			next := a.local
-			next.AIWidth = a.aiWidth.Peek()
-			_ = a.saveLocal(next)
-		}
-	}
-	ui.Row().Key("aiDrawerResize").
-		Group().
-		Style(
-			style.Width(8),
-			style.NoShrink(true),
-			style.Margin(design.Gap/2, -4),
-			style.Justify(style.Center),
-			style.Align(style.Stretch),
-			style.Cursor(style.CursorResizeEW),
-		).
-		Focusable().
-		Label("调整 AI 面板宽度").
-		OnPointer(func(ev ui.PointerEvent) {
-			switch ev.Kind {
-			case ui.PointerPress:
-				if ev.Button != 0 {
-					return
-				}
-				if ev.Clicks >= 2 {
-					a.aiWidth.Set(460)
-					saveWidth()
-					return
-				}
-				held.Set(true)
-				dragStartX = ev.Window.X
-				dragStartW = widthFn()
-			case ui.PointerMove:
-				if !held.Peek() {
-					return
-				}
-				dx := ev.Window.X - dragStartX
-				a.aiWidth.Set(min(max(dragStartW-dx, 340), clampedMaxW()))
-			case ui.PointerRelease, ui.PointerCancel:
-				if held.Peek() {
-					held.Set(false)
-					saveWidth()
-				}
+	verticalResizeHandle(resizeHandleConfig{
+		key:          "aiDrawerResize",
+		label:        "调整 AI 面板宽度",
+		width:        8,
+		margin:       style.Margin(design.Gap/2, -4),
+		justify:      style.Center,
+		lineWidth:    1,
+		lineMarginV:  8,
+		defaultWidth: 460,
+		minWidth:     340,
+		maxWidth:     clampedMaxW,
+		step:         20,
+		invertDrag:   true,
+		getWidth:     widthFn,
+		setWidth:     func(w float32) { a.aiWidth.Set(w) },
+		onCommit: func() {
+			if a.devicePath != "" {
+				next := a.local
+				next.AIWidth = a.aiWidth.Peek()
+				_ = a.saveLocal(next)
 			}
-		}).
-		OnShortcut(0, ui.KeyLeft, func() {
-			a.aiWidth.Set(min(widthFn()+20, clampedMaxW()))
-			saveWidth()
-		}).
-		OnShortcut(0, ui.KeyRight, func() {
-			a.aiWidth.Set(max(widthFn()-20, 340))
-			saveWidth()
-		}).
-		Children(func() {
-			ui.Box().Style(
-				style.Width(1),
-				style.Margin(8, 0),
-				style.Background(style.Palette.Accent),
-				style.Opacity(func() float32 {
-					if held.Get() {
-						return 1
-					}
-					return 0
-				}),
-				style.GroupHover(style.Opacity(1)),
-			)
-		})
+		},
+	})
 
 	drawer := raised(ui.Column().Key("aiDrawer").Style(style.Width(widthFn), style.NoShrink(true), style.Margin(design.Gap/2), style.Overflow(style.Clip), design.SlideIn(18)), design.RadiusCard)
 	drawer.Children(func() {
@@ -3310,6 +3262,27 @@ func (a *app) aiDrawer(widthFn, maxWFn func() float32) {
 			})
 			a.aiComposer()
 		})
+	})
+}
+
+// aiDialogs 将 AI 面板的模态确认与审阅弹窗挂载到顶层解锁视图，避免依赖抽屉开关或遗漏全局快捷键拦截。
+func (a *app) aiDialogs() {
+	p := &a.ai
+	p.init()
+	c := ui.Current()
+	size := c.Size()
+
+	// 按 Esc 关闭高危命令确认框或文件回滚确认框时同样清理暂存状态。
+	ui.Watch(p.confirmDanger.Get, func(cur, prev bool) {
+		if prev && !cur {
+			p.pendingCmd = ""
+			p.pendingCmdSig.Set("")
+		}
+	})
+	ui.Watch(p.rollbackOpen.Get, func(cur, prev bool) {
+		if prev && !cur {
+			p.rollbackTool = nil
+		}
 	})
 
 	// 代码块填入高危命令的弹窗二次确认（默认按钮放取消）
@@ -3355,7 +3328,6 @@ func (a *app) aiDrawer(widthFn, maxWFn func() float32) {
 	)
 
 	a.sheet(p.fullOutputOpen, 680, 16, nil, func() {
-		c := ui.Current()
 		ui.Column().Style(style.Gap(10)).Children(func() {
 			ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
 				ui.Text(p.fullOutputTitle).Style(style.FontSize(design.TextHeading), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.MinWidth(0))
@@ -3363,14 +3335,19 @@ func (a *app) aiDrawer(widthFn, maxWFn func() float32) {
 					c.WriteClipboard(p.fullOutputText.Peek())
 					a.toast(ui.Toast{Title: "完整输出已复制到剪贴板"})
 				})
-				iconButton("x", "关闭", func() {
+				iconButton("x", "关闭完整输出", func() {
 					p.fullOutputOpen.Set(false)
 				})
 			})
-			ui.Box().Style(style.Height(380), style.Radius(8), style.Background(design.ColorCard), style.BorderWidth(1), style.BorderColor(design.ColorCardBorder), style.Overflow(style.Clip)).Children(func() {
+			ui.Box().Style(style.Height(func() float32 {
+				if h := size.Get().Height; h > 0 {
+					return min(max(h-160, 160), 380)
+				}
+				return 380
+			}), style.Radius(8), style.Background(design.ColorCard), style.BorderWidth(1), style.BorderColor(design.ColorCardBorder), style.Overflow(style.Clip)).Children(func() {
 				ui.ScrollView().Key("aiFullOutScroll").Style(style.Width(style.Fill), style.Height(style.Fill)).TrackScroll(p.fullOutputScroll).Children(func() {
 					ui.Box().Style(style.Padding(10)).Children(func() {
-						ui.Text(p.fullOutputText).Style(style.FontSize(design.TextSmall), style.Font(design.FontTerminal)).Selectable()
+						ui.Text(p.fullOutputText).Style(style.FontSize(design.TextSmall), style.Font(design.FontTerminal), style.BreakAll(true)).Selectable()
 					})
 				})
 			})
@@ -3378,7 +3355,6 @@ func (a *app) aiDrawer(widthFn, maxWFn func() float32) {
 	})
 
 	a.sheet(p.diffModalOpen, 740, 16, nil, func() {
-		c := ui.Current()
 		ui.Column().Style(style.Gap(10)).Children(func() {
 			ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
 				ui.Text(func() string {
@@ -3388,11 +3364,16 @@ func (a *app) aiDrawer(widthFn, maxWFn func() float32) {
 					c.WriteClipboard(p.diffModalText.Peek())
 					a.toast(ui.Toast{Title: "Diff 已复制到剪贴板"})
 				})
-				iconButton("x", "关闭", func() {
+				iconButton("x", "关闭 Diff 审阅", func() {
 					p.diffModalOpen.Set(false)
 				})
 			})
-			ui.Box().Style(style.Height(420), style.Radius(8), style.Background(design.ColorCard), style.BorderWidth(1), style.BorderColor(design.ColorCardBorder), style.Overflow(style.Clip)).Children(func() {
+			ui.Box().Style(style.Height(func() float32 {
+				if h := size.Get().Height; h > 0 {
+					return min(max(h-160, 160), 420)
+				}
+				return 420
+			}), style.Radius(8), style.Background(design.ColorCard), style.BorderWidth(1), style.BorderColor(design.ColorCardBorder), style.Overflow(style.Clip)).Children(func() {
 				ui.ScrollView().Key("aiDiffModalScroll").Style(style.Width(style.Fill), style.Height(style.Fill)).TrackScroll(p.diffModalScroll).Children(func() {
 					ui.Box().Style(style.Padding(8)).Children(func() {
 						ui.DynamicOn(p.diffModalText.Get, func(txt string) {
@@ -3933,7 +3914,7 @@ func (a *app) aiMessageStream() {
 								title += " · " + p.contextSource
 							}
 							ui.Text(title).Style(style.FontSize(design.TextSmall), style.FontWeight(600), style.TextColor(style.Palette.Accent))
-							ui.Text(p.contextError).Style(style.FontSize(design.TextSmall), style.Font(design.FontTerminal), style.TextColor(style.Palette.TextMuted)).Selectable()
+							ui.Text(p.contextError).Style(style.FontSize(design.TextSmall), style.Font(design.FontTerminal), style.BreakAll(true), style.TextColor(style.Palette.TextMuted)).Selectable()
 						})
 					})
 				})
@@ -4724,7 +4705,7 @@ func (a *app) renderToolCard(turnIdx, sIdx, tIdx int, tool *aiToolRecord) {
 				ui.Text(func() string {
 					_ = tool.revSig.Get()
 					return captureTermTail(tool.Output, 5)
-				}).Style(style.FontSize(design.TextSmall-0.5), style.Font(design.FontTerminal), style.TextColor(style.Palette.TextMuted)).Selectable()
+				}).Style(style.FontSize(design.TextSmall-0.5), style.Font(design.FontTerminal), style.BreakAll(true), style.TextColor(style.Palette.TextMuted)).Selectable()
 			})
 		})
 		ui.Show(tool.expandedSig, func() {
@@ -4735,7 +4716,7 @@ func (a *app) renderToolCard(turnIdx, sIdx, tIdx int, tool *aiToolRecord) {
 					})
 				}
 				if strings.TrimSpace(tool.Args) != "" {
-					ui.Text(tool.Args).Style(style.FontSize(design.TextSmall-0.5), style.Font(design.FontTerminal), style.TextColor(style.Palette.TextMuted)).Selectable()
+					ui.Text(tool.Args).Style(style.FontSize(design.TextSmall-0.5), style.Font(design.FontTerminal), style.BreakAll(true), style.TextColor(style.Palette.TextMuted)).Selectable()
 				}
 				if strings.TrimSpace(tool.Output) != "" {
 					out := tool.Output
@@ -4749,7 +4730,7 @@ func (a *app) renderToolCard(turnIdx, sIdx, tIdx int, tool *aiToolRecord) {
 						out = out[:cut] + "\n...[展开预览已截断]"
 					}
 					ui.Box().Style(style.Padding(6, 8), style.Radius(6), style.Background(design.ColorCard), style.BorderWidth(1), style.BorderColor(design.ColorHairline)).Children(func() {
-						ui.Text(out).Style(style.FontSize(design.TextSmall-0.5), style.Font(design.FontTerminal), style.TextColor(style.Palette.TextMuted)).Selectable()
+						ui.Text(out).Style(style.FontSize(design.TextSmall-0.5), style.Font(design.FontTerminal), style.BreakAll(true), style.TextColor(style.Palette.TextMuted)).Selectable()
 					})
 					ui.Row().Style(style.Gap(6), style.Justify(style.End)).Children(func() {
 						ui.Button(locales.AiCopyOutput()).Key(fmt.Sprintf("aiToolCopyOut:%d:%d:%d", turnIdx, sIdx, tIdx)).Style(style.Height(22), style.Padding(0, 8)).OnClick(func() {
@@ -4936,7 +4917,7 @@ func renderUnifiedDiffLines(diffText string) {
 			}
 			ui.Row().Style(rowAttrs...).Children(func() {
 				ui.Textf("%3d", idx+1).Style(style.FontSize(design.TextSmall-1.5), style.Font(design.FontTerminal), style.TextColor(design.ColorTextFaint), style.FontFeatures("tnum"), style.Width(24), style.NoShrink(true))
-				ui.Text(line).Style(style.FontSize(design.TextSmall-0.5), style.Font(design.FontTerminal), style.TextColor(col), style.Grow(1), style.MinWidth(0)).Selectable()
+				ui.Text(line).Style(style.FontSize(design.TextSmall-0.5), style.Font(design.FontTerminal), style.BreakAll(true), style.TextColor(col), style.Grow(1), style.MinWidth(0)).Selectable()
 			})
 		}
 	})
@@ -5075,7 +5056,7 @@ func (a *app) aiApprovalCard(ap *aiApproval) {
 									if esc, susp := ai.EscapeSuspiciousForDisplay(displayCmd); susp {
 										displayCmd = esc
 									}
-									ui.Text(displayCmd).Style(style.FontSize(design.TextSmall), style.Font(design.FontTerminal)).Selectable()
+									ui.Text(displayCmd).Style(style.FontSize(design.TextSmall), style.Font(design.FontTerminal), style.BreakAll(true)).Selectable()
 								}
 							})
 						} else if ap.diff != "" {
@@ -5085,7 +5066,7 @@ func (a *app) aiApprovalCard(ap *aiApproval) {
 							if esc, susp := ai.EscapeSuspiciousForDisplay(ap.command); susp {
 								displayCmd = esc
 							}
-							ui.Text(displayCmd).Style(style.FontSize(design.TextSmall), style.Font(design.FontTerminal)).Selectable()
+							ui.Text(displayCmd).Style(style.FontSize(design.TextSmall), style.Font(design.FontTerminal), style.BreakAll(true)).Selectable()
 						}
 					})
 				})
@@ -5483,7 +5464,7 @@ func (a *app) aiComposer() {
 						previewSrc = string([]rune(previewSrc)[:360]) + "…"
 					}
 					return previewSrc
-				}).Style(style.FontSize(design.TextSmall-1), style.Font(design.FontTerminal), style.TextColor(style.Palette.TextMuted)).Selectable()
+				}).Style(style.FontSize(design.TextSmall-1), style.Font(design.FontTerminal), style.BreakAll(true), style.TextColor(style.Palette.TextMuted)).Selectable()
 			})
 		})
 
@@ -5633,6 +5614,7 @@ func (a *app) aiComposer() {
 				ui.Button(modelLabelFn).
 					Key("aiModelSwitchBtn").
 					PopoverMenuButton(func(m *ui.Menu) {
+						styleGlassMenu(m)
 						cfg := a.activeAIConfig()
 						configured := a.configuredAIProfiles()
 						hasItems := false
@@ -5702,6 +5684,7 @@ func (a *app) aiComposer() {
 				ui.Button(func() string { return p.mode.Get().label() }).
 					Key("aiModeSwitchBtn").
 					PopoverMenuButton(func(m *ui.Menu) {
+						styleGlassMenu(m)
 						curMode := p.mode.Peek()
 						for _, md := range []aiPermissionMode{aiModeObserver, aiModeConfirm, aiModeAuto} {
 							modeVal := md

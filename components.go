@@ -170,3 +170,123 @@ func listSheet(cfg listSheetConfig) {
 		})
 	})
 }
+
+type resizeHandleConfig struct {
+	key          string
+	label        string
+	width        float32
+	margin       s.Attr
+	justify      s.Alignment
+	lineWidth    float32
+	lineMarginV  float32
+	defaultWidth float32
+	minWidth     float32
+	step         float32
+	invertDrag   bool
+	getWidth     func() float32
+	maxWidth     func() float32
+	setWidth     func(float32)
+	onCommit     func()
+}
+
+// verticalResizeHandle 统一侧栏、文件抽屉与 AI 面板的垂直拖拽分隔条交互：
+// 支持指针拖拽、双击或 Enter/Space 恢复默认宽度、聚焦指示及左右方向键微调。
+func verticalResizeHandle(cfg resizeHandleConfig) {
+	held := ui.NewSignal(false)
+	focused := ui.NewSignal(false)
+	var dragStartX float32
+	var dragStartW float32
+
+	clamp := func(w float32) float32 {
+		lo := cfg.minWidth
+		hi := lo
+		if cfg.maxWidth != nil {
+			hi = max(lo, cfg.maxWidth())
+		} else {
+			hi = max(lo, w)
+		}
+		return min(max(w, lo), hi)
+	}
+	commit := func() {
+		if cfg.onCommit != nil {
+			cfg.onCommit()
+		}
+	}
+	step := func(dir float32) {
+		delta := cfg.step * dir
+		if cfg.invertDrag {
+			delta = -delta
+		}
+		cfg.setWidth(clamp(cfg.getWidth() + delta))
+		commit()
+	}
+
+	ui.Row().Key(cfg.key).
+		Group().
+		Role(ui.RoleSplitter).
+		Style(
+			s.Width(cfg.width),
+			s.NoShrink(true),
+			cfg.margin,
+			s.Justify(cfg.justify),
+			s.Align(s.Stretch),
+			s.Cursor(s.CursorResizeEW),
+		).
+		Focusable().
+		Label(cfg.label).
+		OnFocus(func(in bool) { focused.Set(in) }).
+		OnPointer(func(ev ui.PointerEvent) {
+			switch ev.Kind {
+			case ui.PointerPress:
+				if ev.Button != 0 {
+					return
+				}
+				if ev.Clicks >= 2 {
+					cfg.setWidth(clamp(cfg.defaultWidth))
+					commit()
+					return
+				}
+				held.Set(true)
+				dragStartX = ev.Window.X
+				dragStartW = cfg.getWidth()
+			case ui.PointerMove:
+				if !held.Peek() {
+					return
+				}
+				dx := ev.Window.X - dragStartX
+				if cfg.invertDrag {
+					dx = -dx
+				}
+				cfg.setWidth(clamp(dragStartW + dx))
+			case ui.PointerRelease, ui.PointerCancel:
+				if held.Peek() {
+					held.Set(false)
+					commit()
+				}
+			}
+		}).
+		OnShortcut(0, ui.KeyLeft, func() { step(-1) }).
+		OnShortcut(0, ui.KeyRight, func() { step(1) }).
+		OnShortcut(0, ui.KeyEnter, func() {
+			cfg.setWidth(clamp(cfg.defaultWidth))
+			commit()
+		}).
+		OnShortcut(0, ui.KeySpace, func() {
+			cfg.setWidth(clamp(cfg.defaultWidth))
+			commit()
+		}).
+		Children(func() {
+			ui.Box().Style(
+				s.Width(cfg.lineWidth),
+				s.Margin(cfg.lineMarginV, 0),
+				s.Background(s.Palette.Accent),
+				s.Opacity(func() float32 {
+					if held.Get() || focused.Get() {
+						return 1
+					}
+					return 0
+				}),
+				s.GroupHover(s.Opacity(1)),
+			)
+		})
+}

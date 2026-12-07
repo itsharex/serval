@@ -86,6 +86,9 @@ func (a *app) closeInlineAI() {
 	a.aiInline.reqSeq++
 	a.aiInline.open.Set(false)
 	a.aiInline.loading.Set(false)
+	if t := a.current(); t != nil && t.focus != nil {
+		t.focus.termEl.Focus()
+	}
 }
 
 func (a *app) promoteInlineAIToDrawer() {
@@ -164,7 +167,7 @@ func (a *app) runInlineAI() {
 			}
 			cmd, exp := parseInlineAIResponse(raw)
 			if cmd == "" {
-				a.aiInline.err.Set("未能生成有效的单行命令，可按 ⌘I 转入右侧 AI 面板详细排查")
+				a.aiInline.err.Set(fmt.Sprintf("未能生成有效的单行命令，可按 %s 转入右侧 AI 面板详细排查", shortcutText("I")))
 				return
 			}
 			a.aiInline.command.Set(cmd)
@@ -236,7 +239,7 @@ func (a *app) aiInlineOverlay() {
 				})
 				iconButton("external-link", "转入 AI 侧栏", a.promoteInlineAIToDrawer).
 					Tooltip("转入右侧完整 AI Agent 面板")
-				iconButton("x", "关闭", a.closeInlineAI)
+				iconButton("x", "关闭快捷 AI", a.closeInlineAI)
 			})
 
 			ui.Show(func() bool { return st.err.Get() != "" }, func() {
@@ -265,7 +268,7 @@ func (a *app) aiInlineOverlay() {
 							chip("高危", design.ColorDanger, design.ColorDangerSoft)
 						})
 						ui.Text(func() string { return "$ " + st.command.Get() }).
-							Style(s.FontSize(design.TextSmall), s.Font(design.FontTerminal), s.Grow(1), s.MinWidth(0)).Selectable()
+							Style(s.FontSize(design.TextSmall), s.Font(design.FontTerminal), s.BreakAll(true), s.Grow(1), s.MinWidth(0)).Selectable()
 						ui.Button("复制").Key("aiInlineCopyBtn").Style(s.Height(22), s.Padding(0, 8), s.NoShrink(true)).OnClick(func() {
 							c.WriteClipboard(st.command.Peek())
 							a.toast(ui.Toast{Title: "命令已复制到剪贴板"})

@@ -106,6 +106,7 @@ func (a *app) clearAIAudit() {
 
 func (a *app) aiAuditModal() {
 	c := ui.Current()
+	size := c.Size()
 	a.sheet(a.ai.auditOpen, 720, 16, nil, func() {
 		ui.DynamicOn(a.ai.auditRev.Get, func(_ int) {
 			entries := a.snapshotAIAudit()
@@ -123,11 +124,16 @@ func (a *app) aiAuditModal() {
 						c.WriteClipboard(sb.String())
 						a.toast(ui.Toast{Title: "审计记录已复制到剪贴板"})
 					})
-					iconButton("x", "关闭", func() {
+					iconButton("x", "关闭审计记录", func() {
 						a.ai.auditOpen.Set(false)
 					})
 				})
-				ui.Box().Style(s.Height(380), s.Radius(8), s.Background(design.ColorCard), s.BorderWidth(1), s.BorderColor(design.ColorCardBorder), s.Overflow(s.Clip)).Children(func() {
+				ui.Box().Style(s.Height(func() float32 {
+					if h := size.Get().Height; h > 0 {
+						return min(max(h-160, 160), 380)
+					}
+					return 380
+				}), s.Radius(8), s.Background(design.ColorCard), s.BorderWidth(1), s.BorderColor(design.ColorCardBorder), s.Overflow(s.Clip)).Children(func() {
 					ui.ScrollView().Key("aiAuditScroll").Style(s.Width(s.Fill), s.Height(s.Fill)).TrackScroll(a.ai.auditScroll).Children(func() {
 						ui.Column().Style(s.Padding(10), s.Gap(6)).Children(func() {
 							if len(entries) == 0 {
@@ -149,7 +155,7 @@ func (a *app) aiAuditModal() {
 										ui.Text(e.ApprovedBy+"/"+e.Outcome).Style(s.FontSize(design.TextSmall-1), s.TextColor(outCol))
 									})
 									if e.Summary != "" {
-										ui.Text(e.Summary).Style(s.FontSize(design.TextSmall-0.5), s.Font(design.FontTerminal), s.TextColor(s.Palette.TextMuted)).Selectable()
+										ui.Text(e.Summary).Style(s.FontSize(design.TextSmall-0.5), s.Font(design.FontTerminal), s.TextColor(s.Palette.TextMuted), s.BreakAll(true)).Selectable()
 									}
 								})
 							}

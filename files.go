@@ -194,9 +194,7 @@ func (a *app) runFolderDownload(t *tab, remoteRoot, localRoot, name string) {
 					desc += fmt.Sprintf("，跳过了 %d 个符号链接或特殊文件", skipped)
 				}
 				a.toast(ui.Toast{Title: "已下载文件夹 " + name, Description: desc + "。"})
-				if a.localDir != "" {
-					a.openLocal(a.localDir)
-				}
+				a.refreshLocalDir()
 			}
 			t.emitTransfers()
 			a.maybeScheduleHideFloatingQueue(t)
@@ -478,10 +476,10 @@ func (a *app) runTransferOwned(t *tab, kind transferKind, remotePath, localPath,
 				}
 				a.toast(ui.Toast{Title: title, Description: desc})
 				if upload && slices.Contains(a.tabs, t) {
-					a.openDir(t, t.dir)
+					a.refreshRemoteDir(t)
 				}
-				if kind == transferDownload && a.localDir != "" {
-					a.openLocal(a.localDir)
+				if kind == transferDownload {
+					a.refreshLocalDir()
 				}
 			}
 			t.emitTransfers()
@@ -822,13 +820,11 @@ func (a *app) submitFileOp() {
 			a.fileOp.reset()
 			a.toast(ui.Toast{Title: done})
 			if isLocal {
-				if a.localDir != "" {
-					a.openLocal(a.localDir)
-				}
+				a.refreshLocalDir()
 				return
 			}
 			if slices.Contains(a.tabs, t) {
-				a.openDir(t, t.dir)
+				a.refreshRemoteDir(t)
 			}
 		})
 	}()
@@ -896,13 +892,11 @@ func (a *app) confirmDeleteFile() {
 			}
 			a.toast(ui.Toast{Title: locales.FileDeletedNamed(del.name)})
 			if isLocal {
-				if a.localDir != "" {
-					a.openLocal(a.localDir)
-				}
+				a.refreshLocalDir()
 				return
 			}
 			if slices.Contains(a.tabs, t) {
-				a.openDir(t, t.dir)
+				a.refreshRemoteDir(t)
 			}
 		})
 	}()

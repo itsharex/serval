@@ -359,6 +359,7 @@ func clampPaletteIndex(idx, n int) int {
 }
 
 func (a *app) paletteDialog() {
+	size := ui.Current().Size()
 	a.sheet(a.pal.open, 560, 12, a.pal.resetFields, func() {
 		itemsMemo := ui.NewMemoFunc(func() []paletteItem {
 			q := a.pal.query.Get()
@@ -459,7 +460,12 @@ func (a *app) paletteDialog() {
 					OnShortcut(0, ui.KeyUp, move(-1))
 			})
 			ui.Divider()
-			ui.ScrollView().Key("paletteScroll").TrackScroll(a.pal.scroll).Style(style.MaxHeight(340)).Children(func() {
+			ui.ScrollView().Key("paletteScroll").TrackScroll(a.pal.scroll).Style(style.MaxHeight(func() float32 {
+				if h := size.Get().Height; h > 0 {
+					return max(min(h-180, 340), 120)
+				}
+				return 340
+			})).Children(func() {
 				ui.Column().Style(style.Gap(1)).Children(func() {
 					ui.Show(func() bool { return len(itemsMemo.Get()) == 0 }, func() {
 						ui.Text(func() string {

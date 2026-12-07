@@ -599,7 +599,7 @@ func (a *app) keyDetailPage() {
 					})
 					ui.Field(locales.KeyPublicKey(), func() {
 						ui.Column().Style(s.Gap(8)).Children(func() {
-							ui.Text(k.PublicKey).Key("keyPublic").Style(s.Font(design.FontTerminal), s.FontSize(design.TextSmall), s.Padding(8, 10), s.Radius(design.RadiusRow), s.Background(design.ColorChip)).Selectable()
+							ui.Text(k.PublicKey).Key("keyPublic").Style(s.Font(design.FontTerminal), s.FontSize(design.TextSmall), s.BreakAll(true), s.Padding(8, 10), s.Radius(design.RadiusRow), s.Background(design.ColorChip)).Selectable()
 							ui.Row().Style(s.Gap(8)).Children(func() {
 								ui.Button(locales.CopyPublicKey()).Key("keyCopyDetail").OnClick(func() { a.copyPublicKey(k) })
 								if k.PublicKey != "" {
@@ -620,7 +620,7 @@ func (a *app) keyDetailPage() {
 						})
 					}).Description(locales.KeyPublicKeyHint())
 					ui.Field(locales.KeyFingerprint(), func() {
-						ui.Text(k.Fingerprint).Style(s.Font(design.FontTerminal), s.FontSize(design.TextSmall)).Selectable()
+						ui.Text(k.Fingerprint).Style(s.Font(design.FontTerminal), s.FontSize(design.TextSmall), s.BreakAll(true)).Selectable()
 					})
 					if keys.Encrypted([]byte(k.PrivateKey)) {
 						ui.Field(locales.Passphrase(), func() {

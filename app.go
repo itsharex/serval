@@ -294,6 +294,7 @@ type app struct {
 	localErr        string
 	localErrSig     *ui.Signal[string]
 	localGen        int
+	localLoadingDir string
 	localFilter     *ui.Signal[string]
 	localSortBy     *ui.Signal[int]
 	localSortDesc   *ui.Signal[bool]
@@ -462,6 +463,7 @@ type tab struct {
 	followed        string
 	// listGen 用来丢弃过期的目录结果：用户连续切换目录时，只有最后一次请求生效。
 	listGen         int
+	loadingDir      string
 	filesFilter     *ui.Signal[string]
 	filesSortBy     *ui.Signal[int]
 	filesSortDesc   *ui.Signal[bool]
@@ -2873,6 +2875,8 @@ func (a *app) finishReconnect(t *tab, client *sshconn.Client, shells map[*pane]*
 	if t.files != nil {
 		oldFiles := t.files
 		t.files = nil
+		t.listGen++
+		t.loadingDir = ""
 		go oldFiles.Close()
 	}
 	t.remoteHome = ""
@@ -3306,6 +3310,7 @@ func (a *app) openDir(t *tab, dir string) {
 	t.initSignals()
 	t.listGen++
 	gen := t.listGen
+	t.loadingDir = dir
 	files := t.files
 	go func() {
 		entries, err := files.List(dir)
@@ -3313,6 +3318,7 @@ func (a *app) openDir(t *tab, dir string) {
 			if gen != t.listGen {
 				return
 			}
+			t.loadingDir = ""
 			if err != nil {
 				t.filesFailedDir = dir
 				t.filesError = transferReason(err)
@@ -3326,6 +3332,23 @@ func (a *app) openDir(t *tab, dir string) {
 			t.emitFilesState()
 		})
 	}()
+}
+
+// refreshRemoteDir 在删除、上传、新建、重命名或保存完成后刷新当前目标目录：
+// 若此时已有切换到另一目录的请求在途（loadingDir），改刷新 loadingDir 而非旧的 t.dir，
+// 避免后台旧操作回流覆盖用户或终端跟随触发的新目录导航。
+func (a *app) refreshRemoteDir(t *tab) {
+	if t == nil || t.files == nil {
+		return
+	}
+	target := t.loadingDir
+	if target == "" {
+		target = t.dir
+	}
+	if target == "" {
+		return
+	}
+	a.openDir(t, target)
 }
 
 // followCwd 让文件抽屉跟随终端的工作目录（远端 shell 通过 OSC 7 上报）。

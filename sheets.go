@@ -24,6 +24,8 @@ var (
 		s.BorderColor(design.ColorCardBorder),
 		s.Shadow(s.BoxShadow{X: 0, Y: 10, Blur: 30, Spread: -8, Color: design.ColorCardShadow}),
 	)
+	glassMenuItemAttr = s.Radius(design.RadiusRow - 2)
+	glassMenuSepAttr  = s.Of(s.Background(design.ColorHairline), s.Margin(4, 6))
 )
 
 // sheet 是 Serval 的浮层面板：一块玻璃浮在压暗的窗口上，打开和关闭时平滑缩放淡入淡出。
@@ -57,10 +59,27 @@ func setupSheetBase(open *ui.Signal[bool], width, padding float32, onClose func(
 }
 
 func showSheetBase(open *ui.Signal[bool], panelAttrs []s.Attr, fn func()) {
+	winSize := ui.Current().Size()
 	ui.DialogBase(open, func(backdrop, panel ui.Element) {
 		backdrop.Style(s.Background(design.ColorScrim))
-		attrs := make([]s.Attr, 0, 3+len(panelAttrs))
-		attrs = append(attrs, sheetRadiusAttr, sheetShadowAttr, design.SheetEnter)
+		attrs := make([]s.Attr, 0, 5+len(panelAttrs))
+		attrs = append(attrs,
+			sheetRadiusAttr,
+			sheetShadowAttr,
+			design.SheetEnter,
+			s.MaxWidth(func() float32 {
+				if w := winSize.Get().Width; w > 0 {
+					return max(w-32, 280)
+				}
+				return 9999
+			}),
+			s.MaxHeight(func() float32 {
+				if h := winSize.Get().Height; h > 0 {
+					return max(h-32, 240)
+				}
+				return 9999
+			}),
+		)
 		attrs = append(attrs, panelAttrs...)
 		panel.Style(attrs...).Material(glass.Glass{})
 		fn()
@@ -69,11 +88,15 @@ func showSheetBase(open *ui.Signal[bool], panelAttrs []s.Attr, fn func()) {
 
 // styleGlassMenu 为窗口内绘制的右键菜单和下拉菜单统一视觉外观，与 sheet 浮层保持一致。
 func styleGlassMenu(m *ui.Menu) {
-	m.Style(glassMenuAttr)
+	m.Style(glassMenuAttr).ItemStyle(glassMenuItemAttr).SeparatorStyle(glassMenuSepAttr)
 }
 
 func menuButtonOptions() ui.PopoverMenuButtonOptions {
-	return ui.PopoverMenuButtonOptions{Panel: glassMenuAttr}
+	return ui.PopoverMenuButtonOptions{
+		Panel:     glassMenuAttr,
+		Item:      glassMenuItemAttr,
+		Separator: glassMenuSepAttr,
+	}
 }
 
 // loadingButton 渲染普通或主操作按钮，并在 busy 为真时展示动态 loading.Arc 指示器且禁用重复点击。
@@ -417,7 +440,8 @@ func (a *app) lockConfirmDialog() {
 		locales.SheetLockVault(),
 		func() string { return locales.SheetLockConfirm(len(a.tabsSig.Get())) },
 		ui.AlertButton{
-			Label: locales.SheetLock(),
+			Label:       locales.SheetLock(),
+			Destructive: true,
 			OnClick: func() {
 				a.askingLock.Set(false)
 				a.lockVault()
