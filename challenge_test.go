@@ -31,7 +31,7 @@ func TestChallengesQueueAndCancelOnLock(t *testing.T) {
 	if got := h.a.currentChallenge().host.Name; got != "bastion" {
 		t.Fatalf("先显示先到的询问，实际是 %q", got)
 	}
-	h.a.currentChallenge().answers[0] = "111111"
+	h.a.currentChallenge().answerSigs[0].Set("111111")
 	h.a.submitChallenge()
 	if r := <-done; r.host != "bastion" || r.err != nil || r.answers[0] != "111111" {
 		t.Fatalf("第一个询问的回答 = %+v", r)
@@ -40,7 +40,7 @@ func TestChallengesQueueAndCancelOnLock(t *testing.T) {
 		t.Fatalf("回答后应显示下一个询问: %+v", got)
 	}
 
-	h.a.currentChallenge().answers[0] = "22" // 输了一半就锁定
+	h.a.currentChallenge().answerSigs[0].Set("22") // 输了一半就锁定
 	h.a.lockVault()
 	if r := <-done; r.host != "target" || !errors.Is(r.err, errChallengeCancelled) {
 		t.Fatalf("锁定后等待的询问应被取消: %+v", r)

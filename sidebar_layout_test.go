@@ -20,8 +20,8 @@ func TestHostRowLongTextIsCutWithEllipsis(t *testing.T) {
 	if !ok {
 		t.Fatalf("找不到主机名: %q", h.tt.Texts())
 	}
-	h.tt.Move(name.X+4, name.Y+name.H/2) // 悬停，显示“更多操作”
-	for range 5 {                        // 等悬停背景的过渡动画结束
+	h.tt.MoveTo(ui.Point{X: name.X + 4, Y: name.Y + name.H/2}) // 悬停，显示“更多操作”
+	for range 5 {                                              // 等悬停背景的过渡动画结束
 		h.tt.Advance(100 * time.Millisecond)
 		h.tt.Frame()
 	}
@@ -69,10 +69,10 @@ func TestSidebarWidthResizeAndPersist(t *testing.T) {
 
 	// 向右拖动 50px 并释放，应持久化到 device.json。
 	gx, gy := grip.X+grip.W/2, grip.Y+grip.H/2
-	h.tt.Press(gx, gy)
-	h.tt.Move(gx+50, gy)
+	h.tt.Press(ui.Point{X: gx, Y: gy}, 0)
+	h.tt.MoveTo(ui.Point{X: gx + 50, Y: gy})
 	h.tt.Frame()
-	h.tt.Release(gx+50, gy)
+	h.tt.Release(ui.Point{X: gx + 50, Y: gy})
 	h.tt.Frame()
 	if h.a.effectiveSidebarWidth() != 290 || h.a.local.SidebarWidth != 290 {
 		t.Fatalf("拖动后侧栏宽度应为 290，实际 width=%v local=%v", h.a.effectiveSidebarWidth(), h.a.local.SidebarWidth)
@@ -81,10 +81,10 @@ func TestSidebarWidthResizeAndPersist(t *testing.T) {
 	// 拖超上限应夹紧在 360。
 	grip, _ = h.tt.Find("调整侧栏宽度")
 	gx, gy = grip.X+grip.W/2, grip.Y+grip.H/2
-	h.tt.Press(gx, gy)
-	h.tt.Move(gx+200, gy)
+	h.tt.Press(ui.Point{X: gx, Y: gy}, 0)
+	h.tt.MoveTo(ui.Point{X: gx + 200, Y: gy})
 	h.tt.Frame()
-	h.tt.Release(gx+200, gy)
+	h.tt.Release(ui.Point{X: gx + 200, Y: gy})
 	h.tt.Frame()
 	if h.a.effectiveSidebarWidth() != 360 {
 		t.Fatalf("最大宽度应限制在 360，实际 %v", h.a.effectiveSidebarWidth())
@@ -98,7 +98,7 @@ func TestSidebarWidthResizeAndPersist(t *testing.T) {
 
 	// 键盘左移与双击恢复默认 240。
 	grip, _ = h.tt.Find("调整侧栏宽度")
-	h.tt.ClickAt(grip.X+grip.W/2, grip.Y+grip.H/2)
+	h.tt.ClickAt(ui.Point{X: grip.X + grip.W/2, Y: grip.Y + grip.H/2})
 	h.tt.Key(0, ui.KeyLeft)
 	h.tt.Frame()
 	if h.a.effectiveSidebarWidth() != 344 {
@@ -106,9 +106,10 @@ func TestSidebarWidthResizeAndPersist(t *testing.T) {
 	}
 	grip, _ = h.tt.Find("调整侧栏宽度")
 	cx, cy := grip.X+grip.W/2, grip.Y+grip.H/2
-	h.tt.ClickAt(cx, cy)
+	pt := ui.Point{X: cx, Y: cy}
+	h.tt.ClickAt(pt)
 	h.tt.Advance(50 * time.Millisecond)
-	h.tt.ClickAt(cx, cy)
+	h.tt.ClickCount(pt, 2)
 	h.tt.Frame()
 	if h.a.effectiveSidebarWidth() != 240 {
 		t.Fatalf("双击调宽把手应恢复 240，实际 %v", h.a.effectiveSidebarWidth())
@@ -118,26 +119,26 @@ func TestSidebarWidthResizeAndPersist(t *testing.T) {
 func TestNarrowWindowDrawerBudgetAndFilesClose(t *testing.T) {
 	h := newHarness(t)
 	h.connectDev()
-	h.tt.SetSize(820, 600)
+	h.tt.Resize(820, 600)
 
 	h.a.toggleFiles()
 	h.tt.Frame()
-	if !h.a.filesOpen {
+	if !h.a.filesOpen.Peek() {
 		t.Fatal("文件抽屉应打开")
 	}
 
 	// 窄窗口下同时打开 AI 抽屉：后打开的 AI 应保留，文件抽屉自动让位，不再把终端压碎。
 	h.a.openAI()
 	h.tt.Frame()
-	if !h.a.ai.open || h.a.filesOpen {
-		t.Fatalf("窄窗口打开 AI 后应隐藏文件抽屉: ai=%v files=%v", h.a.ai.open, h.a.filesOpen)
+	if !h.a.ai.open.Peek() || h.a.filesOpen.Peek() {
+		t.Fatalf("窄窗口打开 AI 后应隐藏文件抽屉: ai=%v files=%v", h.a.ai.open.Peek(), h.a.filesOpen.Peek())
 	}
 
 	// 再点文件抽屉：文件抽屉保留，AI 让位。
 	h.a.toggleFiles()
 	h.tt.Frame()
-	if !h.a.filesOpen || h.a.ai.open {
-		t.Fatalf("窄窗口切到文件抽屉后应隐藏 AI: files=%v ai=%v", h.a.filesOpen, h.a.ai.open)
+	if !h.a.filesOpen.Peek() || h.a.ai.open.Peek() {
+		t.Fatalf("窄窗口切到文件抽屉后应隐藏 AI: files=%v ai=%v", h.a.filesOpen.Peek(), h.a.ai.open.Peek())
 	}
 
 	// 点文件抽屉标题栏的关闭按钮可关闭。
@@ -146,22 +147,22 @@ func TestNarrowWindowDrawerBudgetAndFilesClose(t *testing.T) {
 	}
 	h.click("关闭文件抽屉")
 	h.tt.Frame()
-	if h.a.filesOpen {
+	if h.a.filesOpen.Peek() {
 		t.Fatal("点关闭按钮后文件抽屉应关闭")
 	}
 }
 
 func TestDismissNoticeCollapsedSidebarAndClearFilter(t *testing.T) {
 	h := newHarness(t)
-	h.a.notice = "同步配置需要注意"
-	h.a.hostsError = "主机列表读取异常"
+	h.a.notice.Set("同步配置需要注意")
+	h.a.hostsError.Set("主机列表读取异常")
 	h.tt.Frame()
 	if !h.tt.HasText("同步配置需要注意") || !h.tt.HasText("主机列表读取异常") {
 		t.Fatalf("侧栏应显示通知与系统错误: %q", h.tt.Texts())
 	}
 
 	// 折叠侧栏后，工作区顶部仍能看到横幅并关闭。
-	h.a.sidebarOpen = false
+	h.a.sidebarOpen.Set(false)
 	h.tt.Frame()
 	if !h.tt.HasText("同步配置需要注意") || !h.tt.HasText("主机列表读取异常") {
 		t.Fatalf("侧栏收起后工作区仍应显示横幅: %q", h.tt.Texts())
@@ -169,18 +170,18 @@ func TestDismissNoticeCollapsedSidebarAndClearFilter(t *testing.T) {
 	h.click("关闭通知")
 	h.click("关闭系统错误")
 	h.tt.Frame()
-	if h.a.notice != "" || h.a.hostsError != "" {
-		t.Fatalf("横幅关闭后应清空: notice=%q err=%q", h.a.notice, h.a.hostsError)
+	if h.a.notice.Peek() != "" || h.a.hostsError.Peek() != "" {
+		t.Fatalf("横幅关闭后应清空: notice=%q err=%q", h.a.notice.Peek(), h.a.hostsError.Peek())
 	}
 
 	// 侧栏搜索框的清除过滤按钮。
-	h.a.sidebarOpen = true
-	h.a.hostFilter = "dev"
+	h.a.sidebarOpen.Set(true)
+	h.a.hostFilter.Set("dev")
 	h.tt.Frame()
 	h.click("清除过滤")
 	h.tt.Frame()
-	if !strings.EqualFold(h.a.hostFilter, "") {
-		t.Fatalf("点清除过滤后应清空搜索关键字，实际 %q", h.a.hostFilter)
+	if !strings.EqualFold(h.a.hostFilter.Peek(), "") {
+		t.Fatalf("点清除过滤后应清空搜索关键字，实际 %q", h.a.hostFilter.Peek())
 	}
 }
 
@@ -247,7 +248,7 @@ func TestSidebarTagsCollapsedGroupAndShortcutNavigation(t *testing.T) {
 	// Ctrl+Shift+N / Cmd+N 打开新建主机表单
 	h.tt.Key(mods, ui.KeyN)
 	h.tt.Frame()
-	if !h.a.form.open {
+	if !h.a.form.open.Peek() {
 		t.Fatal("快捷键 N 应打开新建主机表单")
 	}
 }

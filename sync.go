@@ -383,20 +383,41 @@ func (a *app) s3ConfigFields(keys s3FieldKeys,
 			onDirty()
 		}
 	}
-	ui.Field("服务商", func() {
-		ui.Select(vendor, s3Vendors).Key(keys.vendor).OnChange(func() {
-			curVendor := vendor.Peek()
-			meta := s3MetaFor(curVendor)
-			if *lastVendor != curVendor {
-				prevMeta := s3MetaFor(*lastVendor)
-				if region.Peek() == "" || region.Peek() == prevMeta.DefaultRegion {
-					region.Set(meta.DefaultRegion)
-				}
-				*lastVendor = curVendor
-			}
-			if region.Peek() == "" && meta.DefaultRegion != "" {
+	applyVendor := func(curVendor string) {
+		meta := s3MetaFor(curVendor)
+		if *lastVendor != curVendor {
+			prevMeta := s3MetaFor(*lastVendor)
+			if region.Peek() == "" || region.Peek() == prevMeta.DefaultRegion {
 				region.Set(meta.DefaultRegion)
 			}
+			*lastVendor = curVendor
+		}
+		if region.Peek() == "" && meta.DefaultRegion != "" {
+			region.Set(meta.DefaultRegion)
+		}
+	}
+	applyEndpoint := func(curEndpoint string) {
+		curVendor := vendor.Peek()
+		meta := s3MetaFor(curVendor)
+		if curEndpoint != *lastEndpoint {
+			prevInferred := inferS3Region(curVendor, *lastEndpoint)
+			if inferred := inferS3Region(curVendor, curEndpoint); inferred != "" &&
+				(region.Peek() == "" || region.Peek() == meta.DefaultRegion || region.Peek() == prevInferred) {
+				region.Set(inferred)
+			}
+			*lastEndpoint = curEndpoint
+		}
+	}
+	ui.Watch(vendor.Get, func(curVendor, _ string) {
+		applyVendor(curVendor)
+	})
+	ui.Watch(endpoint.Get, func(curEndpoint, _ string) {
+		applyEndpoint(curEndpoint)
+	})
+
+	ui.Field("服务商", func() {
+		ui.Select(vendor, s3Vendors).Key(keys.vendor).OnChange(func() {
+			applyVendor(vendor.Peek())
 			touch()
 		})
 	})
@@ -410,17 +431,7 @@ func (a *app) s3ConfigFields(keys s3FieldKeys,
 		ui.TextInput(endpoint).
 			Placeholder(func() string { return s3MetaFor(vendor.Get()).EndpointPlaceholder }).
 			OnChange(func() {
-				curVendor := vendor.Peek()
-				curEndpoint := endpoint.Peek()
-				meta := s3MetaFor(curVendor)
-				if curEndpoint != *lastEndpoint {
-					prevInferred := inferS3Region(curVendor, *lastEndpoint)
-					if inferred := inferS3Region(curVendor, curEndpoint); inferred != "" &&
-						(region.Peek() == "" || region.Peek() == meta.DefaultRegion || region.Peek() == prevInferred) {
-						region.Set(inferred)
-					}
-					*lastEndpoint = curEndpoint
-				}
+				applyEndpoint(endpoint.Peek())
 				touch()
 			}).
 			Key(keys.endpoint)

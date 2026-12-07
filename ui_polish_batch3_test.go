@@ -31,12 +31,12 @@ func TestBatch3AIHeaderAndTabBarActiveStates(t *testing.T) {
 
 	h.click(searchLabel)
 	h.tt.Frame()
-	if tb.focus == nil || !tb.focus.searchOpen {
+	if tb.focus == nil || !tb.focus.searchOpen.Peek() {
 		t.Fatal("点击查找按钮后 searchOpen 应为 true")
 	}
 	h.click(filesLabel)
 	h.tt.Frame()
-	if !h.a.filesOpen {
+	if !h.a.filesOpen.Peek() {
 		t.Fatal("点击文件抽屉按钮后 filesOpen 应为 true")
 	}
 	searchBox1, _ := h.tt.Find(searchLabel)
@@ -77,7 +77,7 @@ func TestBatch3ScrollAndShortViewportDialogs(t *testing.T) {
 	if !h.tt.HasText("还没有端口转发") {
 		t.Fatalf("空端口转发页应显示空态引导: %q", h.tt.Texts())
 	}
-	h.tt.SetSize(960, 420)
+	h.tt.Resize(960, 420)
 	h.tt.Frame()
 	h.click("添加转发")
 	h.tt.Frame()
@@ -141,7 +141,7 @@ func TestBatch3ScrollAndShortViewportDialogs(t *testing.T) {
 
 func TestBatch3EllipsisAndTooltips(t *testing.T) {
 	h := newHarness(t)
-	h.tt.SetSize(960, 640)
+	h.tt.Resize(960, 640)
 
 	// 1. 欢迎页最近主机卡片中的超长主机名不应把目标地址挤出卡片
 	longHost := hosts.Host{

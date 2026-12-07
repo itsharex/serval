@@ -123,7 +123,7 @@ func TestDropFilesOnTerminalUsesOSC0RelativeHomeDir(t *testing.T) {
 		got, err := os.ReadFile(filepath.Join(targetDir, "dist.zip"))
 		return err == nil && bytes.Equal(got, data)
 	})
-	if h.a.filesOpen || tb.filesOpen {
+	if h.a.filesOpen.Peek() || tb.filesOpen.Peek() {
 		t.Fatal("拖放上传不应自动展开文件抽屉")
 	}
 	if _, err := os.Stat(filepath.Join(tb.remoteHome, "dist.zip")); err == nil {
@@ -339,23 +339,23 @@ func TestFloatingTransferQueueStaysOnErrorAndHandsOffOnDrawerClose(t *testing.T)
 	})
 	time.Sleep(100 * time.Millisecond)
 	h.tt.Frame()
-	if !tb.floatingQueue || !h.tt.HasText("传输队列") || !h.tt.HasText("重试") {
-		t.Fatalf("失败记录应保留悬浮队列并显示重试: floating=%v texts=%q", tb.floatingQueue, h.tt.Texts())
+	if !tb.floatingQueue.Peek() || !h.tt.HasText("传输队列") || !h.tt.HasText("重试") {
+		t.Fatalf("失败记录应保留悬浮队列并显示重试: floating=%v texts=%q", tb.floatingQueue.Peek(), h.tt.Texts())
 	}
 
 	// 窄窗口下悬浮队列也能正常渲染
-	h.tt.SetSize(760, 420)
+	h.tt.Resize(760, 420)
 	h.tt.Frame()
 	if !h.tt.HasText("传输队列") {
 		t.Fatalf("窄窗口下悬浮传输队列应正常显示: %q", h.tt.Texts())
 	}
-	h.tt.SetSize(1200, 800)
+	h.tt.Resize(1200, 800)
 
 	// 清除失败记录后悬浮队列应关闭
 	h.click("清除已完成")
 	h.tt.Frame()
-	if tb.floatingQueue || len(tb.transfers) != 0 {
-		t.Fatalf("清除已完成后悬浮队列应关闭: floating=%v len=%d", tb.floatingQueue, len(tb.transfers))
+	if tb.floatingQueue.Peek() || len(tb.transfers) != 0 {
+		t.Fatalf("清除已完成后悬浮队列应关闭: floating=%v len=%d", tb.floatingQueue.Peek(), len(tb.transfers))
 	}
 
 	// 2. 在文件抽屉里完成一次上传后关闭抽屉，只有已完成记录时不应弹出悬浮队列
@@ -372,7 +372,7 @@ func TestFloatingTransferQueueStaysOnErrorAndHandsOffOnDrawerClose(t *testing.T)
 	})
 	h.a.setFilesOpen(tb, false)
 	h.tt.Frame()
-	if tb.floatingQueue {
+	if tb.floatingQueue.Peek() {
 		t.Fatal("关闭文件抽屉时若无进行中传输，不应弹出悬浮队列")
 	}
 }

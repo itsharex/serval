@@ -26,7 +26,7 @@ func TestSettingsAppearancePersistsAcrossRestart(t *testing.T) {
 	// 从侧栏打开设置面板，切换为深色。
 	h.click("设置")
 	h.tt.Frame()
-	if !h.a.settingsPanel.open || !h.tt.HasText("外观") {
+	if !h.a.settingsPanel.open.Peek() || !h.tt.HasText("外观") {
 		t.Fatalf("设置面板没有打开: %q", h.tt.Texts())
 	}
 	h.click("深色")
@@ -36,7 +36,7 @@ func TestSettingsAppearancePersistsAcrossRestart(t *testing.T) {
 	}
 	h.click("完成")
 	h.tt.Frame()
-	if h.a.settingsPanel.open {
+	if h.a.settingsPanel.open.Peek() {
 		t.Fatal("点击完成后应关闭设置面板")
 	}
 
@@ -48,11 +48,11 @@ func TestSettingsAppearancePersistsAcrossRestart(t *testing.T) {
 
 	// 从命令面板打开设置，切换为浅色。
 	h.click("搜索主机和操作")
-	h.a.pal.query = "设置"
+	h.a.pal.query.Set("设置")
 	h.tt.Frame()
 	h.click("打开设置")
 	h.tt.Frame()
-	if !h.a.settingsPanel.open {
+	if !h.a.settingsPanel.open.Peek() {
 		t.Fatal("命令面板未能打开设置")
 	}
 	h.click("浅色")
@@ -205,10 +205,10 @@ func TestSettingsNarrowWindowAndCorruptDeviceFile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(h.dir, "device.json"), []byte("{bad"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	h.a.hostsError = ""
+	h.a.hostsError.Set("")
 	h.a.loadLocal()
-	if !strings.Contains(h.a.hostsError, "本机设置文件已损坏") {
-		t.Fatalf("损坏文件应提示: %q", h.a.hostsError)
+	if !strings.Contains(h.a.hostsError.Peek(), "本机设置文件已损坏") {
+		t.Fatalf("损坏文件应提示: %q", h.a.hostsError.Peek())
 	}
 }
 
@@ -250,7 +250,7 @@ func TestKnownHostsListAndDelete(t *testing.T) {
 
 	// 删除该条已知主机记录（即使主机本身还在或已删都能独立删除）。
 	if box, ok := h.tt.Find("自动锁定"); ok {
-		h.tt.Scroll(box.X+50, box.Y+50, 0, 400)
+		h.tt.Scroll(ui.Point{X: box.X + 50, Y: box.Y + 50}, 0, 400)
 		h.tt.Frame()
 	}
 	h.click("删除")
@@ -278,42 +278,42 @@ func TestChangeMasterPasswordFlow(t *testing.T) {
 	h.click("安全")
 	h.tt.Frame()
 	if box, ok := h.tt.Find("自动锁定"); ok {
-		h.tt.Scroll(box.X+50, box.Y+50, 0, 300)
+		h.tt.Scroll(ui.Point{X: box.X + 50, Y: box.Y + 50}, 0, 300)
 		h.tt.Frame()
 	}
 	h.click("修改主密码…")
 	h.tt.Frame()
-	if !h.a.settingsPanel.changePwOpen {
+	if !h.a.settingsPanel.changePwOpen.Peek() {
 		t.Fatal("修改主密码表单没有打开")
 	}
 
 	// 1. 旧主密码错误
-	h.a.settingsPanel.currentPassword = "wrong-password"
-	h.a.settingsPanel.newPassword = "brand-new-password"
-	h.a.settingsPanel.confirmPassword = "brand-new-password"
+	h.a.settingsPanel.currentPassword.Set("wrong-password")
+	h.a.settingsPanel.newPassword.Set("brand-new-password")
+	h.a.settingsPanel.confirmPassword.Set("brand-new-password")
 	h.tt.Frame()
 	h.click("保存新密码")
-	h.pump("修改主密码结果", func() bool { return !h.a.settingsPanel.changePwBusy })
-	if !strings.Contains(h.a.settingsPanel.changePwErr, "当前主密码不正确") {
-		t.Fatalf("应提示当前主密码不正确: %q", h.a.settingsPanel.changePwErr)
+	h.pump("修改主密码结果", func() bool { return !h.a.settingsPanel.changePwBusy.Peek() })
+	if !strings.Contains(h.a.settingsPanel.changePwErr.Peek(), "当前主密码不正确") {
+		t.Fatalf("应提示当前主密码不正确: %q", h.a.settingsPanel.changePwErr.Peek())
 	}
 
 	// 2. 两次新密码不一致
-	h.a.settingsPanel.currentPassword = masterPassword
-	h.a.settingsPanel.confirmPassword = "mismatched-password"
+	h.a.settingsPanel.currentPassword.Set(masterPassword)
+	h.a.settingsPanel.confirmPassword.Set("mismatched-password")
 	h.tt.Frame()
 	h.click("保存新密码")
-	h.pump("修改主密码结果", func() bool { return !h.a.settingsPanel.changePwBusy })
-	if !strings.Contains(h.a.settingsPanel.changePwErr, "不一致") {
-		t.Fatalf("应提示两次输入不一致: %q", h.a.settingsPanel.changePwErr)
+	h.pump("修改主密码结果", func() bool { return !h.a.settingsPanel.changePwBusy.Peek() })
+	if !strings.Contains(h.a.settingsPanel.changePwErr.Peek(), "不一致") {
+		t.Fatalf("应提示两次输入不一致: %q", h.a.settingsPanel.changePwErr.Peek())
 	}
 
 	// 3. 修改成功
-	h.a.settingsPanel.confirmPassword = "brand-new-password"
+	h.a.settingsPanel.confirmPassword.Set("brand-new-password")
 	h.tt.Frame()
 	h.click("保存新密码")
-	h.pump("修改主密码结果", func() bool { return !h.a.settingsPanel.changePwBusy })
-	if h.a.settingsPanel.changePwOpen {
+	h.pump("修改主密码结果", func() bool { return !h.a.settingsPanel.changePwBusy.Peek() })
+	if h.a.settingsPanel.changePwOpen.Peek() {
 		t.Fatal("修改成功后应收起修改密码表单")
 	}
 
@@ -328,21 +328,21 @@ func TestChangeMasterPasswordFlow(t *testing.T) {
 	}
 
 	// 尝试用旧密码解锁
-	h.a.unlock.password = masterPassword
+	h.a.unlock.password.Set(masterPassword)
 	h.tt.Frame()
 	h.click("解锁")
-	h.pump("解锁结果", func() bool { return !h.a.unlock.busy })
-	if h.a.vault.State() != vault.Locked || !strings.Contains(h.a.unlock.err, "不正确") {
-		t.Fatalf("旧密码解锁应失败: state=%v err=%q", h.a.vault.State(), h.a.unlock.err)
+	h.pump("解锁结果", func() bool { return !h.a.unlock.busy.Peek() })
+	if h.a.vault.State() != vault.Locked || !strings.Contains(h.a.unlock.err.Peek(), "不正确") {
+		t.Fatalf("旧密码解锁应失败: state=%v err=%q", h.a.vault.State(), h.a.unlock.err.Peek())
 	}
 
 	// 用新密码解锁
-	h.a.unlock.password = "brand-new-password"
+	h.a.unlock.password.Set("brand-new-password")
 	h.tt.Frame()
 	h.click("解锁")
-	h.pump("解锁结果", func() bool { return !h.a.unlock.busy })
+	h.pump("解锁结果", func() bool { return !h.a.unlock.busy.Peek() })
 	if h.a.vault.State() != vault.Unlocked {
-		t.Fatalf("新密码解锁失败: state=%v err=%q", h.a.vault.State(), h.a.unlock.err)
+		t.Fatalf("新密码解锁失败: state=%v err=%q", h.a.vault.State(), h.a.unlock.err.Peek())
 	}
 	if len(h.a.hosts) == 0 {
 		t.Fatal("解锁后应恢复主机列表")
@@ -359,26 +359,26 @@ func TestManualLockWithOpenSessions(t *testing.T) {
 
 	// 从命令面板触发锁定
 	h.click("搜索主机和操作")
-	h.a.pal.query = "锁定"
+	h.a.pal.query.Set("锁定")
 	h.tt.Frame()
 	h.click("锁定保险库")
 	h.tt.Frame()
 
 	// 弹窗提示有 1 个会话将关闭
-	if !h.a.askingLock || !h.tt.HasText("锁定将关闭当前打开的 1 个会话") {
-		t.Fatalf("未提示会话将被关闭: askingLock=%v texts=%q", h.a.askingLock, h.tt.Texts())
+	if !h.a.askingLock.Peek() || !h.tt.HasText("锁定将关闭当前打开的 1 个会话") {
+		t.Fatalf("未提示会话将被关闭: askingLock=%v texts=%q", h.a.askingLock.Peek(), h.tt.Texts())
 	}
 
 	// 取消锁定
 	h.click("取消")
 	h.tt.Frame()
-	if h.a.askingLock || h.a.vault.State() != vault.Unlocked || len(h.a.tabs) != 1 {
+	if h.a.askingLock.Peek() || h.a.vault.State() != vault.Unlocked || len(h.a.tabs) != 1 {
 		t.Fatalf("取消后应保持解锁和会话: state=%v tabs=%d", h.a.vault.State(), len(h.a.tabs))
 	}
 
 	// 再次触发并确认锁定
 	h.click("搜索主机和操作")
-	h.a.pal.query = "锁定"
+	h.a.pal.query.Set("锁定")
 	h.tt.Frame()
 	h.click("锁定保险库")
 	h.tt.Frame()
@@ -437,12 +437,14 @@ func TestAutoLockFollowsSystemIdleTime(t *testing.T) {
 	}
 
 	// 锁定前留一个填了一半的密码询问，锁定后内存里不应留下。
-	h.a.auth = authSheet{open: true, secret: "half-typed"}
+	h.a.auth.reset()
+	h.a.auth.secret.Set("half-typed")
+	h.a.auth.open.Set(true)
 	check(16 * time.Minute)
 	if h.a.vault.State() != vault.Locked || len(h.a.tabs) != 0 {
 		t.Fatalf("闲置超过 15 分钟应锁定并关闭会话: state=%v tabs=%d", h.a.vault.State(), len(h.a.tabs))
 	}
-	if h.a.auth.secret != "" || h.a.auth.open || len(h.a.hosts) != 0 {
+	if h.a.auth.secret.Peek() != "" || h.a.auth.open.Peek() || len(h.a.hosts) != 0 {
 		t.Fatal("锁定后不应在内存里留下密码询问或主机信息")
 	}
 	if !h.tt.HasText("Serval 已锁定") {
@@ -450,7 +452,7 @@ func TestAutoLockFollowsSystemIdleTime(t *testing.T) {
 	}
 }
 
-// 设置中关闭“在这台设备上记住”后，安全存储中的密钥被删除，重启需输入主密码。
+// 设置中关闭“在这台设备上记住”后，系统安全存储中的密钥被删除，重启需输入主密码。
 func TestRememberOnDeviceToggleInSettings(t *testing.T) {
 	h := newHarness(t)
 	h.a.rememberOnDevice(true)
@@ -464,7 +466,7 @@ func TestRememberOnDeviceToggleInSettings(t *testing.T) {
 	h.click("安全")
 	h.tt.Frame()
 	if box, ok := h.tt.Find("自动锁定"); ok {
-		h.tt.Scroll(box.X+50, box.Y+50, 0, 300)
+		h.tt.Scroll(ui.Point{X: box.X + 50, Y: box.Y + 50}, 0, 300)
 		h.tt.Frame()
 	}
 	h.click("在这台设备上记住主密码")
@@ -485,11 +487,11 @@ func TestRememberOnDeviceToggleInSettings(t *testing.T) {
 	}
 
 	// 解锁（不勾选在这台设备上记住）
-	h.a.unlock.password = masterPassword
-	h.a.unlock.remember = false
+	h.a.unlock.password.Set(masterPassword)
+	h.a.unlock.remember.Set(false)
 	h.tt.Frame()
 	h.click("解锁")
-	h.pump("解锁结果", func() bool { return !h.a.unlock.busy })
+	h.pump("解锁结果", func() bool { return !h.a.unlock.busy.Peek() })
 	if h.a.vault.State() != vault.Unlocked {
 		t.Fatalf("解锁失败: state=%v", h.a.vault.State())
 	}
@@ -503,7 +505,7 @@ func TestRememberOnDeviceToggleInSettings(t *testing.T) {
 	h.click("安全")
 	h.tt.Frame()
 	if box, ok := h.tt.Find("自动锁定"); ok {
-		h.tt.Scroll(box.X+50, box.Y+50, 0, 300)
+		h.tt.Scroll(ui.Point{X: box.X + 50, Y: box.Y + 50}, 0, 300)
 		h.tt.Frame()
 	}
 	h.click("在这台设备上记住主密码")
@@ -528,7 +530,7 @@ func TestTerminalSettingsPersistAndApplyLive(t *testing.T) {
 	// 打开设置面板并切换到“终端”标签
 	h.click("设置")
 	h.tt.Frame()
-	if !h.a.settingsPanel.open {
+	if !h.a.settingsPanel.open.Peek() {
 		t.Fatal("设置面板未打开")
 	}
 	h.click("终端")
@@ -564,7 +566,7 @@ func TestTerminalSettingsPersistAndApplyLive(t *testing.T) {
 
 	// 修改深色与浅色配色主题前先向下滚，保证配色块都在视口内
 	if box, ok := h.tt.Find("终端字号"); ok {
-		h.tt.Scroll(box.X+50, box.Y+50, 0, 220)
+		h.tt.Scroll(ui.Point{X: box.X + 50, Y: box.Y + 50}, 0, 220)
 		h.tt.Frame()
 	}
 
@@ -661,8 +663,8 @@ func TestRecentHostSaveFailureIsReported(t *testing.T) {
 	}
 	h.a.devicePath = filepath.Join(blocker, "device.json") // 父路径是文件，目录建不出来
 	h.a.recordRecentHost("dev")
-	if !strings.Contains(h.a.notice, "保存最近使用的主机失败") {
-		t.Fatalf("应提示保存失败: %q", h.a.notice)
+	if !strings.Contains(h.a.notice.Peek(), "保存最近使用的主机失败") {
+		t.Fatalf("应提示保存失败: %q", h.a.notice.Peek())
 	}
 	if slices.Contains(h.a.local.RecentHosts, "dev") {
 		t.Fatal("没有保存成功，内存里的设置不应改变")
@@ -683,11 +685,11 @@ func TestRememberedKeyMissingAfterIdentifierChange(t *testing.T) {
 		t.Fatalf("找不到记住的钥匙时应显示锁定页面: state=%v", h.a.vault.State())
 	}
 
-	h.a.unlock.password = masterPassword
-	h.a.unlock.remember = true
+	h.a.unlock.password.Set(masterPassword)
+	h.a.unlock.remember.Set(true)
 	h.tt.Frame()
 	h.click("解锁")
-	h.pump("解锁结果", func() bool { return !h.a.unlock.busy })
+	h.pump("解锁结果", func() bool { return !h.a.unlock.busy.Peek() })
 	if h.a.vault.State() != vault.Unlocked || len(h.a.hosts) != hostsBefore {
 		t.Fatalf("主密码应能解锁且数据完整: state=%v hosts=%d→%d", h.a.vault.State(), hostsBefore, len(h.a.hosts))
 	}
@@ -705,16 +707,16 @@ func TestSettingsShortcutOpensSettings(t *testing.T) {
 	h := newHarness(t)
 	h.tt.Key(chromeShortcut(), ui.KeyComma)
 	h.tt.Frame()
-	if !h.a.settingsPanel.open {
+	if !h.a.settingsPanel.open.Peek() {
 		t.Fatal("按设置快捷键后应打开设置面板")
 	}
 
 	// 已打开时再按快捷键，不应清空正在编辑的草稿
-	h.a.settingsPanel.aiModel = "custom-model"
+	h.a.settingsPanel.aiModel.Set("custom-model")
 	h.tt.Key(chromeShortcut(), ui.KeyComma)
 	h.tt.Frame()
-	if h.a.settingsPanel.aiModel != "custom-model" {
-		t.Fatalf("重复按设置快捷键不应重置草稿: %q", h.a.settingsPanel.aiModel)
+	if h.a.settingsPanel.aiModel.Peek() != "custom-model" {
+		t.Fatalf("重复按设置快捷键不应重置草稿: %q", h.a.settingsPanel.aiModel.Peek())
 	}
 }
 
@@ -734,7 +736,7 @@ func TestTerminalCopyOnSelectAndRightClickPersist(t *testing.T) {
 
 	// 向下滚一点保证选中复制与右键行为在视口内
 	if box, ok := h.tt.Find("字体大小"); ok {
-		h.tt.Scroll(box.X+50, box.Y+50, 0, 200)
+		h.tt.Scroll(ui.Point{X: box.X + 50, Y: box.Y + 50}, 0, 200)
 		h.tt.Frame()
 	}
 	h.click("选中文本时自动复制到剪贴板")
@@ -775,13 +777,12 @@ func TestUnsupportedDeviceSecretsGracefulOnLinux(t *testing.T) {
 	}
 
 	// 打开主密码设置弹窗时不应显示“在这台设备上记住主密钥”
-	h.a.setup.open = true
-	h.a.setup.fresh = true
+	h.a.setup.open.Set(true)
 	h.tt.Frame()
 	if h.tt.HasText("在这台设备上记住主密钥") {
 		t.Fatalf("系统安全存储不可用时 setupDialog 不应提供记住选项: %q", h.tt.Texts())
 	}
-	h.a.setup.open = false
+	h.a.setup.open.Set(false)
 	h.tt.Frame()
 
 	// 打开设置面板并切换到安全页时不应显示“在这台设备上记住主密钥”
@@ -809,12 +810,12 @@ func TestSecurityTabPaletteAndNarrowLayout(t *testing.T) {
 
 	// 命令面板选“已知主机”应直接跳转到设置面板的“安全”分页
 	h.click("搜索主机和操作")
-	h.a.pal.query = "已知主机"
+	h.a.pal.query.Set("已知主机")
 	h.tt.Frame()
 	h.click("已知主机")
 	h.tt.Frame()
-	if !h.a.settingsPanel.open || h.a.settingsPanel.tab != settingsTabSecurity {
-		t.Fatalf("命令面板已知主机应打开安全设置分页: open=%v tab=%v", h.a.settingsPanel.open, h.a.settingsPanel.tab)
+	if !h.a.settingsPanel.open.Peek() || h.a.settingsPanel.tab.Peek() != settingsTabSecurity {
+		t.Fatalf("命令面板已知主机应打开安全设置分页: open=%v tab=%v", h.a.settingsPanel.open.Peek(), h.a.settingsPanel.tab.Peek())
 	}
 	for _, tabLabel := range []string{"通用", "安全", "终端", "同步", "AI"} {
 		box, ok := h.tt.Find(tabLabel)
@@ -840,22 +841,22 @@ func TestPasswordRevealToggleAndReset(t *testing.T) {
 	h.tt.Frame()
 	h.click("显示当前主密码")
 	h.tt.Frame()
-	if !h.a.settingsPanel.showCurrentPw {
+	if !h.a.settingsPanel.showCurrentPw.Peek() {
 		t.Fatal("点击显示当前主密码后应展开明文开关")
 	}
 	h.click("隐藏当前主密码")
 	h.tt.Frame()
-	if h.a.settingsPanel.showCurrentPw {
+	if h.a.settingsPanel.showCurrentPw.Peek() {
 		t.Fatal("点击隐藏当前主密码后应恢复密文")
 	}
 	h.click("显示新主密码")
 	h.tt.Frame()
-	if !h.a.settingsPanel.showNewPw {
+	if !h.a.settingsPanel.showNewPw.Peek() {
 		t.Fatal("点击显示新主密码后应展开明文开关")
 	}
 	h.click("取消")
 	h.tt.Frame()
-	if h.a.settingsPanel.showNewPw {
+	if h.a.settingsPanel.showNewPw.Peek() {
 		t.Fatal("取消修改主密码后应重置明文开关")
 	}
 
@@ -867,17 +868,17 @@ func TestPasswordRevealToggleAndReset(t *testing.T) {
 	h.click("OpenAI")
 	h.tt.Frame()
 	if box, ok := h.tt.Find("API 端点 (Base URL)"); ok {
-		h.tt.Scroll(box.X+50, box.Y+50, 0, 260)
+		h.tt.Scroll(ui.Point{X: box.X + 50, Y: box.Y + 50}, 0, 260)
 		h.tt.Frame()
 	}
 	h.click("显示API Key")
 	h.tt.Frame()
-	if !h.a.settingsPanel.showAIKey {
+	if !h.a.settingsPanel.showAIKey.Peek() {
 		t.Fatal("点击显示API Key后应展开明文开关")
 	}
 	h.click("完成")
 	h.tt.Frame()
-	if h.a.settingsPanel.showAIKey {
+	if h.a.settingsPanel.showAIKey.Peek() {
 		t.Fatal("关闭设置后应重置 AI Key 明文开关")
 	}
 
@@ -887,48 +888,51 @@ func TestPasswordRevealToggleAndReset(t *testing.T) {
 	h.click("添加主机")
 	h.tt.Frame()
 	if box, ok := h.tt.Find("名称"); ok {
-		h.tt.Scroll(box.X+50, box.Y+50, 0, 220)
+		h.tt.Scroll(ui.Point{X: box.X + 50, Y: box.Y + 50}, 0, 220)
 		h.tt.Frame()
 	}
 	h.click("密码")
 	h.tt.Frame()
 	if box, ok := h.tt.Find("认证方式"); ok {
-		h.tt.Scroll(box.X+50, box.Y+50, 0, 120)
+		h.tt.Scroll(ui.Point{X: box.X + 50, Y: box.Y + 50}, 0, 120)
 		h.tt.Frame()
 	}
 	h.click("显示密码")
 	h.tt.Frame()
-	if !h.a.form.showPassword {
+	if !h.a.form.showPassword.Peek() {
 		t.Fatal("点击显示密码后应展开主机表单密码明文开关")
 	}
 	h.click("取消")
 	h.tt.Frame()
-	if h.a.form.showPassword {
+	if h.a.form.showPassword.Peek() {
 		t.Fatal("关闭主机表单后应重置密码明文开关")
 	}
 
 	// 4. 认证弹窗显隐开关，锁定保险库后重置；解锁页显隐开关正常切换
-	h.a.auth = authSheet{open: true, fresh: true, host: h.devHost(), secret: "s3cret"}
+	h.a.auth.reset()
+	h.a.auth.host = h.devHost()
+	h.a.auth.secret.Set("s3cret")
+	h.a.auth.open.Set(true)
 	h.tt.Frame()
 	h.click("显示密码")
 	h.tt.Frame()
-	if !h.a.auth.showSecret {
+	if !h.a.auth.showSecret.Peek() {
 		t.Fatal("点击显示密码后应展开认证弹窗明文开关")
 	}
 	h.a.lockVault()
 	h.tt.Frame()
-	if h.a.auth.showSecret || h.a.auth.secret != "" {
+	if h.a.auth.showSecret.Peek() || h.a.auth.secret.Peek() != "" {
 		t.Fatal("锁定后应清除认证弹窗密码与明文开关")
 	}
 
 	h.click("显示主密码")
 	h.tt.Frame()
-	if !h.a.unlock.showPassword {
+	if !h.a.unlock.showPassword.Peek() {
 		t.Fatal("点击显示主密码后应展开解锁页明文开关")
 	}
 	h.click("隐藏主密码")
 	h.tt.Frame()
-	if h.a.unlock.showPassword {
+	if h.a.unlock.showPassword.Peek() {
 		t.Fatal("点击隐藏主密码后应恢复解锁页密文状态")
 	}
 }
@@ -1026,22 +1030,22 @@ func TestVaultBackupExportRequiresProtectionAndWritesEncryptedFile(t *testing.T)
 	h.click("安全")
 	h.tt.Frame()
 	if box, ok := h.tt.Find("自动锁定"); ok {
-		h.tt.Scroll(box.X+50, box.Y+50, 0, 500)
+		h.tt.Scroll(ui.Point{X: box.X + 50, Y: box.Y + 50}, 0, 500)
 		h.tt.Frame()
 	}
 	h.click("导出加密备份")
 	h.tt.Frame()
-	if !h.a.setup.open {
+	if !h.a.setup.open.Peek() {
 		t.Fatal("未加密保险库导出备份前应先要求设置主密码")
 	}
 
-	h.a.setup.password = "backup-master-pw"
-	h.a.setup.confirm = "backup-master-pw"
+	h.a.setup.password.Set("backup-master-pw")
+	h.a.setup.confirm.Set("backup-master-pw")
 	h.tt.Frame()
 	h.click("设置并继续")
 	h.pump("设置主密码并导出备份", func() bool {
 		_, err := os.Stat(outPath)
-		return !h.a.setup.open && err == nil
+		return !h.a.setup.open.Peek() && err == nil
 	})
 
 	info, err := os.Stat(outPath)
@@ -1085,6 +1089,7 @@ func TestVaultBackupAdoptAndSameVaultMerge(t *testing.T) {
 	}
 	h2.a.vault = emptyVault
 	h2.a.hosts, h2.a.keys, h2.a.proxies, h2.a.snippets, h2.a.forwards = nil, nil, nil, nil, nil
+	h2.a.emitVaultData()
 	h2.a.chooseBackupFile = func() (string, error) { return backup1, nil }
 	h2.tt.Frame()
 
@@ -1093,16 +1098,16 @@ func TestVaultBackupAdoptAndSameVaultMerge(t *testing.T) {
 	h2.click("安全")
 	h2.tt.Frame()
 	if box, ok := h2.tt.Find("自动锁定"); ok {
-		h2.tt.Scroll(box.X+50, box.Y+50, 0, 500)
+		h2.tt.Scroll(ui.Point{X: box.X + 50, Y: box.Y + 50}, 0, 500)
 		h2.tt.Frame()
 	}
 	h2.click("从备份恢复或合并")
 	h2.tt.Frame()
 	if h2.a.vault.State() != vault.Locked || !h2.tt.HasText("Serval 已锁定") {
-		t.Fatalf("空保险库导入加密备份后应进入锁定状态: state=%v err=%q", h2.a.vault.State(), h2.a.settingsPanel.err)
+		t.Fatalf("空保险库导入加密备份后应进入锁定状态: state=%v err=%q", h2.a.vault.State(), h2.a.settingsPanel.err.Peek())
 	}
 
-	h2.a.unlock.password = masterPassword
+	h2.a.unlock.password.Set(masterPassword)
 	h2.tt.Frame()
 	h2.click("解锁")
 	h2.pump("解锁恢复后的保险库", func() bool { return h2.a.vault.State() == vault.Unlocked })
@@ -1134,12 +1139,12 @@ func TestVaultBackupAdoptAndSameVaultMerge(t *testing.T) {
 	h2.click("安全")
 	h2.tt.Frame()
 	if box, ok := h2.tt.Find("自动锁定"); ok {
-		h2.tt.Scroll(box.X+50, box.Y+50, 0, 500)
+		h2.tt.Scroll(ui.Point{X: box.X + 50, Y: box.Y + 50}, 0, 500)
 		h2.tt.Frame()
 	}
 	h2.click("从备份恢复或合并")
 	h2.tt.Frame()
-	if h2.a.settingsPanel.backupPromptOpen {
+	if h2.a.settingsPanel.backupPromptOpen.Peek() {
 		t.Fatal("同 ID 保险库合并应使用当前密钥直接合并，不应再问密码")
 	}
 	if got, ok := h2.a.hostByID("h-beta"); !ok || got.Address != "10.2.2.2" {
@@ -1186,30 +1191,30 @@ func TestVaultBackupCrossVaultEncryptedUnlockAndMerge(t *testing.T) {
 	h.click("安全")
 	h.tt.Frame()
 	if box, ok := h.tt.Find("自动锁定"); ok {
-		h.tt.Scroll(box.X+50, box.Y+50, 0, 500)
+		h.tt.Scroll(ui.Point{X: box.X + 50, Y: box.Y + 50}, 0, 500)
 		h.tt.Frame()
 	}
 	h.click("从备份恢复或合并")
 	h.tt.Frame()
-	if !h.a.settingsPanel.backupPromptOpen || !h.tt.HasText("输入备份主密码") {
+	if !h.a.settingsPanel.backupPromptOpen.Peek() || !h.tt.HasText("输入备份主密码") {
 		t.Fatalf("跨库加密备份应提示输入备份主密码: open=%v err=%q texts=%q",
-			h.a.settingsPanel.backupPromptOpen, h.a.settingsPanel.err, h.tt.Texts())
+			h.a.settingsPanel.backupPromptOpen.Peek(), h.a.settingsPanel.err.Peek(), h.tt.Texts())
 	}
 
 	// 先输错密码
-	h.a.settingsPanel.backupPassword = "wrong-password"
+	h.a.settingsPanel.backupPassword.Set("wrong-password")
 	h.tt.Frame()
 	h.click("解锁并合并")
-	h.pump("错误密码反馈", func() bool { return !h.a.settingsPanel.backupBusy && h.a.settingsPanel.backupErr != "" })
-	if !strings.Contains(h.a.settingsPanel.backupErr, "备份主密码不正确") {
-		t.Fatalf("密码错误应提示备份主密码不正确: %q", h.a.settingsPanel.backupErr)
+	h.pump("错误密码反馈", func() bool { return !h.a.settingsPanel.backupBusy.Peek() && h.a.settingsPanel.backupErr.Peek() != "" })
+	if !strings.Contains(h.a.settingsPanel.backupErr.Peek(), "备份主密码不正确") {
+		t.Fatalf("密码错误应提示备份主密码不正确: %q", h.a.settingsPanel.backupErr.Peek())
 	}
 
 	// 再输对密码，在后台解锁并合并所有缺失记录
-	h.a.settingsPanel.backupPassword = "other-vault-pw"
+	h.a.settingsPanel.backupPassword.Set("other-vault-pw")
 	h.tt.Frame()
 	h.click("解锁并合并")
-	h.pump("跨库备份合并完成", func() bool { return !h.a.settingsPanel.backupPromptOpen && !h.a.settingsPanel.backupBusy })
+	h.pump("跨库备份合并完成", func() bool { return !h.a.settingsPanel.backupPromptOpen.Peek() && !h.a.settingsPanel.backupBusy.Peek() })
 
 	if got, ok := h.a.hostByID("h-cross"); !ok || got.Password != "cross-secret" {
 		t.Fatalf("跨库合并缺少主机或密码: ok=%v host=%+v", ok, got)
@@ -1235,10 +1240,10 @@ func TestVaultBackupCrossVaultEncryptedUnlockAndMerge(t *testing.T) {
 	hostCount := len(h.a.hosts)
 	h.click("从备份恢复或合并")
 	h.tt.Frame()
-	h.a.settingsPanel.backupPassword = "other-vault-pw"
+	h.a.settingsPanel.backupPassword.Set("other-vault-pw")
 	h.tt.Frame()
 	h.click("解锁并合并")
-	h.pump("重复合并校验", func() bool { return !h.a.settingsPanel.backupPromptOpen && !h.a.settingsPanel.backupBusy })
+	h.pump("重复合并校验", func() bool { return !h.a.settingsPanel.backupPromptOpen.Peek() && !h.a.settingsPanel.backupBusy.Peek() })
 	if len(h.a.hosts) != hostCount {
 		t.Fatalf("重复导入同一备份不应增加主机数量: %d -> %d", hostCount, len(h.a.hosts))
 	}

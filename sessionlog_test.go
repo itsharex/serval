@@ -197,7 +197,7 @@ func TestSessionLogSettingAndRemoteOutput(t *testing.T) {
 	h.click("记录终端输出")
 	h.pump("取消选择", func() bool { return picks > seen && !h.a.sessionLogPicking })
 	h.tt.Frame()
-	if h.a.sessionLogPicking || h.a.local.SessionLog || h.a.settingsPanel.sessionLog {
+	if h.a.sessionLogPicking || h.a.local.SessionLog || h.a.settingsPanel.sessionLog.Peek() {
 		t.Fatal("取消选择文件夹后不应打开记录")
 	}
 

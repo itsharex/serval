@@ -177,7 +177,6 @@ func (a *app) runFolderDownload(t *tab, remoteRoot, localRoot, name string) {
 		a.post(func() {
 			defer cancel()
 			tr.done.Store(true)
-			t.emitTransfers()
 			done := tr.filesDone.Load()
 			switch {
 			case ctx.Err() != nil:
@@ -199,6 +198,7 @@ func (a *app) runFolderDownload(t *tab, remoteRoot, localRoot, name string) {
 					a.openLocal(a.localDir)
 				}
 			}
+			t.emitTransfers()
 			a.maybeScheduleHideFloatingQueue(t)
 		})
 	}()
@@ -444,7 +444,6 @@ func (a *app) runTransferOwned(t *tab, kind transferKind, remotePath, localPath,
 		a.post(func() {
 			defer cancel()
 			tr.done.Store(true)
-			t.emitTransfers()
 			upload := kind == transferUpload
 			switch {
 			case ctx.Err() != nil:
@@ -485,6 +484,7 @@ func (a *app) runTransferOwned(t *tab, kind transferKind, remotePath, localPath,
 					a.openLocal(a.localDir)
 				}
 			}
+			t.emitTransfers()
 			a.maybeScheduleHideFloatingQueue(t)
 		})
 	}()

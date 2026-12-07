@@ -138,8 +138,8 @@ func TestTabReorderShortcutsAndMenu(t *testing.T) {
 	if err := h.tt.RightClick("本机"); err != nil {
 		t.Fatalf("右键标签页失败: %v", err)
 	}
-	if err := h.tt.ChooseMenuItem("左移标签页"); err != nil {
-		t.Fatalf("选择左移标签页失败: %v，菜单=%q", err, h.tt.Menu())
+	if err := h.chooseMenu("左移标签页"); err != nil {
+		t.Fatalf("选择左移标签页失败: %v，菜单=%q", err, h.menuItems())
 	}
 	h.tt.Frame()
 	if h.a.tabs[0] != second || h.a.tabs[1] != first || h.a.active != 0 {
@@ -150,8 +150,8 @@ func TestTabReorderShortcutsAndMenu(t *testing.T) {
 	if err := h.tt.RightClick("本机"); err != nil {
 		t.Fatalf("右键标签页失败: %v", err)
 	}
-	if err := h.tt.ChooseMenuItem("右移标签页"); err != nil {
-		t.Fatalf("选择右移标签页失败: %v，菜单=%q", err, h.tt.Menu())
+	if err := h.chooseMenu("右移标签页"); err != nil {
+		t.Fatalf("选择右移标签页失败: %v，菜单=%q", err, h.menuItems())
 	}
 	h.tt.Frame()
 	if h.a.tabs[0] != first || h.a.tabs[1] != second || h.a.active != 1 {
@@ -225,7 +225,7 @@ func TestTabBarConnectingIndicatorWhenTabsOpen(t *testing.T) {
 
 func TestTabBarNewTabButtonAndOverflowScroll(t *testing.T) {
 	h := newHarness(t)
-	h.tt.SetSize(760, 420)
+	h.tt.Resize(760, 420)
 	h.tt.Frame()
 
 	for i := 0; i < 8; i++ {
@@ -258,7 +258,7 @@ func TestPaneMoreMenuSplitReconnectAndClose(t *testing.T) {
 
 	h.click("窗格操作")
 	h.tt.Frame()
-	menuItems := h.tt.Menu()
+	menuItems := h.menuItems()
 	if slices.Contains(menuItems, "用 AI 分析终端输出") {
 		t.Fatalf("窗格更多菜单不应再重复 AI 分析按钮: %q", menuItems)
 	}
@@ -266,7 +266,7 @@ func TestPaneMoreMenuSplitReconnectAndClose(t *testing.T) {
 		t.Fatalf("窗格更多菜单缺少拆分/重连/关闭操作: %q", menuItems)
 	}
 
-	if err := h.tt.ChooseMenuItem("向右拆分"); err != nil {
+	if err := h.chooseMenu("向右拆分"); err != nil {
 		t.Fatalf("从窗格菜单拆分失败: %v", err)
 	}
 	h.pump("等待拆分完成", func() bool { return tb.root.leaves() == 2 })
@@ -274,7 +274,7 @@ func TestPaneMoreMenuSplitReconnectAndClose(t *testing.T) {
 	second := tb.focus
 	h.click(fmt.Sprintf("窗格操作 %d", paneOrdinal(tb.root, second)))
 	h.tt.Frame()
-	if err := h.tt.ChooseMenuItem("关闭窗格"); err != nil {
+	if err := h.chooseMenu("关闭窗格"); err != nil {
 		t.Fatalf("从窗格菜单关闭窗格失败: %v", err)
 	}
 	h.tt.Frame()
@@ -287,7 +287,7 @@ func TestPaneMoreMenuSplitReconnectAndClose(t *testing.T) {
 // 标签栏右侧的文件 / AI / 查找按钮必须为其让出安全间距，且侧栏搜索栏快捷键按钮不能换行溢出。
 func TestWindowsTitleBarCaptionButtonsDoNotOverlapTabActions(t *testing.T) {
 	h := newHarness(t)
-	h.a.testTitleBar = &ui.TitleBar{Height: 32, Right: 138, Bottom: 32}
+	h.tt.SetTitleBar(ui.TitleBar{Height: 32, Right: 138, Bottom: 32})
 	h.tt.Frame()
 	h.connectDev()
 	h.tt.Frame()
@@ -309,13 +309,13 @@ func TestWindowsTitleBarCaptionButtonsDoNotOverlapTabActions(t *testing.T) {
 
 	h.click(locales.ViewFilesShortcut(shortcutText("J")))
 	h.tt.Frame()
-	if !h.a.filesOpen {
+	if !h.a.filesOpen.Peek() {
 		t.Fatal("避让右上角控制区后应能正常点击打开 SFTP 文件抽屉")
 	}
 
 	h.click("AI Agent（" + shortcutText("I") + "）")
 	h.tt.Frame()
-	if !h.a.ai.open {
+	if !h.a.ai.open.Peek() {
 		t.Fatal("避让右上角控制区后应能正常点击打开 AI Agent 抽屉")
 	}
 

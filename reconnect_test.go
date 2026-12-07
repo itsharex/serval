@@ -62,8 +62,8 @@ func TestAutoReconnectStopsOnHostKeyChange(t *testing.T) {
 	}
 	defer impostor.Close()
 	h.pump("停止重连", func() bool { return !tb.reconnecting })
-	if !strings.Contains(h.a.notice, "主机密钥和上次不同") || !strings.Contains(h.a.notice, "已停止自动重连") {
-		t.Fatalf("应说明停止原因: %q", h.a.notice)
+	if !strings.Contains(h.a.notice.Peek(), "主机密钥和上次不同") || !strings.Contains(h.a.notice.Peek(), "已停止自动重连") {
+		t.Fatalf("应说明停止原因: %q", h.a.notice.Peek())
 	}
 	attempt := tb.reconnectAttempt
 	time.Sleep(300 * time.Millisecond) // 重试间隔是 50 ms，停止后不应再有新的尝试
@@ -148,6 +148,7 @@ func TestEnterReconnectsEndedTerminal(t *testing.T) {
 
 	// 正在自动重连时按 Enter 不应重复替换标签页
 	tb.reconnecting = true
+	tb.emitReconnect()
 	h.tt.Frame()
 	h.tt.Key(0, ui.KeyEnter)
 	h.tt.Frame()
@@ -155,6 +156,7 @@ func TestEnterReconnectsEndedTerminal(t *testing.T) {
 		t.Fatal("自动重连期间按 Enter 不应替换标签页")
 	}
 	tb.reconnecting = false
+	tb.emitReconnect()
 	h.tt.Frame()
 
 	// 查找栏打开并聚焦时按 Enter 应留在查找栏，不应误触发重连
@@ -165,8 +167,8 @@ func TestEnterReconnectsEndedTerminal(t *testing.T) {
 	if h.a.current() != tb {
 		t.Fatal("焦点在查找栏时按 Enter 不应触发终端重连")
 	}
-	tb.focus.searchOpen = false
-	tb.focus.termHandle.Focus()
+	tb.focus.searchOpen.Set(false)
+	tb.focus.termEl.Focus()
 	h.tt.Frame()
 
 	// 焦点回到已断连的终端后按 Enter 应触发重连并恢复为新的可用会话
@@ -253,8 +255,8 @@ func TestAutoReconnectOpenShellStallDoesNotBlockMainThread(t *testing.T) {
 	h.a.openShellTimeout = 150 * time.Millisecond
 
 	h.click("stall")
-	h.pump("密码询问", func() bool { return h.a.auth.open })
-	h.a.auth.secret = testPassword
+	h.pump("密码询问", func() bool { return h.a.auth.open.Peek() })
+	h.a.auth.secret.Set(testPassword)
 	h.tt.Frame()
 	h.click("连接")
 	h.pump("主机密钥询问", func() bool { return len(h.a.prompts) > 0 })
@@ -483,8 +485,8 @@ func TestSplitOpenShellTimeoutRecoversSplittingFlag(t *testing.T) {
 	h.a.openShellTimeout = 150 * time.Millisecond
 
 	h.click("split-stall")
-	h.pump("密码询问", func() bool { return h.a.auth.open })
-	h.a.auth.secret = testPassword
+	h.pump("密码询问", func() bool { return h.a.auth.open.Peek() })
+	h.a.auth.secret.Set(testPassword)
 	h.tt.Frame()
 	h.click("连接")
 	h.pump("主机密钥询问", func() bool { return len(h.a.prompts) > 0 })
@@ -493,9 +495,9 @@ func TestSplitOpenShellTimeoutRecoversSplittingFlag(t *testing.T) {
 	tb := h.a.tabs[0]
 
 	h.a.split(tb, true)
-	h.pump("分屏超时恢复 splitting 状态", func() bool { return !tb.splitting && h.a.notice != "" })
-	if !strings.Contains(h.a.notice, "拆分窗格失败") || !strings.Contains(h.a.notice, "连接超时") {
-		t.Fatalf("期望分屏超时提示，实际为 %q", h.a.notice)
+	h.pump("分屏超时恢复 splitting 状态", func() bool { return !tb.splitting && h.a.notice.Peek() != "" })
+	if !strings.Contains(h.a.notice.Peek(), "拆分窗格失败") || !strings.Contains(h.a.notice.Peek(), "连接超时") {
+		t.Fatalf("期望分屏超时提示，实际为 %q", h.a.notice.Peek())
 	}
 	if tb.root.leaves() != 1 {
 		t.Fatalf("分屏失败后应保持 1 个窗格，实际为 %d", tb.root.leaves())

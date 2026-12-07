@@ -88,18 +88,18 @@ func TestForwardRuleAddStartStopDelete(t *testing.T) {
 	h.tt.Frame()
 
 	p := &h.a.forwardPanel
-	p.name = "fwd-db"
-	p.bindHost = "127.0.0.1"
-	p.bindPort = strconv.Itoa(listenPort)
-	p.targetHost = echoHost
-	p.targetPort = strconv.Itoa(echoPort)
-	p.hostID = h.devHost().ID
-	p.kind = 0
+	p.name.Set("fwd-db")
+	p.bindHost.Set("127.0.0.1")
+	p.bindPort.Set(strconv.Itoa(listenPort))
+	p.targetHost.Set(echoHost)
+	p.targetPort.Set(strconv.Itoa(echoPort))
+	p.hostID.Set(h.devHost().ID)
+	p.kind.Set(0)
 	h.tt.Frame()
 	h.click("保存转发")
 	h.tt.Frame()
-	if h.a.forwardPanel.editing || h.a.forwardPanel.err != "" || len(h.a.forwards) != 1 {
-		t.Fatalf("应保存一条规则: editing=%v err=%q forwards=%+v", h.a.forwardPanel.editing, h.a.forwardPanel.err, h.a.forwards)
+	if h.a.forwardPanel.editing.Peek() || h.a.forwardPanel.err.Peek() != "" || len(h.a.forwards) != 1 {
+		t.Fatalf("应保存一条规则: editing=%v err=%q forwards=%+v", h.a.forwardPanel.editing.Peek(), h.a.forwardPanel.err.Peek(), h.a.forwards)
 	}
 	if !h.tt.HasText("连接 dev 后自动开启") {
 		t.Fatalf("未连接时应说明会自动开启: %q", h.tt.Texts())
@@ -152,13 +152,13 @@ func TestForwardRuleAddStartStopDelete(t *testing.T) {
 	// 保存正在监听的规则要等旧端口放开再听，否则会报端口占用。
 	h.click("fwd-db")
 	h.tt.Frame()
-	if !h.a.forwardPanel.editing {
+	if !h.a.forwardPanel.editing.Peek() {
 		t.Fatal("点名称应进入编辑")
 	}
 	h.click("保存转发")
 	var again string
 	h.pump("保存后重新监听", func() bool {
-		if h.a.forwardPanel.err != "" || len(h.a.tunnels) != 1 {
+		if h.a.forwardPanel.err.Peek() != "" || len(h.a.tunnels) != 1 {
 			return false
 		}
 		for _, live := range h.a.tunnels {
@@ -198,13 +198,13 @@ func TestForwardRuleAddStartStopDelete(t *testing.T) {
 	h.click("删除")
 	h.tt.Frame()
 	if len(h.a.forwards) != 0 || len(h.a.tunnels) != 0 {
-		t.Fatalf("删除后应没有规则和监听: forwards=%d tunnels=%d err=%q", len(h.a.forwards), len(h.a.tunnels), h.a.forwardPanel.err)
+		t.Fatalf("删除后应没有规则和监听: forwards=%d tunnels=%d err=%q", len(h.a.forwards), len(h.a.tunnels), h.a.forwardPanel.err.Peek())
 	}
 }
 
 func TestForwardLongNameAndHostSelect(t *testing.T) {
 	h := newHarness(t)
-	h.tt.SetSize(1100, 720)
+	h.tt.Resize(1100, 720)
 	longName := strings.Repeat("超长端口转发规则名称-", 5) + "tail"
 	if err := h.a.apply(forwardChange(hosts.Forward{
 		ID:         "f-long",

@@ -48,7 +48,7 @@ func TestDrawerDropUploadsIntoListedDir(t *testing.T) {
 	if !ok {
 		t.Fatalf("找不到上传按钮: %q", h.tt.Texts())
 	}
-	if !h.tt.DropFiles(box.X+4, box.Y+4, local) {
+	if !h.tt.DropFiles(ui.Point{X: box.X + 4, Y: box.Y + 4}, local) {
 		t.Fatal("拖进文件抽屉的文件应被接住")
 	}
 	h.pump("上传到抽屉当前目录", func() bool {
@@ -110,8 +110,8 @@ func TestDownloadFolderToChosenDir(t *testing.T) {
 	}
 	parent := t.TempDir()
 	h.a.chooseDownloadFolder = func() (string, error) { return parent, nil }
-	if err := h.tt.ChooseMenuItem("下载文件夹"); err != nil {
-		t.Fatalf("选择下载文件夹失败: %v，菜单 %q", err, h.tt.Menu())
+	if err := h.chooseMenu("下载文件夹"); err != nil {
+		t.Fatalf("选择下载文件夹失败: %v，菜单 %q", err, h.menuItems())
 	}
 	h.pump("文件夹下载完成", func() bool {
 		return len(tb.transfers) == 1 && tb.transfers[0].done.Load() && tb.transfers[0].err == ""
@@ -245,8 +245,8 @@ func TestDragOutSeparatesTabs(t *testing.T) {
 
 	// 连上第二台主机，新标签成为当前标签。
 	h.click("second")
-	h.pump("密码询问", func() bool { return h.a.auth.open })
-	h.a.auth.secret = testPassword
+	h.pump("密码询问", func() bool { return h.a.auth.open.Peek() })
+	h.a.auth.secret.Set(testPassword)
 	h.tt.Frame()
 	h.click("连接")
 	h.pump("第二台主机指纹", func() bool { return len(h.a.prompts) > 0 })
@@ -302,10 +302,10 @@ func dragRow(t *testing.T, h *harness, label string) {
 		t.Fatalf("找不到 %s: %q", label, h.tt.Texts())
 	}
 	x, y := box.X+box.W/2, box.Y+min(box.H/2, 8)
-	h.tt.Press(x, y)
-	h.tt.Move(x+24, y)
+	h.tt.Press(ui.Point{X: x, Y: y}, 0)
+	h.tt.MoveTo(ui.Point{X: x + 24, Y: y})
 	// 松手在窗口外：窗口里的另一栏不接这次拖动，才会开始准备拖到桌面的副本。
-	h.tt.Release(-20, -20)
+	h.tt.Release(ui.Point{X: -20, Y: -20})
 	h.tt.Frame()
 	h.tt.Key(0, ui.KeyEscape)
 	h.tt.Frame()
@@ -345,6 +345,7 @@ func TestTransferQueueRetryDismissAndClearFinished(t *testing.T) {
 	doneItem := &fileTransfer{id: 99999, kind: transferUpload, fileName: "second-done.txt"}
 	doneItem.done.Store(true)
 	tb.transfers = append(tb.transfers, doneItem)
+	tb.emitTransfers()
 	h.tt.Frame()
 	h.click("移除传输记录 retry-target.txt")
 	h.tt.Frame()
@@ -369,7 +370,7 @@ func TestDrawerDragFilesHoverOverlay(t *testing.T) {
 	if !ok {
 		t.Fatalf("找不到上传按钮: %q", h.tt.Texts())
 	}
-	if !h.tt.DragFiles(box.X+4, box.Y+4) {
+	if !h.tt.DragFiles(ui.Point{X: box.X + 4, Y: box.Y + 4}) {
 		t.Fatal("拖入文件抽屉区域时应接收文件悬停")
 	}
 	h.tt.Frame()

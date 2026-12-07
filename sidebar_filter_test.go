@@ -26,37 +26,37 @@ func TestSidebarFilterHidesOtherHosts(t *testing.T) {
 	)
 	h.tt.Frame()
 
-	h.a.hostFilter = "WEB"
+	h.a.hostFilter.Set("WEB")
 	h.tt.Frame()
 	texts := h.tt.Texts()
 	if textIndex(texts, "web-01") < 0 || textIndex(texts, "prod-db") >= 0 || textIndex(texts, "dev") >= 0 {
 		t.Fatalf("应按名称过滤（不区分大小写）: %q", texts)
 	}
-	if h.a.pal.open {
+	if h.a.pal.open.Peek() {
 		t.Fatal("过滤主机不应打开命令面板")
 	}
 
-	h.a.hostFilter = "10.9.9.9"
+	h.a.hostFilter.Set("10.9.9.9")
 	h.tt.Frame()
 	texts = h.tt.Texts()
 	if textIndex(texts, "prod-db") < 0 || textIndex(texts, "web-01") >= 0 {
 		t.Fatalf("应按地址过滤: %q", texts)
 	}
 
-	h.a.hostFilter = "admin"
+	h.a.hostFilter.Set("admin")
 	h.tt.Frame()
 	if textIndex(h.tt.Texts(), "prod-db") < 0 {
 		t.Fatalf("应按用户名过滤: %q", h.tt.Texts())
 	}
 
-	h.a.hostFilter = "站点"
+	h.a.hostFilter.Set("站点")
 	h.tt.Frame()
 	texts = h.tt.Texts()
 	if textIndex(texts, "web-01") < 0 || textIndex(texts, "prod-db") >= 0 {
 		t.Fatalf("应按分组过滤: %q", texts)
 	}
 
-	h.a.hostFilter = "没有这台"
+	h.a.hostFilter.Set("没有这台")
 	h.tt.Frame()
 	if !h.tt.HasText("没有匹配的主机") || textIndex(h.tt.Texts(), "web-01") >= 0 {
 		t.Fatalf("无匹配时应提示: %q", h.tt.Texts())
@@ -108,13 +108,13 @@ func TestSidebarGroupCollapseIsLocal(t *testing.T) {
 		t.Fatalf("重启后分组应仍然折叠: %q", h.tt.Texts())
 	}
 
-	h.a.hostFilter = "prod-db"
+	h.a.hostFilter.Set("prod-db")
 	h.tt.Frame()
 	if textIndex(h.tt.Texts(), "prod-db") < 0 {
 		t.Fatalf("过滤时应暂时展开折叠的分组: %q", h.tt.Texts())
 	}
 
-	h.a.hostFilter = ""
+	h.a.hostFilter.Set("")
 	h.tt.Frame()
 	h.click("展开 " + defaultGroup)
 	h.tt.Frame()
@@ -143,12 +143,12 @@ func TestSidebarTagFiltering(t *testing.T) {
 	h.click("清空")
 	h.tt.Frame()
 	texts = h.tt.Texts()
-	if h.a.activeTag != "" || textIndex(texts, "web-01") < 0 || textIndex(texts, "stage-db") < 0 {
-		t.Fatalf("清空后应恢复展示全部主机: activeTag=%q texts=%q", h.a.activeTag, texts)
+	if h.a.activeTag.Peek() != "" || textIndex(texts, "web-01") < 0 || textIndex(texts, "stage-db") < 0 {
+		t.Fatalf("清空后应恢复展示全部主机: activeTag=%q texts=%q", h.a.activeTag.Peek(), texts)
 	}
 
 	// 搜索框也应能匹配主机标签
-	h.a.hostFilter = "staging"
+	h.a.hostFilter.Set("staging")
 	h.tt.Frame()
 	texts = h.tt.Texts()
 	if textIndex(texts, "stage-db") < 0 || textIndex(texts, "web-01") >= 0 {

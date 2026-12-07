@@ -29,6 +29,7 @@ func (a *app) toggleMonitor(t *tab) {
 	if t == nil || t.local || t.host.EffectiveProtocol() != hosts.ProtocolSSH {
 		return
 	}
+	t.initSignals()
 	open := !t.monitorOpen.Peek()
 	t.monitorOpen.Set(open)
 	if t.host.ID != "" {

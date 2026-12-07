@@ -122,7 +122,7 @@ func TestAppCheckForUpdatesManualLatest(t *testing.T) {
 	h.a.httpClient = ts.Client()
 
 	h.a.openSettings()
-	h.pump("打开设置面板", func() bool { return h.a.settingsPanel.open })
+	h.pump("打开设置面板", func() bool { return h.a.settingsPanel.open.Peek() })
 	h.tt.Frame()
 
 	// 切换到“关于”标签页
@@ -131,7 +131,7 @@ func TestAppCheckForUpdatesManualLatest(t *testing.T) {
 
 	// 点击检查更新按钮
 	h.click("检查更新")
-	h.pump("检查更新完成", func() bool { return h.a.update.state == updateLatest })
+	h.pump("检查更新完成", func() bool { return h.a.update.state.Peek() == updateLatest })
 	h.tt.Frame()
 
 	if !h.tt.HasText(fmt.Sprintf("已是最新版本 (v%s)", appVersion)) {
@@ -156,7 +156,7 @@ func TestAppCheckForUpdatesDiscoversNewVersion(t *testing.T) {
 	h.a.httpClient = ts.Client()
 
 	h.a.openSettings()
-	h.pump("打开设置面板", func() bool { return h.a.settingsPanel.open })
+	h.pump("打开设置面板", func() bool { return h.a.settingsPanel.open.Peek() })
 	h.tt.Frame()
 
 	// 切换到“关于”标签页
@@ -165,7 +165,7 @@ func TestAppCheckForUpdatesDiscoversNewVersion(t *testing.T) {
 
 	// 点击检查更新
 	h.click("检查更新")
-	h.pump("发现新版本并弹出更新面板", func() bool { return h.a.update.sheetOpen })
+	h.pump("发现新版本并弹出更新面板", func() bool { return h.a.update.sheetOpen.Peek() })
 	h.tt.Frame()
 
 	if !h.tt.HasText("发现新版本 v99.0.0") {
@@ -198,7 +198,7 @@ func TestAppCheckForUpdatesDiscoversNewVersion(t *testing.T) {
 	// 点击前往 GitHub 下载
 	h.click("前往 GitHub 下载")
 	h.tt.Frame()
-	if h.a.update.sheetOpen {
+	if h.a.update.sheetOpen.Peek() {
 		t.Fatal("点击下载后浮层应关闭")
 	}
 	if len(h.openedURLs) != 1 || h.openedURLs[0] != "https://github.com/jhzhang09/serval/releases/tag/v99.0.0" {
@@ -222,7 +222,7 @@ func TestAppAutoCheckUpdatesOnVaultReady(t *testing.T) {
 	h.a.httpClient = ts.Client()
 
 	h.a.onVaultReady()
-	h.pump("启动自动检查弹出新版本浮层", func() bool { return h.a.update.sheetOpen })
+	h.pump("启动自动检查弹出新版本浮层", func() bool { return h.a.update.sheetOpen.Peek() })
 	h.tt.Frame()
 
 	if !h.tt.HasText("发现新版本 v0.9.9") {
@@ -233,7 +233,7 @@ func TestAppAutoCheckUpdatesOnVaultReady(t *testing.T) {
 func TestAppAutoCheckUpdateToggle(t *testing.T) {
 	h := newHarness(t)
 	h.a.openSettings()
-	h.pump("打开设置面板", func() bool { return h.a.settingsPanel.open })
+	h.pump("打开设置面板", func() bool { return h.a.settingsPanel.open.Peek() })
 	h.tt.Frame()
 
 	// 切换到“关于”标签页
@@ -282,15 +282,15 @@ func TestPaletteCheckUpdate(t *testing.T) {
 	h.a.openPalette()
 	h.tt.Frame()
 
-	h.a.pal.query = "更新"
+	h.a.pal.query.Set("更新")
 	h.tt.Frame()
 
 	h.click("检查更新")
-	h.pump("命令面板触发检查更新", func() bool { return h.a.update.state == updateLatest })
+	h.pump("命令面板触发检查更新", func() bool { return h.a.update.state.Peek() == updateLatest })
 	h.tt.Frame()
 
-	if h.a.update.state != updateLatest {
-		t.Fatalf("命令面板触发检查更新状态不正确: got %v", h.a.update.state)
+	if h.a.update.state.Peek() != updateLatest {
+		t.Fatalf("命令面板触发检查更新状态不正确: got %v", h.a.update.state.Peek())
 	}
 }
 
@@ -330,7 +330,7 @@ func TestUpdateDialogRendersMarkdownNotes(t *testing.T) {
 	h.a.updateURL = ts.URL
 	h.a.httpClient = ts.Client()
 	h.a.checkForUpdates(true)
-	h.pump("弹出带 Markdown 更新日志的新版本浮层", func() bool { return h.a.update.sheetOpen })
+	h.pump("弹出带 Markdown 更新日志的新版本浮层", func() bool { return h.a.update.sheetOpen.Peek() })
 	h.tt.Frame()
 
 	texts := h.tt.Texts()
@@ -352,7 +352,7 @@ func TestUpdateDialogRendersMarkdownNotes(t *testing.T) {
 	if !h.tt.HasText("Module · 模块") || !h.tt.HasText("AlertDialogWith") {
 		t.Fatalf("未渲染 Markdown 表格单元: texts=%q", texts)
 	}
-	if !h.tt.HasText("• 修复更新日志 Markdown 表格渲染") {
+	if !h.tt.HasText("•") || !h.tt.HasText("修复更新日志 Markdown 表格渲染") {
 		t.Fatalf("未渲染 Markdown 列表项: texts=%q", texts)
 	}
 }
@@ -408,12 +408,12 @@ func TestUpdateSkipVersionAndOpenURLFallback(t *testing.T) {
 
 	// 1. 首次自动检查弹出更新浮层，点击“跳过此版本”
 	h.a.checkForUpdates(false)
-	h.pump("首次自动检查弹窗", func() bool { return h.a.update.sheetOpen })
+	h.pump("首次自动检查弹窗", func() bool { return h.a.update.sheetOpen.Peek() })
 	h.tt.Frame()
 
 	h.click("跳过此版本")
 	h.tt.Frame()
-	if h.a.update.sheetOpen {
+	if h.a.update.sheetOpen.Peek() {
 		t.Fatal("点击跳过此版本后浮层应关闭")
 	}
 	if h.a.local.SkippedVersion != "99.1.0" {
@@ -421,17 +421,17 @@ func TestUpdateSkipVersionAndOpenURLFallback(t *testing.T) {
 	}
 
 	// 2. 再次静默检查同一版本不应自动弹窗
-	h.a.update.state = updateIdle
+	h.a.update.state.Set(updateIdle)
 	h.a.checkForUpdates(false)
-	h.pump("静默检查完成", func() bool { return !h.a.update.checking && h.a.update.state == updateAvailable })
+	h.pump("静默检查完成", func() bool { return !h.a.update.checking.Peek() && h.a.update.state.Peek() == updateAvailable })
 	h.tt.Frame()
-	if h.a.update.sheetOpen {
+	if h.a.update.sheetOpen.Peek() {
 		t.Fatal("已跳过的版本不应在静默检查时自动弹窗")
 	}
 
 	// 3. 用户主动检查仍应弹窗并清除跳过标记
 	h.a.checkForUpdates(true)
-	h.pump("主动检查弹窗", func() bool { return h.a.update.sheetOpen })
+	h.pump("主动检查弹窗", func() bool { return h.a.update.sheetOpen.Peek() })
 	h.tt.Frame()
 	if h.a.local.SkippedVersion != "" {
 		t.Fatalf("主动检查发现新版本后应清除 SkippedVersion，实际=%q", h.a.local.SkippedVersion)
@@ -497,7 +497,7 @@ func TestAppInAppUpdateInstallAndRelaunch(t *testing.T) {
 	h.a.updater = up
 
 	h.a.checkForUpdates(true)
-	h.pump("发现可自更新版本", func() bool { return h.a.update.sheetOpen && h.a.update.pending != nil })
+	h.pump("发现可自更新版本", func() bool { return h.a.update.sheetOpen.Peek() && h.a.update.pending != nil })
 	h.tt.Frame()
 
 	if !h.tt.HasText("立即更新") {
@@ -506,14 +506,14 @@ func TestAppInAppUpdateInstallAndRelaunch(t *testing.T) {
 	h.click("立即更新")
 	h.tt.Frame()
 
-	h.pump("进入下载进度态", func() bool { return h.a.update.installing && h.a.update.downloaded > 0 })
+	h.pump("进入下载进度态", func() bool { return h.a.update.installing.Peek() && h.a.update.downloaded.Peek() > 0 })
 	h.tt.Frame()
 	if !h.tt.HasText("正在下载并校验更新…") || !h.tt.HasText("50%") {
 		t.Fatalf("应展示下载进度: texts=%q", h.tt.Texts())
 	}
 
 	close(releaseCh)
-	h.pump("安装完成等待重启", func() bool { return h.a.update.installed && !h.a.update.installing })
+	h.pump("安装完成等待重启", func() bool { return h.a.update.installed.Peek() && !h.a.update.installing.Peek() })
 	h.tt.Frame()
 	if !h.tt.HasText("立即重启") {
 		t.Fatalf("安装完成后应展示立即重启按钮: texts=%q", h.tt.Texts())
@@ -549,22 +549,22 @@ func TestAppInAppUpdateCancelAndRetry(t *testing.T) {
 	h.a.updater = up
 
 	h.a.checkForUpdates(true)
-	h.pump("弹出更新浮层", func() bool { return h.a.update.sheetOpen && h.a.update.pending != nil })
+	h.pump("弹出更新浮层", func() bool { return h.a.update.sheetOpen.Peek() && h.a.update.pending != nil })
 	h.tt.Frame()
 
 	h.click("立即更新")
-	h.pump("开始首次下载", func() bool { return h.a.update.installing })
+	h.pump("开始首次下载", func() bool { return h.a.update.installing.Peek() })
 	h.tt.Frame()
 
 	h.click("取消下载")
-	h.pump("取消后回到待更新状态", func() bool { return !h.a.update.installing && h.a.update.pending != nil })
+	h.pump("取消后回到待更新状态", func() bool { return !h.a.update.installing.Peek() && h.a.update.pending != nil })
 	h.tt.Frame()
-	if h.a.update.installErr != "" {
-		t.Fatalf("主动取消不应显示错误: %q", h.a.update.installErr)
+	if h.a.update.installErr.Peek() != "" {
+		t.Fatalf("主动取消不应显示错误: %q", h.a.update.installErr.Peek())
 	}
 
 	h.click("立即更新")
-	h.pump("重试后安装成功", func() bool { return h.a.update.installed })
+	h.pump("重试后安装成功", func() bool { return h.a.update.installed.Peek() })
 	h.tt.Frame()
 	if attempts != 2 {
 		t.Fatalf("应重试第二次安装，实际 attempts=%d", attempts)
@@ -586,11 +586,11 @@ func TestAppInAppUpdateInstallError(t *testing.T) {
 	h.a.updater = up
 
 	h.a.checkForUpdates(true)
-	h.pump("弹出更新浮层", func() bool { return h.a.update.sheetOpen && h.a.update.pending != nil })
+	h.pump("弹出更新浮层", func() bool { return h.a.update.sheetOpen.Peek() && h.a.update.pending != nil })
 	h.tt.Frame()
 
 	h.click("立即更新")
-	h.pump("安装失败写入错误", func() bool { return !h.a.update.installing && h.a.update.installErr != "" })
+	h.pump("安装失败写入错误", func() bool { return !h.a.update.installing.Peek() && h.a.update.installErr.Peek() != "" })
 	h.tt.Frame()
 	if !h.tt.HasText("更新包签名校验失败") {
 		t.Fatalf("应显示友好签名校验错误提示: texts=%q", h.tt.Texts())

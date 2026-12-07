@@ -18,6 +18,7 @@ import (
 	"serval/core/syncer"
 	"serval/core/vault"
 
+	"github.com/egoist/mygo/ui"
 	"golang.org/x/net/webdav"
 )
 
@@ -98,7 +99,7 @@ func (m *testS3Mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func TestSyncNowWithoutConfigExplains(t *testing.T) {
 	h := newHarness(t)
 	h.click("搜索主机和操作")
-	h.a.pal.query = "立即同步"
+	h.a.pal.query.Set("立即同步")
 	h.tt.Frame()
 	h.click("立即同步")
 	h.tt.Frame()
@@ -171,24 +172,24 @@ func TestSyncSettingsSaveProbeAndStatus(t *testing.T) {
 	if !h.tt.HasText("WebDAV 服务器地址") || !h.tt.HasText("WebDAV 密码") {
 		t.Fatalf("同步页没有打开: %q", h.tt.Texts())
 	}
-	h.a.settingsPanel.webdavServer = srv.URL
-	h.a.settingsPanel.webdavUser = "alice"
-	h.a.settingsPanel.webdavPassword = "wrong-password"
-	h.a.settingsPanel.syncSubDir = ""
+	h.a.settingsPanel.webdavServer.Set(srv.URL)
+	h.a.settingsPanel.webdavUser.Set("alice")
+	h.a.settingsPanel.webdavPassword.Set("wrong-password")
+	h.a.settingsPanel.syncSubDir.Set("")
 	h.tt.Frame()
 	h.click("自动同步")
 	h.tt.Frame()
-	if !h.a.settingsPanel.syncOn {
+	if !h.a.settingsPanel.syncOn.Peek() {
 		t.Fatal("勾选后应启用同步")
 	}
 	if box, ok := h.tt.Find("WebDAV 服务器地址"); ok {
-		h.tt.Scroll(box.X+50, box.Y+50, 0, 200)
+		h.tt.Scroll(ui.Point{X: box.X + 50, Y: box.Y + 50}, 0, 200)
 		h.tt.Frame()
 	}
 	h.click("测试连接")
 	h.pump("错误密码的测试结果", func() bool { return h.tt.HasText("同步账号或密码不正确。") })
 
-	h.a.settingsPanel.webdavPassword = pass
+	h.a.settingsPanel.webdavPassword.Set(pass)
 	h.tt.Frame()
 	h.click("测试连接")
 	h.pump("正确密码的测试结果", func() bool { return h.tt.HasText("可以连接。") })
@@ -207,7 +208,7 @@ func TestSyncSettingsSaveProbeAndStatus(t *testing.T) {
 	h.tt.Frame()
 	h.click("合并并同步")
 	h.tt.Frame()
-	if h.a.settingsPanel.webdavPassword != "" {
+	if h.a.settingsPanel.webdavPassword.Peek() != "" {
 		t.Fatal("保存后应清掉表单里的密码")
 	}
 	if !h.a.local.SyncOn || !strings.HasSuffix(h.a.local.SyncURL, "/vault.json") || h.a.local.SyncUser != "alice" {
@@ -236,14 +237,14 @@ func TestSyncSettingsSaveProbeAndStatus(t *testing.T) {
 	h.tt.Frame()
 	h.click("同步状态")
 	h.tt.Frame()
-	if !h.a.settingsPanel.open || h.a.settingsPanel.tab != settingsTabSync {
-		t.Fatalf("点状态图标应打开同步页: open=%v tab=%d", h.a.settingsPanel.open, h.a.settingsPanel.tab)
+	if !h.a.settingsPanel.open.Peek() || h.a.settingsPanel.tab.Peek() != settingsTabSync {
+		t.Fatalf("点状态图标应打开同步页: open=%v tab=%d", h.a.settingsPanel.open.Peek(), h.a.settingsPanel.tab.Peek())
 	}
-	if h.a.settingsPanel.webdavPassword != "" {
+	if h.a.settingsPanel.webdavPassword.Peek() != "" {
 		t.Fatal("再次打开时不应把已存密码填回输入框")
 	}
 	if box, ok := h.tt.Find("WebDAV 服务器地址"); ok {
-		h.tt.Scroll(box.X+50, box.Y+50, 0, 160)
+		h.tt.Scroll(ui.Point{X: box.X + 50, Y: box.Y + 50}, 0, 160)
 		h.tt.Frame()
 	}
 	h.click("保存配置")
@@ -315,9 +316,9 @@ func TestSyncRestoreEmptyDeviceThenUnlock(t *testing.T) {
 	if !h.tt.HasText("恢复保险库") {
 		t.Fatalf("恢复面板没有打开: %q", h.tt.Texts())
 	}
-	h.a.restore.url = srv.URL
-	h.a.restore.user = "alice"
-	h.a.restore.password = pass
+	h.a.restore.url.Set(srv.URL)
+	h.a.restore.user.Set("alice")
+	h.a.restore.password.Set(pass)
 	h.tt.Frame()
 	h.click("开始恢复")
 	h.pump("下载并锁定", func() bool {
@@ -345,7 +346,7 @@ func TestSyncRestoreEmptyDeviceThenUnlock(t *testing.T) {
 		t.Fatal("同步密码不应写进保险库")
 	}
 
-	h.a.unlock.password = masterPassword
+	h.a.unlock.password.Set(masterPassword)
 	h.tt.Frame()
 	h.click("解锁")
 	h.pump("解锁后看到远端主机", func() bool {
@@ -390,15 +391,15 @@ func TestSyncJoinMergesBothSides(t *testing.T) {
 	h.tt.Frame()
 	h.click("同步")
 	h.tt.Frame()
-	h.a.settingsPanel.webdavServer = srv.URL
-	h.a.settingsPanel.webdavUser = "alice"
-	h.a.settingsPanel.webdavPassword = "merge-secret"
-	h.a.settingsPanel.syncSubDir = ""
+	h.a.settingsPanel.webdavServer.Set(srv.URL)
+	h.a.settingsPanel.webdavUser.Set("alice")
+	h.a.settingsPanel.webdavPassword.Set("merge-secret")
+	h.a.settingsPanel.syncSubDir.Set("")
 	h.tt.Frame()
 	h.click("自动同步")
 	h.tt.Frame()
 	if box, ok := h.tt.Find("WebDAV 服务器地址"); ok {
-		h.tt.Scroll(box.X+50, box.Y+50, 0, 200)
+		h.tt.Scroll(ui.Point{X: box.X + 50, Y: box.Y + 50}, 0, 200)
 		h.tt.Frame()
 	}
 	h.click("保存配置")
@@ -455,28 +456,28 @@ func TestS3SyncIntegration(t *testing.T) {
 	// 1. 设置主密码以解锁
 	h.a.openSettings()
 	h.tt.Frame()
-	h.a.settingsPanel.tab = settingsTabSync
-	h.a.settingsPanel.syncKind = "S3 兼容存储"
-	h.a.settingsPanel.s3Endpoint = ts.URL
-	h.a.settingsPanel.s3Region = "auto"
-	h.a.settingsPanel.s3Bucket = "serval-test-bucket"
-	h.a.settingsPanel.s3AccessID = "AKIAIOSFODNN7EXAMPLE"
-	h.a.settingsPanel.s3Secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
-	h.a.settingsPanel.syncSubDir = ""
-	h.a.settingsPanel.syncURL = s3URL
-	h.a.settingsPanel.syncUser = "AKIAIOSFODNN7EXAMPLE"
-	h.a.settingsPanel.syncPassword = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
-	h.a.settingsPanel.syncOn = true
+	h.a.settingsPanel.tab.Set(settingsTabSync)
+	h.a.settingsPanel.syncKind.Set("S3 兼容存储")
+	h.a.settingsPanel.s3Endpoint.Set(ts.URL)
+	h.a.settingsPanel.s3Region.Set("auto")
+	h.a.settingsPanel.s3Bucket.Set("serval-test-bucket")
+	h.a.settingsPanel.s3AccessID.Set("AKIAIOSFODNN7EXAMPLE")
+	h.a.settingsPanel.s3Secret.Set("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
+	h.a.settingsPanel.syncSubDir.Set("")
+	h.a.settingsPanel.syncURL.Set(s3URL)
+	h.a.settingsPanel.syncUser.Set("AKIAIOSFODNN7EXAMPLE")
+	h.a.settingsPanel.syncPassword.Set("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
+	h.a.settingsPanel.syncOn.Set(true)
 	h.tt.Frame()
 
 	h.a.testSyncFromPanel()
 	h.pump("S3 probe 完成", func() bool {
-		return !h.a.settingsPanel.probeBusy && h.a.settingsPanel.probeOK
+		return !h.a.settingsPanel.probeBusy.Peek() && h.a.settingsPanel.probeOK.Peek()
 	})
 
 	// 2. 保存 S3 同步设置并触发合并
 	if box, ok := h.tt.Find("存储桶 (Bucket)"); ok {
-		h.tt.Scroll(box.X+50, box.Y+50, 0, 300)
+		h.tt.Scroll(ui.Point{X: box.X + 50, Y: box.Y + 50}, 0, 300)
 		h.tt.Frame()
 	}
 	h.click("保存配置")
@@ -520,9 +521,9 @@ func TestS3SyncIntegration(t *testing.T) {
 	if !h2.tt.HasText("恢复保险库") {
 		t.Fatalf("恢复面板没有打开: %q", h2.tt.Texts())
 	}
-	h2.a.restore.url = s3URL
-	h2.a.restore.user = "AKIAIOSFODNN7EXAMPLE"
-	h2.a.restore.password = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+	h2.a.restore.url.Set(s3URL)
+	h2.a.restore.user.Set("AKIAIOSFODNN7EXAMPLE")
+	h2.a.restore.password.Set("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
 	h2.tt.Frame()
 	h2.click("开始恢复")
 
@@ -546,21 +547,21 @@ func TestSyncS3SettingsUIAndManualTrigger(t *testing.T) {
 	h.tt.Frame()
 
 	// 切换为 S3 兼容存储
-	h.a.settingsPanel.syncKind = "S3 兼容存储"
+	h.a.settingsPanel.syncKind.Set("S3 兼容存储")
 	h.tt.Frame()
 	if !h.tt.HasText("存储桶 (Bucket)") || !h.tt.HasText("Access Key ID") {
 		t.Fatalf("S3 表单项没有正常展示: %q", h.tt.Texts())
 	}
 
-	h.a.settingsPanel.syncVendor = "AWS S3"
-	h.a.settingsPanel.s3Region = "us-east-1"
-	h.a.settingsPanel.s3Bucket = "my-backup"
-	h.a.settingsPanel.s3AccessID = "AKIA123456"
-	h.a.settingsPanel.s3Secret = "SECRET987654"
-	h.a.settingsPanel.syncSubDir = "serval"
+	h.a.settingsPanel.syncVendor.Set("AWS S3")
+	h.a.settingsPanel.s3Region.Set("us-east-1")
+	h.a.settingsPanel.s3Bucket.Set("my-backup")
+	h.a.settingsPanel.s3AccessID.Set("AKIA123456")
+	h.a.settingsPanel.s3Secret.Set("SECRET987654")
+	h.a.settingsPanel.syncSubDir.Set("serval")
 	h.tt.Frame()
 	if box, ok := h.tt.Find("存储桶 (Bucket)"); ok {
-		h.tt.Scroll(box.X+50, box.Y+50, 0, 300)
+		h.tt.Scroll(ui.Point{X: box.X + 50, Y: box.Y + 50}, 0, 300)
 		h.tt.Frame()
 	}
 	h.click("自动同步")
@@ -611,10 +612,10 @@ func TestSyncDraftAutoSavesOnTabSwitchAndClose(t *testing.T) {
 	h.tt.Frame()
 
 	// 在 WebDAV 草稿填写配置后，不点“保存配置”，直接切换分页到“安全”：草稿应自动持久化。
-	h.a.settingsPanel.webdavServer = "http://127.0.0.1:18080/dav"
-	h.a.settingsPanel.webdavUser = "alice"
-	h.a.settingsPanel.webdavPassword = "webdav-secret-1"
-	h.a.settingsPanel.showSyncPassword = true
+	h.a.settingsPanel.webdavServer.Set("http://127.0.0.1:18080/dav")
+	h.a.settingsPanel.webdavUser.Set("alice")
+	h.a.settingsPanel.webdavPassword.Set("webdav-secret-1")
+	h.a.settingsPanel.showSyncPassword.Set(true)
 	h.tt.Frame()
 
 	h.click("安全")
@@ -625,7 +626,7 @@ func TestSyncDraftAutoSavesOnTabSwitchAndClose(t *testing.T) {
 	if h.a.local.SyncUser != "alice" || h.a.syncPassword() != "webdav-secret-1" {
 		t.Fatalf("切换分页应自动保存账号与密码: user=%q pass=%q", h.a.local.SyncUser, h.a.syncPassword())
 	}
-	if h.a.settingsPanel.showSyncPassword {
+	if h.a.settingsPanel.showSyncPassword.Peek() {
 		t.Fatal("自动保存后应重置同步密码明文显示开关")
 	}
 
@@ -633,8 +634,8 @@ func TestSyncDraftAutoSavesOnTabSwitchAndClose(t *testing.T) {
 	// 修改的账号应保存，但不会跳过合并确认直接开启 SyncOn。
 	h.click("同步")
 	h.tt.Frame()
-	h.a.settingsPanel.webdavUser = "bob"
-	h.a.settingsPanel.syncOn = true
+	h.a.settingsPanel.webdavUser.Set("bob")
+	h.a.settingsPanel.syncOn.Set(true)
 	h.click("完成")
 	h.tt.Frame()
 	if h.a.local.SyncUser != "bob" {
@@ -672,7 +673,7 @@ func TestS3VendorGuidanceAndGuidedRestore(t *testing.T) {
 	h.click("同步")
 	h.tt.Frame()
 
-	h.a.settingsPanel.syncKind = "S3 兼容存储"
+	h.a.settingsPanel.syncKind.Set("S3 兼容存储")
 	h.tt.Frame()
 	if !h.tt.HasText("S3 私有桶 + IAM 子用户读写密钥；Endpoint 可留空。") {
 		t.Fatalf("AWS S3 应展示清晰的新手摘要引导: %q", h.tt.Texts())
@@ -683,22 +684,22 @@ func TestS3VendorGuidanceAndGuidedRestore(t *testing.T) {
 		t.Fatalf("点击查看配置步骤应展开详细 1-2-3 步引导: %q", h.tt.Texts())
 	}
 
-	h.a.settingsPanel.syncVendor = "Cloudflare R2"
+	h.a.settingsPanel.syncVendor.Set("Cloudflare R2")
 	h.tt.Frame()
-	if h.a.settingsPanel.s3Region != "auto" || !h.tt.HasText("打开 R2 控制台") {
+	if h.a.settingsPanel.s3Region.Peek() != "auto" || !h.tt.HasText("打开 R2 控制台") {
 		t.Fatalf("切到 Cloudflare R2 应自动切换默认 Region 为 auto 并显示 R2 引导与链接: region=%q texts=%q",
-			h.a.settingsPanel.s3Region, h.tt.Texts())
+			h.a.settingsPanel.s3Region.Peek(), h.tt.Texts())
 	}
 
-	h.a.settingsPanel.syncVendor = "阿里云 OSS"
+	h.a.settingsPanel.syncVendor.Set("阿里云 OSS")
 	h.tt.Frame()
-	if h.a.settingsPanel.s3Region != "oss-cn-hangzhou" {
-		t.Fatalf("切到阿里云 OSS 应切换默认 Region 为 oss-cn-hangzhou，实际 %q", h.a.settingsPanel.s3Region)
+	if h.a.settingsPanel.s3Region.Peek() != "oss-cn-hangzhou" {
+		t.Fatalf("切到阿里云 OSS 应切换默认 Region 为 oss-cn-hangzhou，实际 %q", h.a.settingsPanel.s3Region.Peek())
 	}
-	h.a.settingsPanel.s3Endpoint = "https://oss-cn-beijing.aliyuncs.com"
+	h.a.settingsPanel.s3Endpoint.Set("https://oss-cn-beijing.aliyuncs.com")
 	h.tt.Frame()
-	if h.a.settingsPanel.s3Region != "oss-cn-beijing" {
-		t.Fatalf("填写 OSS 北京 Endpoint 应自动识别 Region=oss-cn-beijing，实际 %q", h.a.settingsPanel.s3Region)
+	if h.a.settingsPanel.s3Region.Peek() != "oss-cn-beijing" {
+		t.Fatalf("填写 OSS 北京 Endpoint 应自动识别 Region=oss-cn-beijing，实际 %q", h.a.settingsPanel.s3Region.Peek())
 	}
 	h.click("打开 OSS 控制台")
 	h.tt.Frame()
@@ -706,13 +707,13 @@ func TestS3VendorGuidanceAndGuidedRestore(t *testing.T) {
 		t.Fatalf("点击 OSS 控制台快捷链接打开地址不正确: %v", h.openedURLs)
 	}
 
-	h.a.settingsPanel.syncVendor = "腾讯云 COS"
+	h.a.settingsPanel.syncVendor.Set("腾讯云 COS")
 	h.tt.Frame()
-	h.a.settingsPanel.s3Endpoint = "https://cos.ap-shanghai.myqcloud.com"
+	h.a.settingsPanel.s3Endpoint.Set("https://cos.ap-shanghai.myqcloud.com")
 	h.tt.Frame()
-	if h.a.settingsPanel.s3Region != "ap-shanghai" || !h.tt.HasText("打开 CAM 访问管理") {
+	if h.a.settingsPanel.s3Region.Peek() != "ap-shanghai" || !h.tt.HasText("打开 CAM 访问管理") {
 		t.Fatalf("切到腾讯云 COS 应自动识别 ap-shanghai 并提供 CAM 访问管理直达链接: region=%q texts=%q",
-			h.a.settingsPanel.s3Region, h.tt.Texts())
+			h.a.settingsPanel.s3Region.Peek(), h.tt.Texts())
 	}
 	h.click("打开 CAM 访问管理")
 	h.tt.Frame()
@@ -780,13 +781,13 @@ func TestS3VendorGuidanceAndGuidedRestore(t *testing.T) {
 
 	h2.click("从同步恢复")
 	h2.tt.Frame()
-	h2.a.restore.syncKind = "S3 兼容存储"
-	h2.a.restore.syncVendor = "MinIO"
-	h2.a.restore.s3Endpoint = srv.URL
-	h2.a.restore.s3Bucket = "team-vault"
-	h2.a.restore.user = "minio-ak"
-	h2.a.restore.password = "minio-sk"
-	h2.a.restore.syncSubDir = "" // 未填子目录时应自动回退命中 serval/vault.json
+	h2.a.restore.syncKind.Set("S3 兼容存储")
+	h2.a.restore.syncVendor.Set("MinIO")
+	h2.a.restore.s3Endpoint.Set(srv.URL)
+	h2.a.restore.s3Bucket.Set("team-vault")
+	h2.a.restore.user.Set("minio-ak")
+	h2.a.restore.password.Set("minio-sk")
+	h2.a.restore.syncSubDir.Set("") // 未填子目录时应自动回退命中 serval/vault.json
 	h2.tt.Frame()
 
 	h2.click("开始恢复")

@@ -534,19 +534,32 @@ func (a *app) editorDialog() {
 		}
 	})
 
+	winSize := c.Size()
 	ui.Show(func() bool {
 		return !a.setup.open.Get() && !ed.askDiscard.Get() && !ed.askOverwrite.Get()
 	}, func() {
 		showSheetBase(ed.open, []s.Attr{
 			s.Width(func() float32 {
-				windowW := c.Size().Get().Width
-				if windowW > 0 && windowW < 560 {
-					return max(windowW-32, 320)
+				windowW := winSize.Get().Width
+				if windowW > 0 {
+					panelW := min(max(windowW-120, 520), 840)
+					if windowW < 560 {
+						panelW = max(windowW-32, 320)
+					}
+					return panelW
 				}
 				return 680
 			}),
 			s.Padding(22),
 		}, func() {
+			ui.Watch(func() uint64 {
+				if ed.buf == nil {
+					return 0
+				}
+				return ed.buf.Edits()
+			}, func(_, _ uint64) {
+				ed.syncFromBuffer()
+			})
 			triggerManualSave := func() {
 				if ed.busy.Peek() {
 					return
@@ -605,7 +618,7 @@ func (a *app) editorDialog() {
 					Key("editorText").
 					Style(
 						s.Height(func() float32 {
-							h := c.Size().Get().Height
+							h := winSize.Get().Height
 							if h <= 0 {
 								return 360
 							}

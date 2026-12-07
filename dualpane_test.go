@@ -175,7 +175,7 @@ func TestDualPaneColumnsStretchAndScroll(t *testing.T) {
 	// 向下滚动远端列表，验证底部的 item-39.txt 可以滚入视口。
 	cx, cy := r00.X+r00.W/2, r00.Y+100
 	for range 10 {
-		h.tt.Scroll(cx, cy, 0, 200)
+		h.tt.Scroll(ui.Point{X: cx, Y: cy}, 0, 200)
 		h.tt.Frame()
 	}
 	r39, ok := h.tt.Find("item-39.txt")
@@ -192,26 +192,26 @@ func TestDualPaneColumnsStretchAndScroll(t *testing.T) {
 		t.Fatal("找不到 调整文件抽屉宽度")
 	}
 	gx, gy := resizeGrip.X+resizeGrip.W/2, resizeGrip.Y+resizeGrip.H/2
-	h.tt.Press(gx, gy)
-	h.tt.Move(gx-80, gy)
-	h.tt.Release(gx-80, gy)
+	h.tt.Press(ui.Point{X: gx, Y: gy}, 0)
+	h.tt.MoveTo(ui.Point{X: gx - 80, Y: gy})
+	h.tt.Release(ui.Point{X: gx - 80, Y: gy})
 	h.tt.Frame()
-	if h.a.filesWidth <= 560 {
-		t.Fatalf("向左拖动后抽屉宽度应增大: filesWidth=%v", h.a.filesWidth)
+	if h.a.filesWidth.Peek() <= 560 {
+		t.Fatalf("向左拖动后抽屉宽度应增大: filesWidth=%v", h.a.filesWidth.Peek())
 	}
 
 	// 拖动抽屉内部左右栏之间的分隔线，验证本地栏与远程栏比例可左右调整。
-	remoteAfter, ok := h.tt.Find("远程")
+	div, ok := h.tt.Find("Divider")
 	if !ok {
-		t.Fatal("找不到远程标题")
+		t.Fatal("找不到 Divider")
 	}
-	midX, midY := remoteAfter.X-14, remoteAfter.Y+100
-	h.tt.Press(midX, midY)
-	h.tt.Move(midX-60, midY)
-	h.tt.Release(midX-60, midY)
+	midX, midY := div.X+div.W/2, div.Y+div.H/2
+	h.tt.Press(ui.Point{X: midX, Y: midY}, 0)
+	h.tt.MoveTo(ui.Point{X: midX - 60, Y: midY})
+	h.tt.Release(ui.Point{X: midX - 60, Y: midY})
 	h.tt.Frame()
-	if h.a.filesSplit >= 50 {
-		t.Fatalf("向左拖动内部拆分线后本地栏比例应减小: filesSplit=%v", h.a.filesSplit)
+	if h.a.filesSplit.Peek() >= 50 {
+		t.Fatalf("向左拖动内部拆分线后本地栏比例应减小: filesSplit=%v", h.a.filesSplit.Peek())
 	}
 }
 
@@ -224,10 +224,12 @@ func dragOnto(t *testing.T, h *harness, from, to string) {
 		t.Fatalf("找不到 %s: %q", from, h.tt.Texts())
 	}
 	if !strings.HasPrefix(from, "本地 ") {
-		if sep, ok := h.tt.Find("分隔条"); ok && src.X < sep.X {
-			if hdr, ok := h.tt.Find("上传文件"); ok {
-				src.X = hdr.X
-				src.W = hdr.W
+		if sep, ok := h.tt.Find("Divider"); ok && src.X < sep.X {
+			for _, a := range h.tt.AccessAll() {
+				if a.Role == ui.RoleButton && a.Name == from && a.Bounds.X > sep.X && a.Bounds.W > 0 && a.Bounds.H > 0 {
+					src = a.Bounds
+					break
+				}
 			}
 		}
 	}
@@ -235,11 +237,18 @@ func dragOnto(t *testing.T, h *harness, from, to string) {
 	if !ok {
 		t.Fatalf("找不到 %s: %q", to, h.tt.Texts())
 	}
+	// 连续拖到同一工具按钮时，悬停 600ms 会弹出同名提示气泡浮在面板上方；优先取按钮本身坐标。
+	for _, a := range h.tt.AccessAll() {
+		if a.Role == ui.RoleButton && a.Name == to && a.Bounds.W > 0 && a.Bounds.H > 0 {
+			dst = a.Bounds
+			break
+		}
+	}
 	x, y := src.X+src.W/2, src.Y+min(src.H/2, 8)
-	h.tt.Press(x, y)
-	h.tt.Move(x+24, y)
-	h.tt.Move(dst.X+dst.W/2, dst.Y+min(dst.H/2, 8))
-	h.tt.Release(dst.X+dst.W/2, dst.Y+min(dst.H/2, 8))
+	h.tt.Press(ui.Point{X: x, Y: y}, 0)
+	h.tt.MoveTo(ui.Point{X: x + 24, Y: y})
+	h.tt.MoveTo(ui.Point{X: dst.X + dst.W/2, Y: dst.Y + min(dst.H/2, 8)})
+	h.tt.Release(ui.Point{X: dst.X + dst.W/2, Y: dst.Y + min(dst.H/2, 8)})
 	h.tt.Frame()
 }
 
@@ -268,19 +277,19 @@ func TestDualPaneEditablePathsAndBookmarks(t *testing.T) {
 	// 1. 点击远端路径栏进入编辑，按 Esc 取消编辑
 	h.click("编辑远程路径")
 	h.tt.Frame()
-	if !h.a.editingRemotePath {
+	if !h.a.editingRemotePath.Peek() {
 		t.Fatal("点击编辑远程路径后应进入编辑状态")
 	}
 	h.tt.Key(0, ui.KeyEscape)
 	h.tt.Frame()
-	if h.a.editingRemotePath || tb.dir != origRemote {
-		t.Fatalf("按 Esc 后应取消编辑并保持原目录: editing=%v dir=%q", h.a.editingRemotePath, tb.dir)
+	if h.a.editingRemotePath.Peek() || tb.dir != origRemote {
+		t.Fatalf("按 Esc 后应取消编辑并保持原目录: editing=%v dir=%q", h.a.editingRemotePath.Peek(), tb.dir)
 	}
 
 	// 2. 再次进入远端路径编辑，填入子目录并回车跳转
 	h.click("编辑远程路径")
 	h.tt.Frame()
-	h.a.remotePathDraft = filepath.ToSlash(subRemote)
+	h.a.remotePathDraft.Set(filepath.ToSlash(subRemote))
 	h.tt.Frame()
 	h.tt.Key(0, ui.KeyEnter)
 	h.pump("远端路径跳转", func() bool {
@@ -289,8 +298,8 @@ func TestDualPaneEditablePathsAndBookmarks(t *testing.T) {
 
 	// 3. 收藏当前远程目录，验证写进保险库且重编主机不丢失
 	h.click("远程目录书签")
-	if err := h.tt.ChooseMenuItem("收藏当前目录"); err != nil {
-		t.Fatalf("收藏当前目录失败: %v，菜单=%q", err, h.tt.Menu())
+	if err := h.chooseMenu("收藏当前目录"); err != nil {
+		t.Fatalf("收藏当前目录失败: %v，菜单=%q", err, h.menuItems())
 	}
 	h.tt.Frame()
 	if !slices.Contains(h.host("dev").Bookmarks, filepath.ToSlash(subRemote)) {
@@ -309,15 +318,15 @@ func TestDualPaneEditablePathsAndBookmarks(t *testing.T) {
 	h.click("上一级")
 	h.pump("返回上级目录", func() bool { return tb.dir == filepath.ToSlash(origRemote) })
 	h.click("远程目录书签")
-	if err := h.tt.ChooseMenuItem(filepath.ToSlash(subRemote)); err != nil {
-		t.Fatalf("点击书签跳转失败: %v，菜单=%q", err, h.tt.Menu())
+	if err := h.chooseMenu(filepath.ToSlash(subRemote)); err != nil {
+		t.Fatalf("点击书签跳转失败: %v，菜单=%q", err, h.menuItems())
 	}
 	h.pump("书签跳转到子目录", func() bool {
 		return tb.dir == filepath.ToSlash(subRemote) && h.tt.HasText("marker.txt")
 	})
 	h.click("远程目录书签")
-	if err := h.tt.ChooseMenuItem("删除书签", filepath.ToSlash(subRemote)); err != nil {
-		t.Fatalf("删除书签失败: %v，菜单=%q", err, h.tt.Menu())
+	if err := h.chooseMenu("删除书签", filepath.ToSlash(subRemote)); err != nil {
+		t.Fatalf("删除书签失败: %v，菜单=%q", err, h.menuItems())
 	}
 	h.tt.Frame()
 	if len(h.host("dev").Bookmarks) != 0 {
@@ -327,7 +336,7 @@ func TestDualPaneEditablePathsAndBookmarks(t *testing.T) {
 	// 5. 点击本地路径栏输入本地子目录并回车跳转
 	h.click("编辑本地路径")
 	h.tt.Frame()
-	h.a.localPathDraft = subLocal
+	h.a.localPathDraft.Set(subLocal)
 	h.tt.Frame()
 	h.tt.Key(0, ui.KeyEnter)
 	h.pump("本地路径跳转", func() bool {
@@ -362,7 +371,7 @@ func TestLocalNewFolderRenameUploadAndDelete(t *testing.T) {
 	// 1. 新建本地文件夹
 	h.click("新建本地文件夹")
 	h.tt.Frame()
-	h.a.fileOp.input = "local-created"
+	h.a.fileOp.input.Set("local-created")
 	h.tt.Frame()
 	h.click("创建")
 	h.pump("新建本地目录", func() bool {
@@ -374,11 +383,11 @@ func TestLocalNewFolderRenameUploadAndDelete(t *testing.T) {
 	if err := h.tt.RightClick("本地 local-created"); err != nil {
 		t.Fatalf("右键本地目录失败: %v", err)
 	}
-	if err := h.tt.ChooseMenuItem("重命名"); err != nil {
-		t.Fatalf("选择重命名失败: %v，菜单=%q", err, h.tt.Menu())
+	if err := h.chooseMenu("重命名"); err != nil {
+		t.Fatalf("选择重命名失败: %v，菜单=%q", err, h.menuItems())
 	}
 	h.tt.Frame()
-	h.a.fileOp.input = "local-renamed"
+	h.a.fileOp.input.Set("local-renamed")
 	h.tt.Frame()
 	h.click("重命名")
 	h.pump("重命名本地目录", func() bool {
@@ -391,8 +400,8 @@ func TestLocalNewFolderRenameUploadAndDelete(t *testing.T) {
 	if err := h.tt.RightClick("本地 local-menu.txt"); err != nil {
 		t.Fatalf("右键本地文件失败: %v", err)
 	}
-	if err := h.tt.ChooseMenuItem("上传文件"); err != nil {
-		t.Fatalf("右键上传文件失败: %v，菜单=%q", err, h.tt.Menu())
+	if err := h.chooseMenu("上传文件"); err != nil {
+		t.Fatalf("右键上传文件失败: %v，菜单=%q", err, h.menuItems())
 	}
 	h.pump("右键上传完成", func() bool {
 		got, err := os.ReadFile(filepath.Join(tb.dir, "local-menu.txt"))
@@ -403,8 +412,8 @@ func TestLocalNewFolderRenameUploadAndDelete(t *testing.T) {
 	if err := h.tt.RightClick("本地 local-renamed"); err != nil {
 		t.Fatalf("右键删除本地目录失败: %v", err)
 	}
-	if err := h.tt.ChooseMenuItem("删除"); err != nil {
-		t.Fatalf("选择删除失败: %v，菜单=%q", err, h.tt.Menu())
+	if err := h.chooseMenu("删除"); err != nil {
+		t.Fatalf("选择删除失败: %v，菜单=%q", err, h.menuItems())
 	}
 	h.tt.Frame()
 	h.click("删除")
@@ -436,7 +445,7 @@ func TestDualPaneNewFileFilterSortHiddenRecursiveDeleteAndPin(t *testing.T) {
 	// 1. 新建本地和远程空文件
 	h.click("新建本地文件")
 	h.tt.Frame()
-	h.a.fileOp.input = "created-local.txt"
+	h.a.fileOp.input.Set("created-local.txt")
 	h.tt.Frame()
 	h.click("创建")
 	h.pump("本地空文件已创建", func() bool {
@@ -446,7 +455,7 @@ func TestDualPaneNewFileFilterSortHiddenRecursiveDeleteAndPin(t *testing.T) {
 
 	h.click("新建文件")
 	h.tt.Frame()
-	h.a.fileOp.input = "created-remote.txt"
+	h.a.fileOp.input.Set("created-remote.txt")
 	h.tt.Frame()
 	h.click("创建")
 	h.pump("远程空文件已创建", func() bool {
@@ -466,7 +475,7 @@ func TestDualPaneNewFileFilterSortHiddenRecursiveDeleteAndPin(t *testing.T) {
 		t.Fatal("关闭隐藏点文件后应恢复显示 .hidden-local")
 	}
 
-	h.a.localFilter = "large"
+	h.a.localFilter.Set("large")
 	h.tt.Frame()
 	if !h.tt.HasText("本地 large.txt") || h.tt.HasText("本地 small.txt") {
 		t.Fatalf("本地筛选结果不对: %q", h.tt.Texts())
@@ -478,12 +487,12 @@ func TestDualPaneNewFileFilterSortHiddenRecursiveDeleteAndPin(t *testing.T) {
 	}
 
 	h.click("本地排序方式")
-	if err := h.tt.ChooseMenuItem("按大小"); err != nil {
+	if err := h.chooseMenu("按大小"); err != nil {
 		t.Fatalf("选择按大小排序失败: %v", err)
 	}
 	h.tt.Frame()
 	h.click("本地排序方式")
-	if err := h.tt.ChooseMenuItem("降序排列"); err != nil {
+	if err := h.chooseMenu("降序排列"); err != nil {
 		t.Fatalf("选择降序失败: %v", err)
 	}
 	h.tt.Frame()
@@ -506,7 +515,7 @@ func TestDualPaneNewFileFilterSortHiddenRecursiveDeleteAndPin(t *testing.T) {
 	if err := h.tt.RightClick("nonempty-dir"); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.tt.ChooseMenuItem("删除"); err != nil {
+	if err := h.chooseMenu("删除"); err != nil {
 		t.Fatal(err)
 	}
 	h.tt.Frame()
@@ -527,7 +536,7 @@ func TestDualPaneNewFileFilterSortHiddenRecursiveDeleteAndPin(t *testing.T) {
 	origDir := tb.dir
 	h.click("固定远程目录（不跟随终端切换）")
 	h.tt.Frame()
-	if !tb.filesPinned {
+	if !tb.filesPinned.Peek() {
 		t.Fatal("点击 Pin 后 filesPinned 应为 true")
 	}
 	// 模拟终端切换到另一个目录，因为已固定，tb.dir 应保持 origDir

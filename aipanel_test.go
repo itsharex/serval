@@ -78,7 +78,7 @@ func TestAISettingsAndProbe(t *testing.T) {
 	// 打开设置
 	h.click("设置")
 	h.tt.Frame()
-	if !h.a.settingsPanel.open {
+	if !h.a.settingsPanel.open.Peek() {
 		t.Fatal("设置面板未打开")
 	}
 
@@ -87,15 +87,15 @@ func TestAISettingsAndProbe(t *testing.T) {
 	h.tt.Frame()
 
 	// 填写配置
-	h.a.settingsPanel.aiBaseURL = ts.URL
-	h.a.settingsPanel.aiModel = "gpt-4o"
-	h.a.settingsPanel.aiKey = "test-sk"
+	h.a.settingsPanel.aiBaseURL.Set(ts.URL)
+	h.a.settingsPanel.aiModel.Set("gpt-4o")
+	h.a.settingsPanel.aiKey.Set("test-sk")
 	h.tt.Frame()
 
 	// 测试连接
 	h.click("测试连接")
 	h.pump("AI 测试连接", func() bool {
-		return strings.Contains(h.a.settingsPanel.aiTestMsg, "测试成功")
+		return strings.Contains(h.a.settingsPanel.aiTestMsg.Peek(), "测试成功")
 	})
 
 	// 关闭设置自动保存配置
@@ -135,14 +135,14 @@ func TestAIPanelGenerateAndInsertCommand(t *testing.T) {
 	// 打开 AI Agent 面板（统一顶部标签栏入口）
 	h.click("AI Agent（" + shortcutText("I") + "）")
 	h.tt.Frame()
-	if !h.a.ai.open {
+	if !h.a.ai.open.Peek() {
 		t.Fatal("AI 助手面板未打开")
 	}
 
 	// 输入查询并点击发送
 	h.tt.Type("查找大于100M的文件")
 	h.tt.Frame()
-	if h.a.ai.query == "" {
+	if h.a.ai.query.Peek() == "" {
 		t.Fatalf("AutoFocus 未聚焦到 AI 输入框，query 为空")
 	}
 	h.click("发送")
@@ -169,7 +169,7 @@ func TestAIPanelGenerateAndInsertCommand(t *testing.T) {
 	// 测试安全填入终端（停靠式侧栏填入后保持打开，且不自动回车）
 	h.click("填入终端（需确认）")
 	h.tt.Frame()
-	if !h.a.ai.open {
+	if !h.a.ai.open.Peek() {
 		t.Fatal("停靠式 AI 侧栏填入终端后应保持打开")
 	}
 
@@ -182,12 +182,13 @@ func TestAIPanelGenerateAndInsertCommand(t *testing.T) {
 	// 验证高危命令拦截
 	h.a.openAI()
 	h.a.ai.turns = []aiTurn{{query: "danger", explanation: "危险测试", commands: []string{"rm -rf /var/log/*"}}}
+	h.a.ai.touchStream()
 	h.tt.Frame()
 	h.click("填入终端（需确认）")
 	h.tt.Frame()
 
 	// 应该触发确认弹窗
-	if !h.a.ai.confirmDanger {
+	if !h.a.ai.confirmDanger.Peek() {
 		t.Fatal("高危命令未触发危险拦截确认弹窗")
 	}
 	if !h.tt.HasText("执行高危命令确认") {
@@ -197,7 +198,7 @@ func TestAIPanelGenerateAndInsertCommand(t *testing.T) {
 	// 点击确认填入
 	h.click("确认填入")
 	h.tt.Frame()
-	if h.a.ai.confirmDanger {
+	if h.a.ai.confirmDanger.Peek() {
 		t.Fatal("确认填入后 confirmDanger 状态应复位")
 	}
 }
@@ -246,6 +247,7 @@ func TestAIMultilineCommandCannotInsert(t *testing.T) {
 		explanation: "多行脚本",
 		commands:    []string{"echo one\necho two"},
 	}}
+	h.a.ai.touchStream()
 	h.tt.Frame()
 	if h.tt.HasText("填入终端（需确认）") {
 		t.Fatal("多行命令不应显示“填入终端（需确认）”按钮")
@@ -254,7 +256,7 @@ func TestAIMultilineCommandCannotInsert(t *testing.T) {
 		t.Fatal("多行命令应提示用户复制后核对执行")
 	}
 	h.a.insertCommandToTerminal("echo one\necho two")
-	if !h.a.ai.open {
+	if !h.a.ai.open.Peek() {
 		t.Fatal("多行命令应被 insertCommandToTerminal 拒绝，面板保持打开")
 	}
 }
@@ -316,9 +318,9 @@ func TestAISettingsAutoSaveOnCloseAndTabSwitch(t *testing.T) {
 	h.tt.Frame()
 	h.click("AI")
 	h.tt.Frame()
-	h.a.settingsPanel.aiBaseURL = ts.URL
-	h.a.settingsPanel.aiModel = "gpt-4o"
-	h.a.settingsPanel.aiKey = "test-sk"
+	h.a.settingsPanel.aiBaseURL.Set(ts.URL)
+	h.a.settingsPanel.aiModel.Set("gpt-4o")
+	h.a.settingsPanel.aiKey.Set("test-sk")
 	h.tt.Frame()
 
 	h.click(locales.SetGeneral())
@@ -333,13 +335,13 @@ func TestAISettingsAutoSaveOnCloseAndTabSwitch(t *testing.T) {
 	// 再次在 AI 页修改后直接点“完成”（不点测试连接、不按回车）也应自动保存并关闭设置
 	h.click("AI")
 	h.tt.Frame()
-	h.a.settingsPanel.aiModel = "gpt-4.1-mini"
-	h.a.settingsPanel.aiKey = "test-sk-2"
+	h.a.settingsPanel.aiModel.Set("gpt-4.1-mini")
+	h.a.settingsPanel.aiKey.Set("test-sk-2")
 	h.tt.Frame()
 	h.click(locales.Done())
 	h.tt.Frame()
 
-	if h.a.settingsPanel.open {
+	if h.a.settingsPanel.open.Peek() {
 		t.Fatal("点击完成后设置面板应当关闭")
 	}
 	if h.a.settings.AIModel != "gpt-4.1-mini" {
@@ -359,15 +361,15 @@ func TestAISettingsCloseRequireProtection(t *testing.T) {
 	h.tt.Frame()
 	h.click("AI")
 	h.tt.Frame()
-	h.a.settingsPanel.aiKey = "sk-needs-protection"
+	h.a.settingsPanel.aiKey.Set("sk-needs-protection")
 	h.tt.Frame()
 
 	h.click(locales.Done())
 	h.tt.Frame()
-	if !h.a.setup.open {
+	if !h.a.setup.open.Peek() {
 		t.Fatal("未加密保险库保存 AI Key 时应当先弹出设置主密码")
 	}
-	if !h.a.settingsPanel.open {
+	if !h.a.settingsPanel.open.Peek() {
 		t.Fatal("设置主密码让位期间应当保留设置面板状态")
 	}
 	if h.a.vault.State() != vault.Unprotected {
@@ -377,10 +379,10 @@ func TestAISettingsCloseRequireProtection(t *testing.T) {
 	// 取消设置主密码：回到设置面板且输入的 Key 还在，保险库里无秘密
 	h.click(locales.Cancel())
 	h.tt.Frame()
-	if h.a.setup.open || !h.a.settingsPanel.open {
-		t.Fatalf("取消设置主密码后应恢复设置面板: setup=%v, settings=%v", h.a.setup.open, h.a.settingsPanel.open)
+	if h.a.setup.open.Peek() || !h.a.settingsPanel.open.Peek() {
+		t.Fatalf("取消设置主密码后应恢复设置面板: setup=%v, settings=%v", h.a.setup.open.Peek(), h.a.settingsPanel.open.Peek())
 	}
-	if h.a.settingsPanel.aiKey != "sk-needs-protection" {
+	if h.a.settingsPanel.aiKey.Peek() != "sk-needs-protection" {
 		t.Fatal("取消设置主密码后用户输入不应丢失")
 	}
 	if h.a.getAIKey() != "" {
@@ -390,12 +392,12 @@ func TestAISettingsCloseRequireProtection(t *testing.T) {
 	// 再次点“完成”并完成主密码设置
 	h.click(locales.Done())
 	h.tt.Frame()
-	h.a.setup.password = masterPassword
-	h.a.setup.confirm = masterPassword
+	h.a.setup.password.Set(masterPassword)
+	h.a.setup.confirm.Set(masterPassword)
 	h.tt.Frame()
 	h.click(locales.SheetSetAndContinue())
 	h.pump("完成主密码设置并保存 AI Key", func() bool {
-		return !h.a.setup.open && h.a.vault.State() == vault.Unlocked && !h.a.settingsPanel.open
+		return !h.a.setup.open.Peek() && h.a.vault.State() == vault.Unlocked && !h.a.settingsPanel.open.Peek()
 	})
 
 	if h.a.getAIKey() != "sk-needs-protection" {
@@ -427,10 +429,10 @@ func TestAIKeyMigratedAfterUnlock(t *testing.T) {
 		t.Fatal("锁定状态下不应提前清空待迁移的 LegacyAIKey")
 	}
 
-	h.a.unlock.password = masterPassword
+	h.a.unlock.password.Set(masterPassword)
 	h.a.submitUnlock()
 	h.pump("解锁保险库并迁移旧 AI Key", func() bool {
-		return !h.a.unlock.busy && h.a.vault.State() == vault.Unlocked
+		return !h.a.unlock.busy.Peek() && h.a.vault.State() == vault.Unlocked
 	})
 
 	if h.a.getAIKey() != "sk-locked-legacy-123" {
@@ -451,22 +453,24 @@ func TestLockVaultClearsAIAndTransientState(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	h.a.ai = aiPanel{
-		open:          true,
-		loading:       true,
-		cancel:        cancel,
-		query:         "inspect secret",
-		contextError:  "sensitive terminal stderr",
-		explanation:   "some explanation",
-		command:       "rm -rf /tmp/test",
-		turns:         []aiTurn{{query: "q", explanation: "e", commands: []string{"ls"}}},
-		chatHistory:   []ai.Message{{Role: "user", Content: "q"}},
-		confirmDanger: true,
-		pendingCmd:    "rm -rf /tmp/test",
-	}
+	h.a.ai.init()
+	h.a.ai.open.Set(true)
+	h.a.ai.setLoading(true)
+	h.a.ai.cancel = cancel
+	h.a.ai.query.Set("inspect secret")
+	h.a.ai.contextError = "sensitive terminal stderr"
+	h.a.ai.explanation = "some explanation"
+	h.a.ai.command = "rm -rf /tmp/test"
+	h.a.ai.turns = []aiTurn{{query: "q", explanation: "e", commands: []string{"ls"}}}
+	h.a.ai.chatHistory = []ai.Message{{Role: "user", Content: "q"}}
+	h.a.ai.confirmDanger.Set(true)
+	h.a.ai.pendingCmd = "rm -rf /tmp/test"
+	h.a.ai.touch()
 	h.a.lastCopiedText = "copied secret output"
 	h.a.customGroups = []string{"TempGroup"}
-	h.a.groupSheet = groupDialogState{open: true, name: "Draft"}
+	h.a.groupSheet.reset()
+	h.a.groupSheet.name.Set("Draft")
+	h.a.groupSheet.open.Set(true)
 	h.a.connectingPhase = map[string]string{"h1": "正在连接…"}
 
 	h.a.lockVault()
@@ -474,14 +478,14 @@ func TestLockVaultClearsAIAndTransientState(t *testing.T) {
 	if ctx.Err() != context.Canceled {
 		t.Fatal("锁定保险库时应当取消正在进行的 AI 请求")
 	}
-	if h.a.ai.open || h.a.ai.loading || h.a.ai.contextError != "" || len(h.a.ai.turns) != 0 || len(h.a.ai.chatHistory) != 0 || h.a.ai.pendingCmd != "" {
-		t.Fatalf("锁定保险库后 AI 面板状态未清空: %+v", h.a.ai)
+	if h.a.ai.open.Peek() || h.a.ai.loading || h.a.ai.contextError != "" || len(h.a.ai.turns) != 0 || len(h.a.ai.chatHistory) != 0 || h.a.ai.pendingCmd != "" {
+		t.Fatalf("锁定保险库后 AI 面板状态未清空: open=%v loading=%v err=%q turns=%d", h.a.ai.open.Peek(), h.a.ai.loading, h.a.ai.contextError, len(h.a.ai.turns))
 	}
 	if h.a.lastCopiedText != "" {
 		t.Fatal("锁定保险库后 lastCopiedText 未清空")
 	}
-	if len(h.a.customGroups) != 0 || h.a.groupSheet.open || len(h.a.connectingPhase) != 0 {
-		t.Fatalf("锁定保险库后临时界面状态未清空: customGroups=%+v groupSheet=%+v phase=%+v", h.a.customGroups, h.a.groupSheet, h.a.connectingPhase)
+	if len(h.a.customGroups) != 0 || h.a.groupSheet.open.Peek() || len(h.a.connectingPhase) != 0 {
+		t.Fatalf("锁定保险库后临时界面状态未清空: customGroups=%+v groupOpen=%v phase=%+v", h.a.customGroups, h.a.groupSheet.open.Peek(), h.a.connectingPhase)
 	}
 }
 
@@ -497,11 +501,10 @@ func TestAIPanelEnterSubmitsExplainWhenContextErrorOnly(t *testing.T) {
 	h.tt.Frame()
 
 	// 模拟打开 AI 报错面板（例如首次报错或手动填入 contextError 后尚未生成首轮结果）
-	h.a.ai = aiPanel{
-		open:         true,
-		fresh:        true,
-		contextError: "permission denied (publickey)",
-	}
+	h.a.ai.init()
+	h.a.ai.open.Set(true)
+	h.a.ai.contextError = "permission denied (publickey)"
+	h.a.ai.touch()
 	h.tt.Frame()
 	if !h.tt.HasText("分析报错") {
 		t.Fatal("仅有报错上下文且无输入时主按钮应显示“分析报错”")
@@ -567,7 +570,10 @@ func TestAIStaleCanceledRequestAndEscCloseCancels(t *testing.T) {
 	h.a.setAIKey("test-sk")
 	h.tt.Frame()
 
-	h.a.ai = aiPanel{open: true, fresh: true, query: "first"}
+	h.a.ai.init()
+	h.a.ai.open.Set(true)
+	h.a.ai.query.Set("first")
+	h.a.ai.touch()
 	h.tt.Frame()
 	h.a.runAIGenerate()
 	select {
@@ -577,7 +583,7 @@ func TestAIStaleCanceledRequestAndEscCloseCancels(t *testing.T) {
 	}
 
 	// 在第一个请求完成前直接发起第二个请求，取消第一个请求
-	h.a.ai.query = "second"
+	h.a.ai.query.Set("second")
 	h.a.runAIGenerate()
 	select {
 	case <-req2Entered:
@@ -603,7 +609,7 @@ func TestAIStaleCanceledRequestAndEscCloseCancels(t *testing.T) {
 	})
 
 	// 发起第三个请求后点击“停止”按钮，应立即取消进行中的请求
-	h.a.ai.query = "third"
+	h.a.ai.query.Set("third")
 	h.a.runAIGenerate()
 	select {
 	case <-req3Entered:
@@ -714,12 +720,12 @@ func TestAIAgentMultiStepSSHInspection(t *testing.T) {
 	// 验证 toggleAI 收起再打开保留会话内容
 	h.a.toggleAI()
 	h.tt.Frame()
-	if h.a.ai.open {
+	if h.a.ai.open.Peek() {
 		t.Fatal("toggleAI 应关闭侧栏")
 	}
 	h.a.toggleAI()
 	h.tt.Frame()
-	if !h.a.ai.open || len(h.a.ai.turns) != 1 {
+	if !h.a.ai.open.Peek() || len(h.a.ai.turns) != 1 {
 		t.Fatal("重新打开侧栏应保留会话记录")
 	}
 }
@@ -797,8 +803,8 @@ func TestAIAgentPermissionModes(t *testing.T) {
 
 	// 1. 只读观察模式
 	h.a.openAI()
-	h.a.ai.mode = aiModeObserver
-	h.a.ai.query = "observer check"
+	h.a.ai.mode.Set(aiModeObserver)
+	h.a.ai.query.Set("observer check")
 	h.a.runAIGenerate()
 	h.pump("只读观察完成", func() bool {
 		return !h.a.ai.loading && len(h.a.ai.turns) == 1 && !h.a.ai.turns[0].running
@@ -811,8 +817,8 @@ func TestAIAgentPermissionModes(t *testing.T) {
 	}
 
 	// 2. 确认执行模式 -> 出现审批卡片 -> 点击允许执行
-	h.a.ai.mode = aiModeConfirm
-	h.a.ai.query = "confirm check"
+	h.a.ai.mode.Set(aiModeConfirm)
+	h.a.ai.query.Set("confirm check")
 	h.a.runAIGenerate()
 	h.pump("出现命令执行确认卡片", func() bool {
 		return h.a.ai.pendingApproval != nil && h.tt.HasText("允许执行")
@@ -826,8 +832,8 @@ func TestAIAgentPermissionModes(t *testing.T) {
 	}
 
 	// 3. 自动执行模式下的高危命令仍拦截 -> 点击拒绝
-	h.a.ai.mode = aiModeAuto
-	h.a.ai.query = "danger check"
+	h.a.ai.mode.Set(aiModeAuto)
+	h.a.ai.query.Set("danger check")
 	h.a.runAIGenerate()
 	h.pump("自动模式下高危命令触发拦截卡片", func() bool {
 		return h.a.ai.pendingApproval != nil && h.tt.HasText("高危命令拦截确认")
@@ -924,18 +930,18 @@ func TestAIAgentComposerSlashMentionsAndProfiles(t *testing.T) {
 	h.tt.Frame()
 	h.click("DeepSeek")
 	h.tt.Frame()
-	if h.a.settingsPanel.aiModel != "" {
-		t.Fatalf("新建提供商不应预填硬编码默认模型，实际=%q", h.a.settingsPanel.aiModel)
+	if h.a.settingsPanel.aiModel.Peek() != "" {
+		t.Fatalf("新建提供商不应预填硬编码默认模型，实际=%q", h.a.settingsPanel.aiModel.Peek())
 	}
-	h.a.settingsPanel.aiBaseURL = ts.URL
-	h.a.settingsPanel.aiKey = "sk-ds-1"
+	h.a.settingsPanel.aiBaseURL.Set(ts.URL)
+	h.a.settingsPanel.aiKey.Set("sk-ds-1")
 	h.tt.Frame()
 	h.click("获取模型")
 	h.pump("获取 DeepSeek 模型列表", func() bool {
-		return !h.a.settingsPanel.aiFetchBusy && len(h.a.settingsPanel.aiModels) == 2
+		return !h.a.settingsPanel.aiFetchBusy.Peek() && len(h.a.settingsPanel.aiModels.Peek()) == 2
 	})
-	if h.a.settingsPanel.aiModels[0] != "deepseek-chat" || h.a.settingsPanel.aiModels[1] != "deepseek-reasoner" {
-		t.Fatalf("获取并过滤模型列表失败: %+v", h.a.settingsPanel.aiModels)
+	if mods := h.a.settingsPanel.aiModels.Peek(); mods[0] != "deepseek-chat" || mods[1] != "deepseek-reasoner" {
+		t.Fatalf("获取并过滤模型列表失败: %+v", mods)
 	}
 
 	// 3. 添加 OpenAI：DeepSeek 保持活跃，且 OpenAI 不应残留 DeepSeek 的 Key
@@ -943,21 +949,21 @@ func TestAIAgentComposerSlashMentionsAndProfiles(t *testing.T) {
 	h.tt.Frame()
 	h.click("OpenAI")
 	h.tt.Frame()
-	if h.a.settingsPanel.aiKey != "" {
-		t.Fatalf("新增 OpenAI 时不应残留上一个服务商的 Key: %q", h.a.settingsPanel.aiKey)
+	if h.a.settingsPanel.aiKey.Peek() != "" {
+		t.Fatalf("新增 OpenAI 时不应残留上一个服务商的 Key: %q", h.a.settingsPanel.aiKey.Peek())
 	}
 	if h.a.settings.ActiveAIProfile != "deepseek" {
 		t.Fatalf("添加第二个服务商时原活跃服务商应保持活跃，实际=%q", h.a.settings.ActiveAIProfile)
 	}
-	h.a.settingsPanel.aiBaseURL = ts.URL
-	h.a.settingsPanel.aiKey = "sk-oai-1"
+	h.a.settingsPanel.aiBaseURL.Set(ts.URL)
+	h.a.settingsPanel.aiKey.Set("sk-oai-1")
 	h.tt.Frame()
 	h.click("获取模型")
 	h.pump("获取 OpenAI 模型列表", func() bool {
-		return !h.a.settingsPanel.aiFetchBusy && len(h.a.settingsPanel.aiModels) == 3
+		return !h.a.settingsPanel.aiFetchBusy.Peek() && len(h.a.settingsPanel.aiModels.Peek()) == 3
 	})
-	if h.a.settingsPanel.aiModel != "gpt-5.4" {
-		t.Fatalf("应优先选用主流模型 gpt-5.4 而非 gpt-6.1-terra，实际=%q", h.a.settingsPanel.aiModel)
+	if h.a.settingsPanel.aiModel.Peek() != "gpt-5.4" {
+		t.Fatalf("应优先选用主流模型 gpt-5.4 而非 gpt-6.1-terra，实际=%q", h.a.settingsPanel.aiModel.Peek())
 	}
 	if h.tt.HasText("默认模型") {
 		t.Fatal("已从接口自动获取模型后不应再展示混淆的「默认模型」下拉项")
@@ -1026,7 +1032,7 @@ func TestAIAgentComposerSlashMentionsAndProfiles(t *testing.T) {
 	if !ok {
 		t.Fatalf("未找到 DeepSeek 菜单项")
 	}
-	h.tt.Move(dsMenuBox.X+dsMenuBox.W/2, dsMenuBox.Y+dsMenuBox.H/2)
+	h.tt.MoveTo(ui.Point{X: dsMenuBox.X + dsMenuBox.W/2, Y: dsMenuBox.Y + dsMenuBox.H/2})
 	h.tt.Frame()
 	h.click("deepseek-reasoner")
 	h.tt.Frame()
@@ -1045,7 +1051,7 @@ func TestAIAgentComposerSlashMentionsAndProfiles(t *testing.T) {
 	if !ok {
 		t.Fatalf("未找到 OpenAI 菜单项")
 	}
-	h.tt.Move(oaiMenuBox.X+oaiMenuBox.W/2, oaiMenuBox.Y+oaiMenuBox.H/2)
+	h.tt.MoveTo(ui.Point{X: oaiMenuBox.X + oaiMenuBox.W/2, Y: oaiMenuBox.Y + oaiMenuBox.H/2})
 	h.tt.Frame()
 	if _, ok := h.tt.Find("gpt-5.4"); !ok {
 		t.Fatalf("悬停 OpenAI 后未展开子菜单中的 gpt-5.4")
@@ -1058,7 +1064,7 @@ func TestAIAgentComposerSlashMentionsAndProfiles(t *testing.T) {
 	h.click("OpenAI · gpt-5.4")
 	h.tt.Frame()
 	dsMenuBox, _ = h.tt.Find("DeepSeek")
-	h.tt.Move(dsMenuBox.X+dsMenuBox.W/2, dsMenuBox.Y+dsMenuBox.H/2)
+	h.tt.MoveTo(ui.Point{X: dsMenuBox.X + dsMenuBox.W/2, Y: dsMenuBox.Y + dsMenuBox.H/2})
 	h.tt.Frame()
 	h.click("deepseek-reasoner")
 	h.tt.Frame()
@@ -1084,7 +1090,7 @@ func TestAIAgentComposerSlashMentionsAndProfiles(t *testing.T) {
 	}
 
 	// /clear 清空对话
-	h.a.ai.query = "/clear"
+	h.a.ai.query.Set("/clear")
 	h.a.submitAIInput()
 	h.tt.Frame()
 	if len(h.a.ai.turns) != 0 {
@@ -1133,7 +1139,7 @@ func TestGoogleAndMiniMaxProviderPresets(t *testing.T) {
 
 	h := newHarness(t)
 	h.a.openSettings()
-	h.pump("打开设置", func() bool { return h.a.settingsPanel.open })
+	h.pump("打开设置", func() bool { return h.a.settingsPanel.open.Peek() })
 	h.click("AI")
 	h.tt.Frame()
 
@@ -1149,8 +1155,8 @@ func TestGoogleAndMiniMaxProviderPresets(t *testing.T) {
 		h.tt.Frame()
 		h.click(want.name)
 		h.tt.Frame()
-		if h.a.settingsPanel.editingProfileID != want.id || h.a.settingsPanel.aiBaseURL != want.url {
-			t.Fatalf("选择 %s 预设失败: id=%q url=%q", want.name, h.a.settingsPanel.editingProfileID, h.a.settingsPanel.aiBaseURL)
+		if h.a.settingsPanel.editingProfileID.Peek() != want.id || h.a.settingsPanel.aiBaseURL.Peek() != want.url {
+			t.Fatalf("选择 %s 预设失败: id=%q url=%q", want.name, h.a.settingsPanel.editingProfileID.Peek(), h.a.settingsPanel.aiBaseURL.Peek())
 		}
 	}
 }
@@ -1204,14 +1210,14 @@ func TestAISessionIsolatedPerTab(t *testing.T) {
 	tab2 := h.a.tabs[1]
 
 	// 切回标签 1 打开 AI 与 SFTP 抽屉，并发起异步 AI 请求
-	h.a.active = 0
+	h.a.setActiveTab(0)
 	h.a.openAI()
 	h.a.toggleFiles()
 	h.tt.Frame()
-	if !h.a.ai.open || !h.a.filesOpen {
-		t.Fatalf("标签 1 应同时展开 AI 与 SFTP: ai=%v files=%v", h.a.ai.open, h.a.filesOpen)
+	if !h.a.ai.open.Peek() || !h.a.filesOpen.Peek() {
+		t.Fatalf("标签 1 应同时展开 AI 与 SFTP: ai=%v files=%v", h.a.ai.open.Peek(), h.a.filesOpen.Peek())
 	}
-	h.a.ai.query = "question from tab1"
+	h.a.ai.query.Set("question from tab1")
 	h.a.runAIGenerate()
 	select {
 	case <-req1Started:
@@ -1220,10 +1226,10 @@ func TestAISessionIsolatedPerTab(t *testing.T) {
 	}
 
 	// 新建或切换到标签 2：抽屉开关与会话均独立，默认关闭且不受标签 1 影响
-	h.a.active = 1
+	h.a.setActiveTab(1)
 	h.tt.Frame()
-	if h.a.ai.open || h.a.filesOpen || len(h.a.ai.turns) != 0 || h.a.ai.loading {
-		t.Fatalf("切换到标签 2 后抽屉开关和会话都应独立: aiOpen=%v filesOpen=%v loading=%v turns=%+v", h.a.ai.open, h.a.filesOpen, h.a.ai.loading, h.a.ai.turns)
+	if h.a.ai.open.Peek() || h.a.filesOpen.Peek() || len(h.a.ai.turns) != 0 || h.a.ai.loading {
+		t.Fatalf("切换到标签 2 后抽屉开关和会话都应独立: aiOpen=%v filesOpen=%v loading=%v turns=%+v", h.a.ai.open.Peek(), h.a.filesOpen.Peek(), h.a.ai.loading, h.a.ai.turns)
 	}
 
 	// 标签 1 后台请求在切走期间完成，结果必须只落入标签 1 的会话而不污染标签 2
@@ -1232,13 +1238,13 @@ func TestAISessionIsolatedPerTab(t *testing.T) {
 		s := h.a.aiSessionForTab(tab1.id)
 		return !s.loading && len(s.turns) == 1 && !s.turns[0].running
 	})
-	if h.a.ai.open || len(h.a.ai.turns) != 0 || h.a.ai.command != "" {
-		t.Fatalf("标签 1 后台完成不应污染标签 2 当前界面: open=%v turns=%+v cmd=%q", h.a.ai.open, h.a.ai.turns, h.a.ai.command)
+	if h.a.ai.open.Peek() || len(h.a.ai.turns) != 0 || h.a.ai.command != "" {
+		t.Fatalf("标签 1 后台完成不应污染标签 2 当前界面: open=%v turns=%+v cmd=%q", h.a.ai.open.Peek(), h.a.ai.turns, h.a.ai.command)
 	}
 
 	// 在标签 2 自己打开 AI 并发起一轮对话
 	h.a.openAI()
-	h.a.ai.query = "question from tab2"
+	h.a.ai.query.Set("question from tab2")
 	h.a.runAIGenerate()
 	h.pump("标签 2 会话完成", func() bool {
 		return !h.a.ai.loading && len(h.a.ai.turns) == 1 && !h.a.ai.turns[0].running
@@ -1250,14 +1256,14 @@ func TestAISessionIsolatedPerTab(t *testing.T) {
 	// 关闭标签 2 的 AI 抽屉，切回标签 1 后标签 1 的 AI、SFTP 与对话依然保持打开
 	h.a.toggleAI()
 	h.tt.Frame()
-	if h.a.ai.open {
+	if h.a.ai.open.Peek() {
 		t.Fatal("关闭标签 2 的 AI 抽屉后应为关闭状态")
 	}
 
-	h.a.active = 0
+	h.a.setActiveTab(0)
 	h.tt.Frame()
-	if !h.a.ai.open || !h.a.filesOpen || len(h.a.ai.turns) != 1 || h.a.ai.turns[0].query != "question from tab1" || h.a.ai.command != "uptime" {
-		t.Fatalf("切回标签 1 未恢复标签 1 的抽屉和独立会话: aiOpen=%v filesOpen=%v turns=%+v cmd=%q", h.a.ai.open, h.a.filesOpen, h.a.ai.turns, h.a.ai.command)
+	if !h.a.ai.open.Peek() || !h.a.filesOpen.Peek() || len(h.a.ai.turns) != 1 || h.a.ai.turns[0].query != "question from tab1" || h.a.ai.command != "uptime" {
+		t.Fatalf("切回标签 1 未恢复标签 1 的抽屉和独立会话: aiOpen=%v filesOpen=%v turns=%+v cmd=%q", h.a.ai.open.Peek(), h.a.filesOpen.Peek(), h.a.ai.turns, h.a.ai.command)
 	}
 
 	// 验证再新开一个 SSH 标签页时，不会继承标签 1 已打开的 SFTP / AI 抽屉
@@ -1265,11 +1271,11 @@ func TestAISessionIsolatedPerTab(t *testing.T) {
 	h.pump("连接第三个 SSH 标签页", func() bool { return len(h.a.tabs) == 3 })
 	tab3 := h.a.tabs[2]
 	h.tt.Frame()
-	if h.a.current() != tab3 || h.a.ai.open || h.a.filesOpen {
-		t.Fatalf("新开的 SSH 标签页不应继承旧标签的 AI/SFTP 展开状态: aiOpen=%v filesOpen=%v", h.a.ai.open, h.a.filesOpen)
+	if h.a.current() != tab3 || h.a.ai.open.Peek() || h.a.filesOpen.Peek() {
+		t.Fatalf("新开的 SSH 标签页不应继承旧标签的 AI/SFTP 展开状态: aiOpen=%v filesOpen=%v", h.a.ai.open.Peek(), h.a.filesOpen.Peek())
 	}
 	h.a.closeTab(tab3)
-	h.a.active = 0
+	h.a.setActiveTab(0)
 	h.tt.Frame()
 
 	h.a.closeTab(tab1)
@@ -1277,8 +1283,8 @@ func TestAISessionIsolatedPerTab(t *testing.T) {
 	if h.a.current() != tab2 {
 		t.Fatalf("关闭标签 1 后应切到标签 2")
 	}
-	if h.a.ai.open || len(h.a.ai.turns) != 1 || h.a.ai.turns[0].query != "question from tab2" || h.a.ai.command != "whoami" {
-		t.Fatalf("关闭标签 1 不应破坏标签 2 的 AI 状态: aiOpen=%v turns=%+v cmd=%q", h.a.ai.open, h.a.ai.turns, h.a.ai.command)
+	if h.a.ai.open.Peek() || len(h.a.ai.turns) != 1 || h.a.ai.turns[0].query != "question from tab2" || h.a.ai.command != "whoami" {
+		t.Fatalf("关闭标签 1 不应破坏标签 2 的 AI 状态: aiOpen=%v turns=%+v cmd=%q", h.a.ai.open.Peek(), h.a.ai.turns, h.a.ai.command)
 	}
 }
 
@@ -1293,12 +1299,12 @@ func TestAIPerTabConversationHistoryAndNewChat(t *testing.T) {
 
 	h.connectDev()
 	h.a.openLocalTerminal()
-	h.a.active = 0
+	h.a.setActiveTab(0)
 	h.a.openAI()
 	h.tt.Frame()
 
 	// 第一条会话
-	h.a.ai.query = "第一条历史提问"
+	h.a.ai.query.Set("第一条历史提问")
 	h.a.runAIGenerate()
 	h.pump("第一条会话完成", func() bool {
 		return !h.a.ai.loading && len(h.a.ai.turns) == 1 && !h.a.ai.turns[0].running
@@ -1312,7 +1318,7 @@ func TestAIPerTabConversationHistoryAndNewChat(t *testing.T) {
 	}
 
 	// 第二条会话
-	h.a.ai.query = "第二条历史提问"
+	h.a.ai.query.Set("第二条历史提问")
 	h.a.runAIGenerate()
 	h.pump("第二条会话完成", func() bool {
 		return !h.a.ai.loading && len(h.a.ai.turns) == 1 && !h.a.ai.turns[0].running
@@ -1326,7 +1332,7 @@ func TestAIPerTabConversationHistoryAndNewChat(t *testing.T) {
 	}
 
 	// 切换到标签 2：其历史会话应为空，完全隔离
-	h.a.active = 1
+	h.a.setActiveTab(1)
 	h.a.openAI()
 	h.tt.Frame()
 	h.click("历史会话")
@@ -1336,12 +1342,12 @@ func TestAIPerTabConversationHistoryAndNewChat(t *testing.T) {
 	}
 
 	// 切回标签 1，点击第一条历史会话恢复查看，再删除第二条会话
-	h.a.active = 0
+	h.a.setActiveTab(0)
 	h.tt.Frame()
 	h.click("打开会话 第一条历史提问")
 	h.tt.Frame()
-	if h.a.ai.showHistory || len(h.a.ai.turns) != 1 || h.a.ai.turns[0].query != "第一条历史提问" {
-		t.Fatalf("未能切回第一条历史会话: showHistory=%v turns=%+v", h.a.ai.showHistory, h.a.ai.turns)
+	if h.a.ai.showHistory.Peek() || len(h.a.ai.turns) != 1 || h.a.ai.turns[0].query != "第一条历史提问" {
+		t.Fatalf("未能切回第一条历史会话: showHistory=%v turns=%+v", h.a.ai.showHistory.Peek(), h.a.ai.turns)
 	}
 
 	h.click("历史会话")
@@ -1387,8 +1393,8 @@ func TestAIMultilineComposerAndMentionToken(t *testing.T) {
 	h.tt.Key(ui.Shift, ui.KeyEnter)
 	h.tt.Type("第二行")
 	h.tt.Frame()
-	if !strings.Contains(h.a.ai.query, "\n") || len(h.a.ai.turns) != 0 {
-		t.Fatalf("Shift+Enter 应插入换行且不触发发送: query=%q turns=%d", h.a.ai.query, len(h.a.ai.turns))
+	if !strings.Contains(h.a.ai.query.Peek(), "\n") || len(h.a.ai.turns) != 0 {
+		t.Fatalf("Shift+Enter 应插入换行且不触发发送: query=%q turns=%d", h.a.ai.query.Peek(), len(h.a.ai.turns))
 	}
 	h.tt.Key(0, ui.KeyEnter)
 	h.pump("多行输入 Enter 发送完成", func() bool {
@@ -1428,7 +1434,7 @@ func TestAIInPlaceRetryCopyAnswerAndNonShellCodeBlock(t *testing.T) {
 
 	h.a.openAI()
 	h.tt.Frame()
-	h.a.ai.query = "看看配置"
+	h.a.ai.query.Set("看看配置")
 	h.a.runAIGenerate()
 	h.pump("首次失败完成", func() bool {
 		return !h.a.ai.loading && len(h.a.ai.turns) == 1 && h.a.ai.turns[0].err != ""
@@ -1456,23 +1462,23 @@ func TestAIEmptyStateMigrationAndPersistence(t *testing.T) {
 	// 空状态打开 AI 并输入内容
 	h.a.openAI()
 	h.tt.Frame()
-	h.a.ai.query = "待迁移的问题"
-	h.a.ai.mode = aiModeConfirm
+	h.a.ai.query.Set("待迁移的问题")
+	h.a.ai.mode.Set(aiModeConfirm)
 	_ = h.a.saveLocal(deviceSettings{AIWidth: 510, AIMode: uint8(aiModeConfirm)})
 
 	// 打开首个本地终端标签页，空状态会话应自动迁移到该标签页
 	h.a.openLocalTerminal()
 	h.tt.Frame()
-	if !h.a.ai.open || h.a.ai.query != "待迁移的问题" {
-		t.Fatalf("空状态 AI 会话未迁移到新打开的标签页: open=%v query=%q", h.a.ai.open, h.a.ai.query)
+	if !h.a.ai.open.Peek() || h.a.ai.query.Peek() != "待迁移的问题" {
+		t.Fatalf("空状态 AI 会话未迁移到新打开的标签页: open=%v query=%q", h.a.ai.open.Peek(), h.a.ai.query.Peek())
 	}
 
 	// 验证 loadLocal 能恢复 AIWidth 和 AIMode
-	h.a.aiWidth = 0
-	h.a.ai.mode = aiModeAuto
+	h.a.aiWidth.Set(0)
+	h.a.ai.mode.Set(aiModeAuto)
 	h.a.loadLocal()
-	if h.a.aiWidth != 510 || h.a.ai.mode != aiModeConfirm {
-		t.Fatalf("loadLocal 应恢复 aiWidth 和 ai.mode: width=%v mode=%v", h.a.aiWidth, h.a.ai.mode)
+	if h.a.aiWidth.Peek() != 510 || h.a.ai.mode.Peek() != aiModeConfirm {
+		t.Fatalf("loadLocal 应恢复 aiWidth 和 ai.mode: width=%v mode=%v", h.a.aiWidth.Peek(), h.a.ai.mode.Peek())
 	}
 }
 
@@ -1583,7 +1589,7 @@ func TestAISlashAndMentionRowsLeftAligned(t *testing.T) {
 	h.tt.Frame()
 
 	h.a.openAI()
-	h.a.ai.showSlash = true
+	h.a.ai.showSlash.Set(true)
 	h.tt.Frame()
 
 	inspectCmd, ok := h.tt.Find("/inspect")
@@ -1598,8 +1604,8 @@ func TestAISlashAndMentionRowsLeftAligned(t *testing.T) {
 		t.Fatalf("快捷指令行未左对齐: /inspect.X=%.1f, /new.X=%.1f", inspectCmd.X, newCmd.X)
 	}
 
-	h.a.ai.showSlash = false
-	h.a.ai.showMentions = true
+	h.a.ai.showSlash.Set(false)
+	h.a.ai.showMentions.Set(true)
 	h.tt.Frame()
 
 	if len(aiMentionOptions) >= 2 {
@@ -1730,7 +1736,7 @@ func TestAIConversationHistoryPersistsAcrossRestart(t *testing.T) {
 	h.tt.Frame()
 
 	// 1. 第一条会话 + 重命名
-	h.a.ai.query = "检查磁盘空间"
+	h.a.ai.query.Set("检查磁盘空间")
 	h.a.runAIGenerate()
 	h.pump("第一条会话完成", func() bool {
 		return !h.a.ai.loading && len(h.a.ai.turns) == 1 && !h.a.ai.turns[0].running
@@ -1743,14 +1749,14 @@ func TestAIConversationHistoryPersistsAcrossRestart(t *testing.T) {
 	h.tt.Frame()
 	h.click("重命名会话 " + firstID)
 	h.tt.Frame()
-	h.a.ai.renameConvDraft = "磁盘排查记录"
+	h.a.ai.renameConvDraft.Set("磁盘排查记录")
 	h.click("保存")
 	h.tt.Frame()
 
 	// 2. 新开会话并发送第二条会话
 	h.click("新建会话")
 	h.tt.Frame()
-	h.a.ai.query = "查看监听端口"
+	h.a.ai.query.Set("查看监听端口")
 	h.a.runAIGenerate()
 	h.pump("第二条会话完成", func() bool {
 		return !h.a.ai.loading && len(h.a.ai.turns) == 1 && !h.a.ai.turns[0].running
@@ -1794,7 +1800,7 @@ func TestAIConversationHistoryPersistsAcrossRestart(t *testing.T) {
 		t.Fatalf("未能完整恢复历史会话内容: turns=%+v cmd=%q", h.a.ai.turns, h.a.ai.command)
 	}
 
-	h.a.ai.query = "继续"
+	h.a.ai.query.Set("继续")
 	h.a.runAIGenerate()
 	h.pump("恢复历史后追问完成", func() bool {
 		return !h.a.ai.loading && len(h.a.ai.turns) == 2 && !h.a.ai.turns[1].running
@@ -1814,7 +1820,7 @@ func TestAIConversationHistoryPersistsAcrossRestart(t *testing.T) {
 	}
 
 	// 7. 切回 dev 删除第一条历史后再次重启，验证墓碑删除持久化
-	h.a.active = 0
+	h.a.setActiveTab(0)
 	h.tt.Frame()
 	h.click("历史会话")
 	h.tt.Frame()
@@ -1852,7 +1858,7 @@ func TestAIApprovalCardLongCommandScrolls(t *testing.T) {
 	h := newHarness(t)
 	h.a.openLocalTerminal()
 	h.a.openAI()
-	h.tt.SetSize(1200, 760)
+	h.tt.Resize(1200, 760)
 
 	var b strings.Builder
 	b.WriteString("cat > /root/script.sh <<'SCRIPT'\n#!/bin/bash\n")
@@ -1870,7 +1876,7 @@ func TestAIApprovalCardLongCommandScrolls(t *testing.T) {
 		dangerous: true,
 		answer:    make(chan aiApprovalDecision, 1),
 	}
-	h.a.ai.pendingApproval = ap
+	h.a.ai.setPendingApproval(ap)
 	h.tt.Frame()
 	h.tt.Frame()
 
@@ -1886,8 +1892,8 @@ func TestAIApprovalCardLongCommandScrolls(t *testing.T) {
 			t.Fatalf("长命令审批按钮 %q 超出视口: %+v", label, box)
 		}
 	}
-	if ap.scroll.MaxY <= 0 {
-		t.Fatalf("长命令预览应可垂直滚动，实际 MaxY=%v", ap.scroll.MaxY)
+	if ap.scroll.MaxY() <= 0 {
+		t.Fatalf("长命令预览应可垂直滚动，实际 MaxY=%v", ap.scroll.MaxY())
 	}
 
 	reasonBox, ok := h.tt.Find("写入长脚本并验证")
@@ -1897,14 +1903,14 @@ func TestAIApprovalCardLongCommandScrolls(t *testing.T) {
 	denyBox, _ := h.tt.Find("拒绝")
 	scrollX := reasonBox.X + 40
 	scrollY := (reasonBox.Y + reasonBox.H + denyBox.Y) / 2
-	h.tt.Scroll(scrollX, scrollY, 0, 400)
+	h.tt.Scroll(ui.Point{X: scrollX, Y: scrollY}, 0, 400)
 	h.tt.Frame()
-	if ap.scroll.Y <= 0 {
-		t.Fatalf("滚动长命令预览后 Y 应大于 0，实际 Y=%v (MaxY=%v)", ap.scroll.Y, ap.scroll.MaxY)
+	if ap.scroll.Y() <= 0 {
+		t.Fatalf("滚动长命令预览后 Y 应大于 0，实际 Y=%v (MaxY=%v)", ap.scroll.Y(), ap.scroll.MaxY())
 	}
 
 	// 矮窗口下按钮依然保持在视口内且命令区域可滚动
-	h.tt.SetSize(960, 440)
+	h.tt.Resize(960, 440)
 	h.tt.Frame()
 	for _, label := range []string{"拒绝", "允许执行"} {
 		box, ok := h.tt.Find(label)
@@ -1915,8 +1921,8 @@ func TestAIApprovalCardLongCommandScrolls(t *testing.T) {
 			t.Fatalf("矮窗口下长命令审批按钮 %q 超出视口: %+v", label, box)
 		}
 	}
-	if ap.scroll.MaxY <= 0 {
-		t.Fatalf("矮窗口下长命令预览应可垂直滚动，实际 MaxY=%v", ap.scroll.MaxY)
+	if ap.scroll.MaxY() <= 0 {
+		t.Fatalf("矮窗口下长命令预览应可垂直滚动，实际 MaxY=%v", ap.scroll.MaxY())
 	}
 
 	h.click("拒绝")
@@ -1937,10 +1943,10 @@ func TestAIApprovalCardLongCommandScrolls(t *testing.T) {
 		dangerous: true,
 		answer:    make(chan aiApprovalDecision, 1),
 	}
-	h.a.ai.pendingApproval = shortAp
+	h.a.ai.setPendingApproval(shortAp)
 	h.tt.Frame()
-	if shortAp.scroll.MaxY != 0 {
-		t.Fatalf("短命令不应产生滚动条，实际 MaxY=%v", shortAp.scroll.MaxY)
+	if shortAp.scroll.MaxY() != 0 {
+		t.Fatalf("短命令不应产生滚动条，实际 MaxY=%v", shortAp.scroll.MaxY())
 	}
 }
 
@@ -2014,8 +2020,8 @@ func TestAIAgentSFTPWriteEditDiffApproval(t *testing.T) {
 	h.a.setAIKey("test-sk")
 	h.a.openLocalTerminal()
 	h.a.openAI()
-	h.a.ai.mode = aiModeAuto
-	h.a.ai.query = "修改配置并新建健康检查脚本"
+	h.a.ai.mode.Set(aiModeAuto)
+	h.a.ai.query.Set("修改配置并新建健康检查脚本")
 	h.a.runAIGenerate()
 
 	// 覆写已有文件即使在自动模式下也会弹出 Diff 审批卡片
@@ -2105,8 +2111,8 @@ func TestAIAgentApprovalEditAndSessionAllow(t *testing.T) {
 	h.a.setAIKey("test-sk")
 	h.a.openLocalTerminal()
 	h.a.openAI()
-	h.a.ai.mode = aiModeConfirm
-	h.a.ai.query = "run confirm"
+	h.a.ai.mode.Set(aiModeConfirm)
+	h.a.ai.query.Set("run confirm")
 	h.a.runAIGenerate()
 
 	h.pump("出现确认卡片", func() bool {
@@ -2114,7 +2120,7 @@ func TestAIAgentApprovalEditAndSessionAllow(t *testing.T) {
 	})
 	h.click("编辑")
 	h.tt.Frame()
-	h.a.ai.pendingApproval.command = "echo EDITED_OUT"
+	h.a.ai.pendingApproval.commandSig.Set("echo EDITED_OUT")
 	h.click("本会话允许 echo")
 
 	h.pump("第二次 echo 应免审批自动完成", func() bool {
@@ -2193,7 +2199,7 @@ func TestAIAgentStopPreservesContextAndVaultQuota(t *testing.T) {
 	h.a.settings.AIModel = "gpt-4o"
 	h.a.setAIKey("test-sk")
 	h.a.newAIConversation()
-	h.a.ai.query = "先查主机再继续"
+	h.a.ai.query.Set("先查主机再继续")
 	h.a.runAIGenerate()
 
 	h.pump("等待第一步 host_info 完成", func() bool {
@@ -2209,7 +2215,7 @@ func TestAIAgentStopPreservesContextAndVaultQuota(t *testing.T) {
 		return false
 	})
 
-	h.a.ai.query = "继续"
+	h.a.ai.query.Set("继续")
 	h.a.runAIGenerate()
 	h.pump("追问完成", func() bool {
 		return !h.a.ai.loading && len(h.a.ai.turns) == 2 && !h.a.ai.turns[1].running
@@ -2410,7 +2416,7 @@ func TestAIAgentPlanProgressBarAndPersistence(t *testing.T) {
 	h.a.setAIKey("test-sk")
 	h.a.openLocalTerminal()
 	h.a.openAI()
-	h.a.ai.query = "按计划排查服务器"
+	h.a.ai.query.Set("按计划排查服务器")
 	h.a.runAIGenerate()
 
 	h.pump("等待计划全部完成", func() bool {
@@ -2423,7 +2429,7 @@ func TestAIAgentPlanProgressBarAndPersistence(t *testing.T) {
 	// 折叠/展开切换
 	h.click("展开或折叠执行计划")
 	h.tt.Frame()
-	if h.a.ai.planExpanded {
+	if h.a.ai.planExpanded.Peek() {
 		t.Fatal("点击切换后计划应折叠")
 	}
 
@@ -2454,7 +2460,7 @@ func TestAITurnRunningWithEmptyStepShowsFeedback(t *testing.T) {
 	h := newHarness(t)
 	h.a.openLocalTerminal()
 	h.a.openAI()
-	h.a.ai.loading = true
+	h.a.ai.setLoading(true)
 	h.a.ai.turns = []aiTurn{{
 		query:     "这台服务配置如何",
 		running:   true,
@@ -2464,6 +2470,7 @@ func TestAITurnRunningWithEmptyStepShowsFeedback(t *testing.T) {
 			Step: 1,
 		}},
 	}}
+	h.a.ai.touchStream()
 	h.tt.Frame()
 
 	if !h.tt.HasText("正在连接模型并分析需求…") || !h.tt.HasText("AI 执行中") {
@@ -2546,7 +2553,7 @@ func TestAIToolCardRunningOutputNotDuplicated(t *testing.T) {
 	h := newHarness(t)
 	h.a.openLocalTerminal()
 	h.a.openAI()
-	h.a.ai.loading = true
+	h.a.ai.setLoading(true)
 	h.a.ai.turns = []aiTurn{{
 		query:   "检查磁盘",
 		running: true,
@@ -2562,6 +2569,7 @@ func TestAIToolCardRunningOutputNotDuplicated(t *testing.T) {
 			}},
 		}},
 	}}
+	h.a.ai.touchStream()
 	h.tt.Frame()
 
 	count := 0
@@ -2572,20 +2580,6 @@ func TestAIToolCardRunningOutputNotDuplicated(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("运行中工具实时输出应仅渲染一次（不重复出现在标题行），实际出现 %d 次: %q", count, h.tt.Texts())
-	}
-}
-
-func TestCachedMarkdownParsingConsistent(t *testing.T) {
-	md := "# 标题\n\n这是 **加粗** 和 `code`。"
-	b1 := cachedParseMarkdown(md)
-	b2 := cachedParseMarkdown(md)
-	if len(b1) != len(b2) || len(b1) == 0 {
-		t.Fatalf("Markdown 块缓存结果不一致: %+v vs %+v", b1, b2)
-	}
-	i1 := cachedParseInlineMarkdown("这是 **加粗** 和 `code`")
-	i2 := cachedParseInlineMarkdown("这是 **加粗** 和 `code`")
-	if len(i1) != len(i2) || len(i1) == 0 {
-		t.Fatalf("行内 Markdown 缓存结果不一致: %+v vs %+v", i1, i2)
 	}
 }
 
@@ -2742,8 +2736,8 @@ func TestAIPhase2ApprovalFeedbackDiffAndFileRollback(t *testing.T) {
 	h.a.setAIKey("test-sk")
 	h.a.openLocalTerminal()
 	h.a.openAI()
-	h.a.ai.mode = aiModeConfirm
-	h.a.ai.query = "调整配置"
+	h.a.ai.mode.Set(aiModeConfirm)
+	h.a.ai.query.Set("调整配置")
 	h.a.runAIGenerate()
 
 	// 1. 拒绝并附带说明
@@ -2752,7 +2746,7 @@ func TestAIPhase2ApprovalFeedbackDiffAndFileRollback(t *testing.T) {
 	})
 	h.click("拒绝并说明")
 	h.tt.Frame()
-	h.a.ai.pendingApproval.denyFeedback = "请只改端口"
+	h.a.ai.pendingApproval.denyFeedbackSig.Set("请只改端口")
 	h.click("提交拒绝")
 
 	// 2. 第二步弹出 sftp_write Diff 审批卡片并展示 +1 / -1
@@ -2842,9 +2836,9 @@ func TestAIPhase2ToolGroupingQueuePinForkExportAndInline(t *testing.T) {
 	h.a.openAI()
 
 	// 1. 发起第 1 轮并在运行中排队第 2 轮
-	h.a.ai.query = "检查当前状态"
+	h.a.ai.query.Set("检查当前状态")
 	h.a.runAIGenerate()
-	h.a.ai.query = "接着总结"
+	h.a.ai.query.Set("接着总结")
 	h.a.submitAIInput()
 
 	h.pump("等待队列两轮全部完成", func() bool {
@@ -2879,14 +2873,14 @@ func TestAIPhase2ToolGroupingQueuePinForkExportAndInline(t *testing.T) {
 	// 4. 终端行内快捷 AI 浮条
 	h.a.openInlineAI()
 	h.tt.Frame()
-	h.a.aiInline.query = "看磁盘"
+	h.a.aiInline.query.Set("看磁盘")
 	h.a.runInlineAI()
 	h.pump("等待行内命令生成", func() bool {
-		return !h.a.aiInline.loading && h.a.aiInline.command == "df -h"
+		return !h.a.aiInline.loading.Peek() && h.a.aiInline.command.Peek() == "df -h"
 	})
 	h.click("填入终端")
 	h.tt.Frame()
-	if h.a.aiInline.open {
+	if h.a.aiInline.open.Peek() {
 		t.Fatalf("填入终端后应关闭行内浮条")
 	}
 }
@@ -2912,7 +2906,7 @@ func TestAIPhase3JobsPoliciesMultiHostImagesAuditAndMCP(t *testing.T) {
 
 	// 1. 主机 AI 策略：disabled / local_only / readonly
 	h.a.tabs[0].host.AIPolicy = hosts.AIPolicyDisabled
-	h.a.active = 0
+	h.a.setActiveTab(0)
 	h.a.syncAITab()
 	h.a.openAI()
 	h.tt.Frame()
@@ -2930,7 +2924,7 @@ func TestAIPhase3JobsPoliciesMultiHostImagesAuditAndMCP(t *testing.T) {
 	h.a.settings.AIBaseURL = ts.URL // httptest 监听 127.0.0.1，应放行
 
 	h.a.tabs[0].host.AIPolicy = hosts.AIPolicyReadOnly
-	h.a.ai.mode = aiModeAuto
+	h.a.ai.mode.Set(aiModeAuto)
 	h.a.startAgentRun("check", "check", nil, "")
 	h.pump("等待 readonly 策略下的运行完成", func() bool { return !h.a.ai.loading })
 	h.a.tabs[0].host.AIPolicy = hosts.AIPolicyDefault
@@ -3089,8 +3083,8 @@ func TestAIPhase3JobsPoliciesMultiHostImagesAuditAndMCP(t *testing.T) {
 	// 打开审计弹窗检查 UI 渲染无 panic
 	h.click("操作审计日志")
 	h.tt.Frame()
-	if !h.a.ai.auditOpen || !h.tt.HasText("AI 操作审计记录") {
-		t.Fatalf("期望审计弹窗打开并显示标题，open=%v", h.a.ai.auditOpen)
+	if !h.a.ai.auditOpen.Peek() || !h.tt.HasText("AI 操作审计记录") {
+		t.Fatalf("期望审计弹窗打开并显示标题，open=%v", h.a.ai.auditOpen.Peek())
 	}
 }
 
@@ -3131,13 +3125,13 @@ func TestAIP0SafetyAndP1OperatorWorkflow(t *testing.T) {
 	})
 
 	// P0-1a: 在 tab 0 复制的内容，切到 tab 1 按 ⌘E 时不应串台到 tab 1
-	h.a.active = 0
+	h.a.setActiveTab(0)
 	h.a.lastCopiedText = "TAB0_SECRET_COPY"
 	h.a.lastCopiedAt = time.Now()
 	h.a.lastCopiedTabID = h.a.tabs[0].id
 	h.a.lastCopiedPaneID = h.a.tabs[0].focus.id
 
-	h.a.active = 1
+	h.a.setActiveTab(1)
 	h.a.syncAITab()
 	h.a.openAIExplainFromActivePane()
 	h.pump("等待 tab 1 报错分析完成", func() bool { return !h.a.ai.loading })
@@ -3163,7 +3157,7 @@ func TestAIP0SafetyAndP1OperatorWorkflow(t *testing.T) {
 		t.Fatalf("期望抽屉标题显示窗格 #2，texts=%q", h.tt.Texts())
 	}
 	// 切回左窗格，refreshAISnapshot 仍应锁定原窗格
-	h.a.tabs[1].focus = h.a.tabs[1].root.first
+	h.a.tabs[1].setFocus(h.a.tabs[1].root.first)
 	var refreshed aiSessionSnapshot
 	var refDone atomic.Bool
 	go func() {
@@ -3185,7 +3179,7 @@ func TestAIP0SafetyAndP1OperatorWorkflow(t *testing.T) {
 	}
 
 	// P0-3: 运行中收紧为只读模式 + 人工接管立即生效 + 审批编辑命令重检
-	h.a.ai.mode = aiModeObserver
+	h.a.ai.mode.Set(aiModeObserver)
 	var obsDone atomic.Bool
 	var obsOut string
 	var obsErr bool
@@ -3203,7 +3197,7 @@ func TestAIP0SafetyAndP1OperatorWorkflow(t *testing.T) {
 		t.Fatalf("期望运行中切换为只读立即拦截写入，err=%v out=%s", obsErr, obsOut)
 	}
 
-	h.a.ai.mode = aiModeAuto
+	h.a.ai.mode.Set(aiModeAuto)
 	h.a.toggleAITakeover()
 	var tkDone atomic.Bool
 	var tkOut string
@@ -3361,11 +3355,12 @@ func TestAIResourceGuardrailsSoftBounceSandboxAndHighLoadBrake(t *testing.T) {
 	}
 
 	// 4. L3 高负载动态刹车：当监控显示内存使用率 >= 80% 时，有边界重扫描命令也应强制人工确认
-	h.a.tabs[0].monitorOpen = true
+	h.a.tabs[0].monitorOpen.Set(true)
 	h.a.tabs[0].stats = ServerStats{
 		MemTotalBytes: 64 << 30,
 		MemUsedBytes:  56 << 30, // 87.5%
 	}
+	h.a.tabs[0].emitStats()
 	var done3 atomic.Bool
 	go func() {
 		_, _ = h.a.executeAgentToolStream(context.Background(), h.a.ai.convID, h.a.ai.reqSeq, snap, aiModeAuto, turnState, nil, ai.ToolCall{

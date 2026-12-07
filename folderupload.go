@@ -270,7 +270,6 @@ func (a *app) runFolderUpload(plan *folderPlan, skipExisting bool) {
 		a.post(func() {
 			defer cancel()
 			tr.done.Store(true)
-			t.emitTransfers()
 			done := tr.filesDone.Load()
 			switch {
 			case ctx.Err() != nil:
@@ -301,6 +300,7 @@ func (a *app) runFolderUpload(plan *folderPlan, skipExisting bool) {
 				}
 				a.toast(ui.Toast{Title: locales.FolderUploadedNamed(plan.name), Description: desc})
 			}
+			t.emitTransfers()
 			if slices.Contains(a.tabs, t) {
 				a.openDir(t, t.dir)
 			}

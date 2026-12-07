@@ -119,10 +119,10 @@ func TestRenameAndDeleteGroup(t *testing.T) {
 
 	// 新建两个空自定义分组并折叠 Web 分组
 	h.a.openNewGroup()
-	h.a.groupSheet.name = "Staging"
+	h.a.groupSheet.name.Set("Staging")
 	h.a.submitGroupDialog()
 	h.a.openNewGroup()
-	h.a.groupSheet.name = "TempEmpty"
+	h.a.groupSheet.name.Set("TempEmpty")
 	h.a.submitGroupDialog()
 	h.a.toggleGroup("Web")
 	if !h.a.groupCollapsed("Web") {
@@ -171,7 +171,7 @@ func TestCustomGroupsPersistAcrossReopenAndLock(t *testing.T) {
 	h.a.rememberOnDevice(true)
 
 	h.a.openNewGroup()
-	h.a.groupSheet.name = "EmptyGroup"
+	h.a.groupSheet.name.Set("EmptyGroup")
 	h.a.submitGroupDialog()
 	h.tt.Frame()
 	if !h.tt.HasText("EmptyGroup") {
@@ -190,9 +190,9 @@ func TestCustomGroupsPersistAcrossReopenAndLock(t *testing.T) {
 	if len(h.a.customGroups) != 0 {
 		t.Fatalf("锁库后不应保留 customGroups: %+v", h.a.customGroups)
 	}
-	h.a.unlock.password = masterPassword
+	h.a.unlock.password.Set(masterPassword)
 	h.a.submitUnlock()
-	h.pump("重新解锁", func() bool { return !h.a.unlock.busy && h.a.vault.State() == vault.Unlocked })
+	h.pump("重新解锁", func() bool { return !h.a.unlock.busy.Peek() && h.a.vault.State() == vault.Unlocked })
 	h.tt.Frame()
 	if !h.tt.HasText("EmptyGroup") {
 		t.Fatalf("重新解锁后空分组应恢复: %q", h.tt.Texts())

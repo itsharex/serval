@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"serval/core/zmodem"
+
+	"github.com/egoist/mygo/ui"
 )
 
 // fakeShell 模拟远程 shell：output 是远程的输出，typed 记录发给远程的数据。
@@ -244,7 +246,7 @@ func dropOnTerminal(t *testing.T, h *harness, paths ...string) bool {
 	if !ok {
 		t.Fatalf("找不到终端: %q", h.tt.Texts())
 	}
-	return h.tt.DropFiles(box.X+box.W/2, box.Y+box.H/2, paths...)
+	return h.tt.DropFiles(ui.Point{X: box.X + box.W/2, Y: box.Y + box.H/2}, paths...)
 }
 
 // setTerminalDir 让远程 shell 用 OSC 7 上报当前目录，和配置了 OSC 7 的 shell 一样。
@@ -275,17 +277,17 @@ func TestDropFilesOnTerminalUploadsToCurrentDir(t *testing.T) {
 		got, _ := os.ReadFile(filepath.Join(remote, "dropped.bin"))
 		return bytes.Equal(got, data)
 	})
-	if h.a.filesOpen || tb.filesOpen {
+	if h.a.filesOpen.Peek() || tb.filesOpen.Peek() {
 		t.Fatal("拖放上传后不应自动展开文件抽屉")
 	}
-	if !tb.floatingQueue || !h.tt.HasText("传输队列") {
-		t.Fatalf("拖放上传时应展示悬浮传输队列: floating=%v texts=%q", tb.floatingQueue, h.tt.Texts())
+	if !tb.floatingQueue.Peek() || !h.tt.HasText("传输队列") {
+		t.Fatalf("拖放上传时应展示悬浮传输队列: floating=%v texts=%q", tb.floatingQueue.Peek(), h.tt.Texts())
 	}
 	h.pump("传输完成后队列自动消失", func() bool {
-		return !tb.floatingQueue && len(tb.transfers) == 0 && !h.tt.HasText("传输队列")
+		return !tb.floatingQueue.Peek() && len(tb.transfers) == 0 && !h.tt.HasText("传输队列")
 	})
 	h.tt.Frame()
-	if tb.focus.fileDrag {
+	if tb.focus.fileDrag.Peek() {
 		t.Fatal("松开后接收层应消失，不能挡住终端的鼠标操作")
 	}
 }

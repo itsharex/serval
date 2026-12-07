@@ -64,8 +64,8 @@ func TestHostMenuActionsAndDeployKey(t *testing.T) {
 	if err := h.tt.RightClick("dev"); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.tt.ChooseMenuItem("复制 SSH 命令"); err != nil {
-		t.Fatalf("选择复制 SSH 命令失败: %v，菜单=%q", err, h.tt.Menu())
+	if err := h.chooseMenu("复制 SSH 命令"); err != nil {
+		t.Fatalf("选择复制 SSH 命令失败: %v，菜单=%q", err, h.menuItems())
 	}
 	h.tt.Frame()
 	wantCmd := fmt.Sprintf("ssh -p %d tester@127.0.0.1", h.devHost().Port)
@@ -77,24 +77,24 @@ func TestHostMenuActionsAndDeployKey(t *testing.T) {
 	if err := h.tt.RightClick("dev"); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.tt.ChooseMenuItem("仅打开 SFTP"); err != nil {
-		t.Fatalf("选择仅打开 SFTP 失败: %v，菜单=%q", err, h.tt.Menu())
+	if err := h.chooseMenu("仅打开 SFTP"); err != nil {
+		t.Fatalf("选择仅打开 SFTP 失败: %v，菜单=%q", err, h.menuItems())
 	}
-	h.pump("输入密码弹窗", func() bool { return h.a.auth.open })
-	h.a.auth.secret = testPassword
+	h.pump("输入密码弹窗", func() bool { return h.a.auth.open.Peek() })
+	h.a.auth.secret.Set(testPassword)
 	h.tt.Frame()
 	h.click("连接")
 	h.trustAndWait(0)
 	h.pump("自动展开 SFTP 文件抽屉", func() bool {
-		return h.a.filesOpen && len(h.a.tabs) == 1 && h.a.tabs[0].dir != ""
+		return h.a.filesOpen.Peek() && len(h.a.tabs) == 1 && h.a.tabs[0].dir != ""
 	})
 
 	// 3. 右键“向右分屏打开”在已连接会话上分屏
 	if err := h.tt.RightClick("dev"); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.tt.ChooseMenuItem("向右分屏打开"); err != nil {
-		t.Fatalf("选择向右分屏打开失败: %v，菜单=%q", err, h.tt.Menu())
+	if err := h.chooseMenu("向右分屏打开"); err != nil {
+		t.Fatalf("选择向右分屏打开失败: %v，菜单=%q", err, h.menuItems())
 	}
 	h.pump("向右分屏打开新窗格", func() bool { return h.a.tabs[0].root.leaves() == 2 })
 
@@ -102,8 +102,8 @@ func TestHostMenuActionsAndDeployKey(t *testing.T) {
 	if err := h.tt.RightClick("dev"); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.tt.ChooseMenuItem("部署公钥到服务器", "k1-deploy"); err != nil {
-		t.Fatalf("从主机菜单部署公钥失败: %v，菜单=%q", err, h.tt.Menu())
+	if err := h.chooseMenu("部署公钥到服务器", "k1-deploy"); err != nil {
+		t.Fatalf("从主机菜单部署公钥失败: %v，菜单=%q", err, h.menuItems())
 	}
 	authFile := filepath.Join(home, ".ssh", "authorized_keys")
 	h.pump("写入 authorized_keys（k1）", func() bool {
@@ -116,8 +116,8 @@ func TestHostMenuActionsAndDeployKey(t *testing.T) {
 	h.a.showKey("k2")
 	h.tt.Frame()
 	h.click("部署到主机")
-	if err := h.tt.ChooseMenuItem("dev"); err != nil {
-		t.Fatalf("从密钥详情部署到主机失败: %v，菜单=%q", err, h.tt.Menu())
+	if err := h.chooseMenu("dev"); err != nil {
+		t.Fatalf("从密钥详情部署到主机失败: %v，菜单=%q", err, h.menuItems())
 	}
 	h.pump("写入 authorized_keys（k2）", func() bool {
 		raw, err := os.ReadFile(authFile)
@@ -263,18 +263,19 @@ func TestPaneQuickAIButtonAndShortcut(t *testing.T) {
 	// 点击顶部标签栏的唯一 AI Agent 按钮只打开侧栏，不自动发起报错分析
 	h.click("AI Agent（" + shortcutText("I") + "）")
 	h.tt.Frame()
-	if !h.a.ai.open || h.a.ai.loading || len(h.a.ai.turns) != 0 {
-		t.Fatalf("点击 AI Agent 按钮不应自动执行分析: open=%v loading=%v turns=%d", h.a.ai.open, h.a.ai.loading, len(h.a.ai.turns))
+	if !h.a.ai.open.Peek() || h.a.ai.loading || len(h.a.ai.turns) != 0 {
+		t.Fatalf("点击 AI Agent 按钮不应自动执行分析: open=%v loading=%v turns=%d", h.a.ai.open.Peek(), h.a.ai.loading, len(h.a.ai.turns))
 	}
 
 	// 关闭 AI 抽屉后测试 Cmd+E / Ctrl+Shift+E 快捷键触发报错分析
-	h.a.ai.open = false
-	h.a.ai.command = ""
+	h.a.ai.open.Set(false)
+	h.a.ai.turns = nil
+	h.a.ai.touchStream()
 	h.tt.Frame()
 
 	h.tt.Key(chromeShortcut(), ui.KeyE)
 	h.pump("快捷键触发 AI 分析", func() bool {
-		return h.a.ai.open && h.a.ai.command != ""
+		return h.a.ai.open.Peek() && len(h.a.ai.turns) > 0 && !h.a.ai.turns[0].running && (h.a.ai.turns[0].explanation != "" || len(h.a.ai.turns[0].steps) > 0 || len(h.a.ai.turns[0].commands) > 0)
 	})
 }
 

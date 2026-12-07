@@ -81,29 +81,31 @@ func TestSnippetSaveRequiresProtection(t *testing.T) {
 	h.click("新建片段")
 	h.tt.Frame()
 	p := &h.a.snippetPanel
-	p.name, p.body = "片段甲", "token-snippet-secret"
+	p.name.Set("片段甲")
+	p.body.Set("token-snippet-secret")
 	h.tt.Frame()
 	h.click("保存片段")
 	h.tt.Frame()
-	if !h.a.setup.open || len(h.a.snippets) != 0 || h.vaultFileContains("token-snippet-secret") {
-		t.Fatalf("保存片段前应先设置主密码: setup=%v n=%d", h.a.setup.open, len(h.a.snippets))
+	if !h.a.setup.open.Peek() || len(h.a.snippets) != 0 || h.vaultFileContains("token-snippet-secret") {
+		t.Fatalf("保存片段前应先设置主密码: setup=%v n=%d", h.a.setup.open.Peek(), len(h.a.snippets))
 	}
 	h.click("取消")
 	h.tt.Frame()
-	if h.a.setup.open || !h.a.snippetPanel.editing || h.a.snippetPanel.body != "token-snippet-secret" {
+	if h.a.setup.open.Peek() || !h.a.snippetPanel.editing.Peek() || h.a.snippetPanel.body.Peek() != "token-snippet-secret" {
 		t.Fatalf("取消设置主密码后应回到片段表单: setup=%v editing=%v body=%q",
-			h.a.setup.open, h.a.snippetPanel.editing, h.a.snippetPanel.body)
+			h.a.setup.open.Peek(), h.a.snippetPanel.editing.Peek(), h.a.snippetPanel.body.Peek())
 	}
 
 	h.click("保存片段")
 	h.tt.Frame()
-	h.a.setup.password, h.a.setup.confirm = "master pw 1", "master pw 1"
+	h.a.setup.password.Set("master pw 1")
+	h.a.setup.confirm.Set("master pw 1")
 	h.tt.Frame()
 	h.click("设置并继续")
-	h.pump("设置主密码并保存片段", func() bool { return !h.a.setup.open && len(h.a.snippets) == 1 })
-	if h.a.snippets[0].Body != "token-snippet-secret" || h.a.snippetPanel.editing {
+	h.pump("设置主密码并保存片段", func() bool { return !h.a.setup.open.Peek() && len(h.a.snippets) == 1 })
+	if h.a.snippets[0].Body != "token-snippet-secret" || h.a.snippetPanel.editing.Peek() {
 		t.Fatalf("设置主密码后应保存片段并回到列表: %+v editing=%v err=%q",
-			h.a.snippets, h.a.snippetPanel.editing, h.a.snippetPanel.err)
+			h.a.snippets, h.a.snippetPanel.editing.Peek(), h.a.snippetPanel.err.Peek())
 	}
 	if h.vaultFileContains("token-snippet-secret") || h.vaultFileContains("片段甲") {
 		t.Fatal("保险库文件里不应出现片段名称或正文")
@@ -119,10 +121,10 @@ func TestSnippetSaveRequiresProtection(t *testing.T) {
 		t.Fatalf("删除后不应留下片段: %+v", h.a.snippets)
 	}
 
-	h.a.snippetPanel.body = "still-in-memory"
+	h.a.snippetPanel.body.Set("still-in-memory")
 	h.a.snippetPanel.confirmBody = "still-in-memory"
 	h.a.lockVault()
-	if h.a.snippets != nil || h.a.snippetPanel.body != "" || h.a.snippetPanel.confirmBody != "" || h.a.vault.State() != vault.Locked {
+	if h.a.snippets != nil || h.a.snippetPanel.body.Peek() != "" || h.a.snippetPanel.confirmBody != "" || h.a.vault.State() != vault.Locked {
 		t.Fatalf("锁定后应清掉片段和未发送的正文: state=%v panel=%+v", h.a.vault.State(), h.a.snippetPanel)
 	}
 }
@@ -161,10 +163,10 @@ func TestSnippetCreateSearchAndSend(t *testing.T) {
 
 	h.addSnippet("招呼", "echo hello-{{who}}-marker")
 	h.sendSnippetNamed("招呼")
-	if !h.a.snippetPanel.filling || !h.tt.HasText("填写变量") {
-		t.Fatalf("有变量时应先填写: filling=%v texts=%q", h.a.snippetPanel.filling, h.tt.Texts())
+	if !h.a.snippetPanel.filling.Peek() || !h.tt.HasText("填写变量") {
+		t.Fatalf("有变量时应先填写: filling=%v texts=%q", h.a.snippetPanel.filling.Peek(), h.tt.Texts())
 	}
-	h.a.snippetPanel.values[0] = "zz"
+	h.a.snippetPanel.values[0].Set("zz")
 	h.tt.Frame()
 	h.click("填好并发送")
 	h.pump("变量输出", func() bool { return strings.Contains(tb.focus.term.Text(), "hello-zz-marker") })
@@ -176,13 +178,13 @@ func TestSnippetCreateSearchAndSend(t *testing.T) {
 func (h *harness) openSnippetPanel() {
 	h.t.Helper()
 	h.click("搜索主机和操作")
-	h.a.pal.query = "代码片段"
+	h.a.pal.query.Set("代码片段")
 	h.tt.Frame()
 	h.click("代码片段")
 	h.tt.Frame()
-	if !h.a.snippetPanel.open || h.a.snippetPanel.editing {
+	if !h.a.snippetPanel.open.Peek() || h.a.snippetPanel.editing.Peek() {
 		h.t.Fatalf("代码片段面板没有打开: open=%v editing=%v texts=%q",
-			h.a.snippetPanel.open, h.a.snippetPanel.editing, h.tt.Texts())
+			h.a.snippetPanel.open.Peek(), h.a.snippetPanel.editing.Peek(), h.tt.Texts())
 	}
 }
 
@@ -191,17 +193,17 @@ func (h *harness) addSnippet(name, body string) {
 	h.openSnippetPanel()
 	h.click("新建片段")
 	h.tt.Frame()
-	h.a.snippetPanel.name = name
-	h.a.snippetPanel.body = body
+	h.a.snippetPanel.name.Set(name)
+	h.a.snippetPanel.body.Set(body)
 	h.tt.Frame()
 	h.click("保存片段")
 	h.tt.Frame()
-	if h.a.snippetPanel.err != "" || h.snippetNamed(name).ID == "" {
-		h.t.Fatalf("保存 %s 失败: %s snippets=%+v", name, h.a.snippetPanel.err, h.a.snippets)
+	if h.a.snippetPanel.err.Peek() != "" || h.snippetNamed(name).ID == "" {
+		h.t.Fatalf("保存 %s 失败: %s snippets=%+v", name, h.a.snippetPanel.err.Peek(), h.a.snippets)
 	}
 	h.click("完成")
 	h.tt.Frame()
-	if h.a.snippetPanel.open {
+	if h.a.snippetPanel.open.Peek() {
 		h.t.Fatal("完成后面板应关闭")
 	}
 }
@@ -209,7 +211,7 @@ func (h *harness) addSnippet(name, body string) {
 func (h *harness) sendSnippetNamed(name string) {
 	h.t.Helper()
 	h.click("搜索主机和操作")
-	h.a.pal.query = name
+	h.a.pal.query.Set(name)
 	h.tt.Frame()
 	items := h.a.paletteItems(name)
 	if len(items) == 0 || items[0].title != name {
@@ -254,8 +256,8 @@ func TestSnippetRowQuickExecuteAndMenu(t *testing.T) {
 	// 行尾更多菜单支持触发删除确认弹窗
 	h.click("片段更多 磁盘空间")
 	h.tt.Frame()
-	if err := h.tt.ChooseMenuItem("删除"); err != nil {
-		t.Fatalf("选择片段更多菜单删除失败: %v menu=%q", err, h.tt.Menu())
+	if err := h.chooseMenu("删除"); err != nil {
+		t.Fatalf("选择片段更多菜单删除失败: %v menu=%q", err, h.menuItems())
 	}
 	h.tt.Frame()
 	if !h.tt.HasText("删除片段 磁盘空间？") {
@@ -307,20 +309,20 @@ func TestSnippetFilterAndDefaultPrefillUI(t *testing.T) {
 	if !h.tt.HasText("发送片段 重启Nginx") || !h.tt.HasText("发送片段 部署服务") {
 		t.Fatalf("打开片段面板后应显示全部片段: %q", h.tt.Texts())
 	}
-	h.a.snippetPanel.filter = "nginx"
+	h.a.snippetPanel.filter.Set("nginx")
 	h.tt.Frame()
 	if !h.tt.HasText("发送片段 重启Nginx") || h.tt.HasText("发送片段 部署服务") {
 		t.Fatalf("过滤后应只显示匹配片段: %q", h.tt.Texts())
 	}
-	h.a.snippetPanel.filter = "not-found-xyz"
+	h.a.snippetPanel.filter.Set("not-found-xyz")
 	h.tt.Frame()
 	if !h.tt.HasText("没有匹配的代码片段") {
 		t.Fatalf("无匹配时应提示没有匹配的代码片段: %q", h.tt.Texts())
 	}
 	h.click("清空")
 	h.tt.Frame()
-	if h.a.snippetPanel.filter != "" || !h.tt.HasText("发送片段 重启Nginx") || !h.tt.HasText("发送片段 部署服务") {
-		t.Fatalf("点清空后应恢复全部片段: filter=%q texts=%q", h.a.snippetPanel.filter, h.tt.Texts())
+	if h.a.snippetPanel.filter.Peek() != "" || !h.tt.HasText("发送片段 重启Nginx") || !h.tt.HasText("发送片段 部署服务") {
+		t.Fatalf("点清空后应恢复全部片段: filter=%q texts=%q", h.a.snippetPanel.filter.Peek(), h.tt.Texts())
 	}
 	h.click("完成")
 	h.tt.Frame()
@@ -328,13 +330,13 @@ func TestSnippetFilterAndDefaultPrefillUI(t *testing.T) {
 	// 带默认值的变量在填写页预填
 	tb := h.connectDev()
 	h.sendSnippetNamed("部署服务")
-	if !h.a.snippetPanel.filling || len(h.a.snippetPanel.values) != 2 {
-		t.Fatalf("应进入变量填写页: filling=%v values=%v", h.a.snippetPanel.filling, h.a.snippetPanel.values)
+	if !h.a.snippetPanel.filling.Peek() || len(h.a.snippetPanel.values) != 2 {
+		t.Fatalf("应进入变量填写页: filling=%v values=%v", h.a.snippetPanel.filling.Peek(), h.a.snippetPanel.values)
 	}
-	if h.a.snippetPanel.values[0] != "staging" || h.a.snippetPanel.values[1] != "" {
+	if h.a.snippetPanel.values[0].Peek() != "staging" || h.a.snippetPanel.values[1].Peek() != "" {
 		t.Fatalf("默认值预填不对: %v", h.a.snippetPanel.values)
 	}
-	h.a.snippetPanel.values[1] = "v2"
+	h.a.snippetPanel.values[1].Set("v2")
 	h.tt.Frame()
 	h.click("填好并发送")
 	h.pump("默认值片段发送", func() bool {

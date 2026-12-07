@@ -11,6 +11,8 @@ import (
 	"serval/core/hosts"
 	"serval/core/keys"
 	"serval/core/vault"
+
+	"github.com/egoist/mygo/ui"
 )
 
 // devHost 返回保险库里的 dev 主机。
@@ -19,12 +21,12 @@ func (h *harness) devHost() hosts.Host { return h.host("dev") }
 // trustAndWait 信任指纹（如果问了），等待会话建立，期间不应再询问密码。
 func (h *harness) trustAndWait(before int) {
 	h.t.Helper()
-	h.pump("指纹或会话", func() bool { return len(h.a.prompts) > 0 || len(h.a.tabs) == before+1 || h.a.auth.open })
+	h.pump("指纹或会话", func() bool { return len(h.a.prompts) > 0 || len(h.a.tabs) == before+1 || h.a.auth.open.Peek() })
 	if len(h.a.prompts) > 0 {
 		h.click("信任并连接")
 	}
-	h.pump("会话建立", func() bool { return len(h.a.tabs) == before+1 || h.a.auth.open })
-	if h.a.auth.open {
+	h.pump("会话建立", func() bool { return len(h.a.tabs) == before+1 || h.a.auth.open.Peek() })
+	if h.a.auth.open.Peek() {
 		h.t.Fatalf("不应再询问密码或口令: %q", h.a.auth.message)
 	}
 }
@@ -45,13 +47,16 @@ func TestPasswordHostUsesSavedPassword(t *testing.T) {
 	h.tt.Frame()
 	h.click("添加主机")
 	f := &h.a.form
-	f.address, f.user, f.name = "127.0.0.1", "tester", "pw-host"
-	f.port = strings.TrimPrefix(h.devHost().Target(), "tester@127.0.0.1:")
-	f.auth, f.password = 1, testPassword
+	f.address.Set("127.0.0.1")
+	f.user.Set("tester")
+	f.name.Set("pw-host")
+	f.port.Set(strings.TrimPrefix(h.devHost().Target(), "tester@127.0.0.1:"))
+	f.auth.Set(1)
+	f.password.Set(testPassword)
 	h.tt.Frame()
 	h.click("添加")
-	if h.a.form.open {
-		t.Fatalf("保存失败: %q", h.a.form.err)
+	if h.a.form.open.Peek() {
+		t.Fatalf("保存失败: %q", h.a.form.err.Peek())
 	}
 	if saved := h.host("pw-host"); saved.Auth != hosts.AuthPassword || saved.Password != testPassword {
 		t.Fatalf("saved=%+v", saved)
@@ -66,11 +71,11 @@ func TestPasswordHostUsesSavedPassword(t *testing.T) {
 	// 编辑时提示已保存；清除后保险库里就没有了。
 	h.a.openEdit(h.host("pw-host"))
 	h.tt.Frame()
-	if !h.a.form.passwordSaved || !h.tt.HasText("清除") {
+	if !h.a.form.passwordSaved.Peek() || !h.tt.HasText("清除") {
 		t.Fatalf("编辑表单应提示密码已保存: %q", h.tt.Texts())
 	}
 	if box, ok := h.tt.Find("编辑主机"); ok {
-		h.tt.Scroll(box.X+100, box.Y+120, 0, 260)
+		h.tt.Scroll(ui.Point{X: box.X + 100, Y: box.Y + 120}, 0, 260)
 		h.tt.Frame()
 	}
 	h.click("清除")
@@ -90,11 +95,15 @@ func TestFirstSecretAsksForMasterPassword(t *testing.T) {
 	h.tt.Frame()
 	h.click("添加主机")
 	f := &h.a.form
-	f.address, f.user, f.name, f.auth, f.password = "10.0.0.5", "ops", "db", 1, "db-secret"
+	f.address.Set("10.0.0.5")
+	f.user.Set("ops")
+	f.name.Set("db")
+	f.auth.Set(1)
+	f.password.Set("db-secret")
 	h.tt.Frame()
 	h.click("添加")
 	h.tt.Frame()
-	if !h.a.setup.open || !h.tt.HasText("设置主密码") {
+	if !h.a.setup.open.Peek() || !h.tt.HasText("设置主密码") {
 		t.Fatalf("保存密码前应先设置主密码: %q", h.tt.Texts())
 	}
 	if h.host("db").ID != "" {
@@ -102,31 +111,32 @@ func TestFirstSecretAsksForMasterPassword(t *testing.T) {
 	}
 	h.click("取消")
 	h.tt.Frame()
-	if !h.a.form.open || h.a.form.password != "db-secret" {
+	if !h.a.form.open.Peek() || h.a.form.password.Peek() != "db-secret" {
 		t.Fatal("取消设置主密码后应回到表单，内容保留")
 	}
 
 	h.click("添加")
 	h.tt.Frame()
 	s := &h.a.setup
-	s.password, s.confirm = "first master pw", "different"
+	s.password.Set("first master pw")
+	s.confirm.Set("different")
 	h.tt.Frame()
 	h.click("设置并继续")
-	if !strings.Contains(h.a.setup.err, "不一致") {
-		t.Fatalf("err=%q", h.a.setup.err)
+	if !strings.Contains(h.a.setup.err.Peek(), "不一致") {
+		t.Fatalf("err=%q", h.a.setup.err.Peek())
 	}
-	s.confirm = "first master pw"
+	s.confirm.Set("first master pw")
 	h.tt.Frame()
 	h.click("设置并继续")
 	h.tt.Frame()
-	if !h.a.setup.busy || !h.tt.HasText("正在设置…") {
-		t.Fatalf("派生期间按钮应显示正在设置并处于处理中: busy=%v texts=%q", h.a.setup.busy, h.tt.Texts())
+	if !h.a.setup.busy.Peek() || !h.tt.HasText("正在设置…") {
+		t.Fatalf("派生期间按钮应显示正在设置并处于处理中: busy=%v texts=%q", h.a.setup.busy.Peek(), h.tt.Texts())
 	}
 	// 重复调用不会触发第二次。
 	h.a.submitSetup()
-	h.pump("设置主密码完成", func() bool { return !h.a.setup.open })
-	if h.a.setup.open || h.a.form.open || h.host("db").Password != "db-secret" {
-		t.Fatalf("设置主密码后应继续保存主机: setup=%v form=%v", h.a.setup.open, h.a.form.open)
+	h.pump("设置主密码完成", func() bool { return !h.a.setup.open.Peek() })
+	if h.a.setup.open.Peek() || h.a.form.open.Peek() || h.host("db").Password != "db-secret" {
+		t.Fatalf("设置主密码后应继续保存主机: setup=%v form=%v", h.a.setup.open.Peek(), h.a.form.open.Peek())
 	}
 	if h.a.vault.State() != vault.Unlocked || h.vaultFileContains("db-secret") || h.vaultFileContains("tester") {
 		t.Fatal("设置主密码后全部记录都应加密")
@@ -144,20 +154,21 @@ func TestFirstSecretAsksForMasterPassword(t *testing.T) {
 	if h.a.vault.State() != vault.Locked || !h.tt.HasText("Serval 已锁定") || h.tt.HasText("ops@10.0.0.5") {
 		t.Fatalf("没有记住时应显示锁定页面，且看不到主机: %q", h.tt.Texts())
 	}
-	h.a.unlock.password, h.a.unlock.remember = "wrong master", false
+	h.a.unlock.password.Set("wrong master")
+	h.a.unlock.remember.Set(false)
 	h.tt.Frame()
 	h.click("解锁")
 	h.tt.Frame()
-	if !h.a.unlock.busy || !h.tt.HasText("正在解锁…") || h.a.unlock.password != "" {
-		t.Fatalf("解锁派生期间应显示正在解锁并清空密码输入: busy=%v texts=%q", h.a.unlock.busy, h.tt.Texts())
+	if !h.a.unlock.busy.Peek() || !h.tt.HasText("正在解锁…") || h.a.unlock.password.Peek() != "" {
+		t.Fatalf("解锁派生期间应显示正在解锁并清空密码输入: busy=%v texts=%q", h.a.unlock.busy.Peek(), h.tt.Texts())
 	}
 	// 重复点击或调用不触发第二次。
 	h.a.submitUnlock()
-	h.pump("解锁错误结果", func() bool { return !h.a.unlock.busy })
-	if !strings.Contains(h.a.unlock.err, "不正确") || h.a.unlock.password != "" {
-		t.Fatalf("err=%q", h.a.unlock.err)
+	h.pump("解锁错误结果", func() bool { return !h.a.unlock.busy.Peek() })
+	if !strings.Contains(h.a.unlock.err.Peek(), "不正确") || h.a.unlock.password.Peek() != "" {
+		t.Fatalf("err=%q", h.a.unlock.err.Peek())
 	}
-	h.a.unlock.password = "first master pw"
+	h.a.unlock.password.Set("first master pw")
 	h.tt.Frame()
 	h.click("解锁")
 	h.pump("解锁成功", func() bool { return h.a.vault.State() == vault.Unlocked })
@@ -174,10 +185,11 @@ func TestRememberFromPromptSetsUpMasterPassword(t *testing.T) {
 	h := newBareHarness(t)
 	h.enterPassword(testPassword)
 	h.tt.Frame()
-	if !h.a.setup.open {
+	if !h.a.setup.open.Peek() {
 		t.Fatal("勾选记住密码时应先设置主密码")
 	}
-	h.a.setup.password, h.a.setup.confirm = "a master pw", "a master pw"
+	h.a.setup.password.Set("a master pw")
+	h.a.setup.confirm.Set("a master pw")
 	h.tt.Frame()
 	h.click("设置并继续")
 	h.pump("主机密钥询问", func() bool { return len(h.a.prompts) > 0 })
@@ -194,14 +206,14 @@ func TestRememberPasswordFromPrompt(t *testing.T) {
 	h.enterPassword("wrong")
 	h.pump("主机密钥询问", func() bool { return len(h.a.prompts) > 0 })
 	h.click("信任并连接")
-	h.pump("再次询问", func() bool { return h.a.auth.open && h.a.auth.message != "" })
+	h.pump("再次询问", func() bool { return h.a.auth.open.Peek() && h.a.auth.message != "" })
 	if h.devHost().Password != "" {
 		t.Fatal("输错的密码不应保存")
 	}
-	if !h.a.auth.remember {
+	if !h.a.auth.remember.Peek() {
 		t.Error("记住密码应默认勾选")
 	}
-	h.a.auth.secret = testPassword
+	h.a.auth.secret.Set(testPassword)
 	h.tt.Frame()
 	h.click("连接")
 	h.pump("会话建立", func() bool { return len(h.a.tabs) == 1 })
@@ -218,8 +230,9 @@ func TestRememberPasswordFromPrompt(t *testing.T) {
 func TestUncheckedRememberDoesNotSave(t *testing.T) {
 	h := newHarness(t)
 	h.click("dev")
-	h.pump("密码询问", func() bool { return h.a.auth.open })
-	h.a.auth.secret, h.a.auth.remember = testPassword, false
+	h.pump("密码询问", func() bool { return h.a.auth.open.Peek() })
+	h.a.auth.secret.Set(testPassword)
+	h.a.auth.remember.Set(false)
 	h.tt.Frame()
 	h.click("连接")
 	h.pump("主机密钥询问", func() bool { return len(h.a.prompts) > 0 })
@@ -236,14 +249,15 @@ func TestWrongSavedPasswordAsksAgain(t *testing.T) {
 	dev := h.devHost()
 	dev.Password = "old"
 	h.a.apply(hostChange(dev))
+	h.tt.Frame()
 	h.click("dev")
 	h.pump("主机密钥询问", func() bool { return len(h.a.prompts) > 0 })
 	h.click("信任并连接")
-	h.pump("再次询问", func() bool { return h.a.auth.open })
+	h.pump("再次询问", func() bool { return h.a.auth.open.Peek() })
 	if !strings.Contains(h.a.auth.message, "保存的密码不正确") {
 		t.Fatalf("提示 = %q", h.a.auth.message)
 	}
-	h.a.auth.secret = testPassword
+	h.a.auth.secret.Set(testPassword)
 	h.tt.Frame()
 	h.click("连接")
 	h.pump("会话建立", func() bool { return len(h.a.tabs) == 1 })
@@ -257,7 +271,12 @@ func TestHostMenuEditDuplicateDelete(t *testing.T) {
 	h := newHarness(t)
 	h.a.openAdd()
 	f := &h.a.form
-	f.address, f.user, f.name, f.group, f.auth, f.password = "10.9.9.9", "ops", "billing", "支付", 1, "s3cret"
+	f.address.Set("10.9.9.9")
+	f.user.Set("ops")
+	f.name.Set("billing")
+	f.group.Set("支付")
+	f.auth.Set(1)
+	f.password.Set("s3cret")
 	h.tt.Frame()
 	h.click("添加")
 	h.tt.Frame()
@@ -269,14 +288,14 @@ func TestHostMenuEditDuplicateDelete(t *testing.T) {
 	if err := h.tt.RightClick("billing"); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.tt.ChooseMenuItem("编辑"); err != nil {
-		t.Fatalf("%v，菜单: %q", err, h.tt.Menu())
+	if err := h.chooseMenu("编辑"); err != nil {
+		t.Fatalf("%v，菜单: %q", err, h.menuItems())
 	}
 	h.tt.Frame()
-	if h.a.form.editing != original.ID || h.a.form.address != "10.9.9.9" || h.a.form.auth != 1 {
-		t.Fatalf("编辑表单没有带出原值: %+v", h.a.form)
+	if h.a.form.editing.Peek() != original.ID || h.a.form.address.Peek() != "10.9.9.9" || h.a.form.auth.Peek() != 1 {
+		t.Fatalf("编辑表单没有带出原值: editing=%q addr=%q auth=%d", h.a.form.editing.Peek(), h.a.form.address.Peek(), h.a.form.auth.Peek())
 	}
-	h.a.form.name = "billing-api"
+	h.a.form.name.Set("billing-api")
 	h.tt.Frame()
 	h.click("保存")
 	if got := h.host("billing-api"); got.ID != original.ID || got.Password != "s3cret" {
@@ -285,12 +304,12 @@ func TestHostMenuEditDuplicateDelete(t *testing.T) {
 
 	h.tt.Frame()
 	h.tt.RightClick("billing-api")
-	if err := h.tt.ChooseMenuItem("复制"); err != nil {
+	if err := h.chooseMenu("复制"); err != nil {
 		t.Fatal(err)
 	}
 	h.tt.Frame()
-	if h.a.form.name != "billing-api 副本" || h.a.form.editing != "" {
-		t.Fatalf("复制表单 = %+v", h.a.form)
+	if h.a.form.name.Peek() != "billing-api 副本" || h.a.form.editing.Peek() != "" {
+		t.Fatalf("复制表单 = name=%q editing=%q", h.a.form.name.Peek(), h.a.form.editing.Peek())
 	}
 	h.click("添加")
 	duplicate := h.host("billing-api 副本")
@@ -300,7 +319,7 @@ func TestHostMenuEditDuplicateDelete(t *testing.T) {
 
 	h.tt.Frame()
 	h.tt.RightClick("billing-api")
-	if err := h.tt.ChooseMenuItem("删除"); err != nil {
+	if err := h.chooseMenu("删除"); err != nil {
 		t.Fatal(err)
 	}
 	h.tt.Frame()
@@ -322,20 +341,23 @@ func TestHostMenuEditDuplicateDelete(t *testing.T) {
 func TestFormValidation(t *testing.T) {
 	h := newHarness(t)
 	h.a.openAdd()
-	h.a.form.address, h.a.form.user, h.a.form.name = "1.1.1.1", "u", "dev"
+	h.a.form.address.Set("1.1.1.1")
+	h.a.form.user.Set("u")
+	h.a.form.name.Set("dev")
 	h.tt.Frame()
 	h.click("添加")
-	if !strings.Contains(h.a.form.err, "已经有一台叫 dev") {
-		t.Fatalf("err=%q", h.a.form.err)
+	if !strings.Contains(h.a.form.err.Peek(), "已经有一台叫 dev") {
+		t.Fatalf("err=%q", h.a.form.err.Peek())
 	}
-	h.a.form.name, h.a.form.auth = "k", 2
+	h.a.form.name.Set("k")
+	h.a.form.auth.Set(2)
 	h.tt.Frame()
 	if !h.tt.HasText("还没有私钥。在侧栏的“密钥”里添加私钥文件或生成新密钥，就能在这里选择。") {
 		t.Errorf("没有私钥时应指引去添加: %q", h.tt.Texts())
 	}
 	h.click("添加")
-	if !strings.Contains(h.a.form.err, "选一把私钥") {
-		t.Fatalf("私钥登录没选私钥应报错: %q", h.a.form.err)
+	if !strings.Contains(h.a.form.err.Peek(), "选一把私钥") {
+		t.Fatalf("私钥登录没选私钥应报错: %q", h.a.form.err.Peek())
 	}
 }
 
@@ -352,7 +374,7 @@ func TestRenameHostUpdatesJumpReferences(t *testing.T) {
 		t.Fatal("还没改名时不应显示更新跳板机提示")
 	}
 
-	h.a.form.name = "bastion-prod"
+	h.a.form.name.Set("bastion-prod")
 	h.tt.Frame()
 	if !h.tt.HasText("将同时更新 2 台主机的跳板机设置。") {
 		t.Fatalf("表单应提示将更新 2 台主机: %q", h.tt.Texts())
@@ -377,38 +399,38 @@ func TestForwardAgentOptionWarnsAndPersists(t *testing.T) {
 	h := newHarness(t)
 	h.a.openEdit(h.devHost())
 	h.tt.Frame()
-	if h.a.form.forwardAgent || h.a.form.showSSHAdv {
-		t.Fatalf("转发 ssh-agent 和高级设置应默认关闭: forward=%v adv=%v", h.a.form.forwardAgent, h.a.form.showSSHAdv)
+	if h.a.form.forwardAgent.Peek() || h.a.form.showSSHAdv.Peek() {
+		t.Fatalf("转发 ssh-agent 和高级设置应默认关闭: forward=%v adv=%v", h.a.form.forwardAgent.Peek(), h.a.form.showSSHAdv.Peek())
 	}
 	if h.tt.HasText("只在信任这台机器时保持开启。") || h.tt.HasText("转发 ssh-agent") {
 		t.Fatal("未展开高级设置且未开启时不应展示高级项和风险提示")
 	}
 	if box, ok := h.tt.Find("协议"); ok {
-		h.tt.Scroll(box.X+50, box.Y+50, 0, 400)
+		h.tt.Scroll(ui.Point{X: box.X + 50, Y: box.Y + 50}, 0, 400)
 		h.tt.Frame()
 	}
 	h.click("▸ 高级设置")
 	h.tt.Frame()
 	if box, ok := h.tt.Find("▾ 高级设置"); ok {
-		h.tt.Scroll(box.X+20, box.Y+10, 0, 400)
+		h.tt.Scroll(ui.Point{X: box.X + 20, Y: box.Y + 10}, 0, 400)
 		h.tt.Frame()
 	}
 	h.click("转发 ssh-agent")
 	h.tt.Frame()
-	if !h.a.form.forwardAgent || !h.tt.HasText("只在信任这台机器时保持开启。") {
-		t.Fatalf("勾选后应打开选项并提示风险: on=%v texts=%q", h.a.form.forwardAgent, h.tt.Texts())
+	if !h.a.form.forwardAgent.Peek() || !h.tt.HasText("只在信任这台机器时保持开启。") {
+		t.Fatalf("勾选后应打开选项并提示风险: on=%v texts=%q", h.a.form.forwardAgent.Peek(), h.tt.Texts())
 	}
 	h.click("保存")
 	h.tt.Frame()
-	if h.a.form.open {
-		t.Fatalf("保存失败: %s", h.a.form.err)
+	if h.a.form.open.Peek() {
+		t.Fatalf("保存失败: %s", h.a.form.err.Peek())
 	}
 	if !h.devHost().ForwardAgent {
 		t.Fatal("转发选项应写入主机记录")
 	}
 	h.a.openEdit(h.devHost())
 	h.tt.Frame()
-	if !h.a.form.showSSHAdv || !h.a.form.forwardAgent || !h.tt.HasText("只在信任这台机器时保持开启。") {
+	if !h.a.form.showSSHAdv.Peek() || !h.a.form.forwardAgent.Peek() || !h.tt.HasText("只在信任这台机器时保持开启。") {
 		t.Fatal("再次编辑应自动展开高级设置并继续提示风险")
 	}
 }
@@ -440,8 +462,8 @@ func TestParseHostAddressPaste(t *testing.T) {
 	h.tt.Frame()
 	h.tt.Type("ops@192.168.10.20:2222")
 	h.tt.Frame()
-	if h.a.form.user != "ops" || h.a.form.address != "192.168.10.20" || h.a.form.port != "2222" {
-		t.Fatalf("地址栏自动拆分失败: user=%q address=%q port=%q", h.a.form.user, h.a.form.address, h.a.form.port)
+	if h.a.form.user.Peek() != "ops" || h.a.form.address.Peek() != "192.168.10.20" || h.a.form.port.Peek() != "2222" {
+		t.Fatalf("地址栏自动拆分失败: user=%q address=%q port=%q", h.a.form.user.Peek(), h.a.form.address.Peek(), h.a.form.port.Peek())
 	}
 }
 
@@ -449,11 +471,11 @@ func TestHostFormDistroPersistsAndDisplays(t *testing.T) {
 	h := newHarness(t)
 	h.a.openEdit(h.devHost())
 	h.tt.Frame()
-	h.a.form.distro = hosts.DistroUbuntu
+	h.a.form.distro.Set(hosts.DistroUbuntu)
 	h.click("保存")
 	h.tt.Frame()
-	if h.a.form.open {
-		t.Fatalf("保存失败: %s", h.a.form.err)
+	if h.a.form.open.Peek() {
+		t.Fatalf("保存失败: %s", h.a.form.err.Peek())
 	}
 	saved := h.devHost()
 	if saved.Distro != hosts.DistroUbuntu {
@@ -461,8 +483,8 @@ func TestHostFormDistroPersistsAndDisplays(t *testing.T) {
 	}
 	h.a.openEdit(saved)
 	h.tt.Frame()
-	if h.a.form.distro != hosts.DistroUbuntu {
-		t.Fatalf("再次编辑时 Distro 未保留: %q", h.a.form.distro)
+	if h.a.form.distro.Peek() != hosts.DistroUbuntu {
+		t.Fatalf("再次编辑时 Distro 未保留: %q", h.a.form.distro.Peek())
 	}
 }
 
@@ -475,15 +497,15 @@ func TestHostFormProtocolTelnetAndSerial(t *testing.T) {
 	h.click("添加主机")
 	h.tt.Frame()
 	f := &h.a.form
-	f.protoIdx = 1
-	f.name = "my-telnet"
-	f.address = "127.0.0.1"
-	f.port = "" // 留空应默认为 23
+	f.protoIdx.Set(1)
+	f.name.Set("my-telnet")
+	f.address.Set("127.0.0.1")
+	f.port.Set("") // 留空应默认为 23
 	h.tt.Frame()
 	h.click("添加")
 	h.tt.Frame()
-	if h.a.form.open {
-		t.Fatalf("Telnet 保存失败: %s", h.a.form.err)
+	if h.a.form.open.Peek() {
+		t.Fatalf("Telnet 保存失败: %s", h.a.form.err.Peek())
 	}
 	telnetHost := h.host("my-telnet")
 	if telnetHost.Protocol != hosts.ProtocolTelnet || telnetHost.Port != 23 {
@@ -493,8 +515,8 @@ func TestHostFormProtocolTelnetAndSerial(t *testing.T) {
 	// 编辑 Telnet 主机，确认表单回显与安全提示
 	h.a.openEdit(telnetHost)
 	h.tt.Frame()
-	if h.a.form.protoIdx != 1 {
-		t.Fatalf("编辑时 protoIdx 应为 1, 得到 %d", h.a.form.protoIdx)
+	if h.a.form.protoIdx.Peek() != 1 {
+		t.Fatalf("编辑时 protoIdx 应为 1, 得到 %d", h.a.form.protoIdx.Peek())
 	}
 	if !h.tt.HasText("Telnet 不加密") {
 		t.Fatal("选择 Telnet 时应显示明文安全提示")
@@ -508,21 +530,21 @@ func TestHostFormProtocolTelnetAndSerial(t *testing.T) {
 	h.click("添加主机")
 	h.tt.Frame()
 	f = &h.a.form
-	f.protoIdx = 2
-	f.name = "my-serial"
-	f.address = "/dev/ttyUSB0"
-	f.baudRateText = "57600"
+	f.protoIdx.Set(2)
+	f.name.Set("my-serial")
+	f.address.Set("/dev/ttyUSB0")
+	f.baudRateText.Set("57600")
 	h.tt.Frame()
 	h.click("▸ 高级串口参数")
 	h.tt.Frame()
-	f.dataBitsText = "7"
-	f.parityText = parityOption("E")
-	f.stopBitsText = "2"
+	f.dataBitsText.Set("7")
+	f.parityText.Set(parityOption("E"))
+	f.stopBitsText.Set("2")
 	h.tt.Frame()
 	h.click("添加")
 	h.tt.Frame()
-	if h.a.form.open {
-		t.Fatalf("Serial 保存失败: %s", h.a.form.err)
+	if h.a.form.open.Peek() {
+		t.Fatalf("Serial 保存失败: %s", h.a.form.err.Peek())
 	}
 	serialHost := h.host("my-serial")
 	if serialHost.Protocol != hosts.ProtocolSerial || serialHost.BaudRate != 57600 ||
@@ -533,9 +555,10 @@ func TestHostFormProtocolTelnetAndSerial(t *testing.T) {
 	// 编辑 Serial 主机，确认表单回显
 	h.a.openEdit(serialHost)
 	h.tt.Frame()
-	if h.a.form.protoIdx != 2 || h.a.form.baudRateText != "57600" ||
-		h.a.form.dataBitsText != "7" || h.a.form.stopBitsText != "2" {
-		t.Fatalf("编辑时 Serial 回显异常: %+v", h.a.form)
+	if h.a.form.protoIdx.Peek() != 2 || h.a.form.baudRateText.Peek() != "57600" ||
+		h.a.form.dataBitsText.Peek() != "7" || h.a.form.stopBitsText.Peek() != "2" {
+		t.Fatalf("编辑时 Serial 回显异常: proto=%d baud=%q data=%q stop=%q",
+			h.a.form.protoIdx.Peek(), h.a.form.baudRateText.Peek(), h.a.form.dataBitsText.Peek(), h.a.form.stopBitsText.Peek())
 	}
 }
 
@@ -553,7 +576,7 @@ func TestNonSSHTabCapabilitiesSafety(t *testing.T) {
 	// 模拟 Telnet/串口会话（非本地、无 SSH client）
 	tb.local = false
 	tb.client = nil
-	tb.host = hosts.Host{ID: "telnet-1", Name: "switch-telnet", Address: "10.0.0.1", Port: 23, Protocol: hosts.ProtocolTelnet}
+	tb.setHost(hosts.Host{ID: "telnet-1", Name: "switch-telnet", Address: "10.0.0.1", Port: 23, Protocol: hosts.ProtocolTelnet})
 	h.tt.Frame()
 
 	for _, txt := range h.tt.Texts() {
@@ -569,11 +592,11 @@ func TestNonSSHTabCapabilitiesSafety(t *testing.T) {
 		t.Fatalf("非 SSH 标签不应拆分窗格: leaves=%d", tb.root.leaves())
 	}
 	h.a.toggleFiles()
-	if h.a.filesOpen {
+	if h.a.filesOpen.Peek() {
 		t.Fatal("非 SSH 标签不应打开文件抽屉")
 	}
 	h.a.toggleMonitor(tb)
-	if tb.monitorOpen {
+	if tb.monitorOpen.Peek() {
 		t.Fatal("非 SSH 标签不应开启服务器监控")
 	}
 }
@@ -593,20 +616,22 @@ func TestHostFormGroupChipsTagsAndProductionHint(t *testing.T) {
 	// 点击已有分组胶囊，自动填入分组输入
 	h.click("选择分组 核心机房")
 	h.tt.Frame()
-	if h.a.form.group != "核心机房" {
-		t.Fatalf("点击已有分组胶囊后 group=%q", h.a.form.group)
+	if h.a.form.group.Peek() != "核心机房" {
+		t.Fatalf("点击已有分组胶囊后 group=%q", h.a.form.group.Peek())
 	}
 
 	// 点击已有标签胶囊并再追加新标签，保存后写入 Host.Tags
 	h.click("标签 prod")
 	h.tt.Frame()
-	h.a.form.tagsText += ", canary"
-	h.a.form.address, h.a.form.user, h.a.form.name = "10.0.0.9", "ops", "canary-api"
+	h.a.form.tagsText.Update(func(s string) string { return s + ", canary" })
+	h.a.form.address.Set("10.0.0.9")
+	h.a.form.user.Set("ops")
+	h.a.form.name.Set("canary-api")
 	h.tt.Frame()
 	h.click("添加")
 	h.tt.Frame()
-	if h.a.form.open {
-		t.Fatalf("保存失败: %s", h.a.form.err)
+	if h.a.form.open.Peek() {
+		t.Fatalf("保存失败: %s", h.a.form.err.Peek())
 	}
 	saved := h.host("canary-api")
 	if saved.Group != "核心机房" || !slices.Equal(saved.Tags, []string{"prod", "canary"}) {
@@ -640,38 +665,40 @@ func TestHostFormImportKeyInlineAndJumpRoutePreview(t *testing.T) {
 	h.a.openAdd()
 	h.tt.Frame()
 	if box, ok := h.tt.Find("添加主机"); ok {
-		h.tt.Scroll(box.X+100, box.Y+120, 0, 260)
+		h.tt.Scroll(ui.Point{X: box.X + 100, Y: box.Y + 120}, 0, 260)
 		h.tt.Frame()
 	}
 	h.click("从文件导入私钥")
 	h.pump("内联导入无口令私钥", func() bool { return len(h.a.keys) == 1 })
-	if !h.a.form.open || h.a.keyPanel.open {
-		t.Fatalf("导入无口令私钥后应停留在主机表单: form.open=%v keyPanel.open=%v", h.a.form.open, h.a.keyPanel.open)
+	if !h.a.form.open.Peek() || h.a.keyPanel.open.Peek() {
+		t.Fatalf("导入无口令私钥后应停留在主机表单: form.open=%v keyPanel.open=%v", h.a.form.open.Peek(), h.a.keyPanel.open.Peek())
 	}
-	if h.a.form.keyName != "plain_ed25519" {
-		t.Fatalf("导入后未自动选中新私钥: keyName=%q", h.a.form.keyName)
+	if h.a.form.keyName.Peek() != "plain_ed25519" {
+		t.Fatalf("导入后未自动选中新私钥: keyName=%q", h.a.form.keyName.Peek())
 	}
 
 	// 2. 表单内已有私钥时点击“导入”导入带口令私钥：转到密钥面板输口令后自动回到主机表单并选中它
 	h.a.chooseKeyFile = func() (string, error) { return encPath, nil }
 	h.click("导入")
-	h.pump("打开密钥面板填写口令", func() bool { return h.a.keyPanel.open && h.a.keyPanel.pem != "" })
+	h.pump("打开密钥面板填写口令", func() bool { return h.a.keyPanel.open.Peek() && h.a.keyPanel.pem.Peek() != "" })
 	if !h.a.keyPanel.fromHostForm {
 		t.Fatal("从主机表单打开密钥面板应标记 fromHostForm")
 	}
-	h.a.keyPanel.passphrase = "kp"
+	h.a.keyPanel.passphrase.Set("kp")
 	h.tt.Frame()
 	h.click("添加")
-	h.pump("带口令私钥保存并回到主机表单", func() bool { return !h.a.keyPanel.open && h.a.form.open })
-	if h.a.form.keyName != "enc_ed25519" {
-		t.Fatalf("回到主机表单后应选中新导入私钥，实际 %q", h.a.form.keyName)
+	h.pump("带口令私钥保存并回到主机表单", func() bool { return !h.a.keyPanel.open.Peek() && h.a.form.open.Peek() })
+	if h.a.form.keyName.Peek() != "enc_ed25519" {
+		t.Fatalf("回到主机表单后应选中新导入私钥，实际 %q", h.a.form.keyName.Peek())
 	}
 
 	// 3. 跳板机展示标签包含地址信息，同时跳板链路预览可见，且保存回 Host.ProxyJump 的仍是规范主机名
 	f := &h.a.form
-	f.name, f.address, f.user = "app-inner", "10.2.2.2", "ops"
+	f.name.Set("app-inner")
+	f.address.Set("10.2.2.2")
+	f.user.Set("ops")
 	if box, ok := h.tt.Find("添加主机"); ok {
-		h.tt.Scroll(box.X+100, box.Y+120, 0, 300)
+		h.tt.Scroll(ui.Point{X: box.X + 100, Y: box.Y + 120}, 0, 300)
 		h.tt.Frame()
 	}
 	h.click("添加跳板机")
@@ -681,15 +708,17 @@ func TestHostFormImportKeyInlineAndJumpRoutePreview(t *testing.T) {
 	if gwIdx < 0 || !strings.Contains(labels[gwIdx], "jump@10.1.1.1:2222") {
 		t.Fatalf("跳板机选项标签应带出地址信息: vals=%v labels=%v", vals, labels)
 	}
-	f.jumps[0] = "gw"
+	j := slices.Clone(f.jumps.Peek())
+	j[0] = "gw"
+	f.jumps.Set(j)
 	h.tt.Frame()
 	if !h.tt.HasText("本机") || !h.tt.HasText("app-inner") {
 		t.Fatalf("应展示跳板机链路预览: %q", h.tt.Texts())
 	}
 	h.click("添加")
 	h.tt.Frame()
-	if h.a.form.open {
-		t.Fatalf("保存主机失败: %s", h.a.form.err)
+	if h.a.form.open.Peek() {
+		t.Fatalf("保存主机失败: %s", h.a.form.err.Peek())
 	}
 	if got := h.host("app-inner"); got.ProxyJump != "gw" || got.KeyID != h.a.keys[1].ID {
 		t.Fatalf("规范名称或私钥 ID 未正确保存: %+v", got)
@@ -700,7 +729,7 @@ func TestLogonScriptAutoRunsInSSH(t *testing.T) {
 	h := newHarness(t)
 	h.a.openEdit(h.devHost())
 	h.tt.Frame()
-	h.a.form.logonScript = "echo LOGON_OK-$((10+5))"
+	h.a.form.logonScript.Set("echo LOGON_OK-$((10+5))")
 	h.tt.Frame()
 	h.click("保存")
 	h.tt.Frame()
@@ -720,18 +749,18 @@ func TestHostFormAuthAutoPasswordAndTestConn(t *testing.T) {
 
 	h.a.openAdd()
 	h.tt.Frame()
-	if h.a.form.auth != 0 {
-		t.Fatalf("默认认证应为自动模式 (0)，实际 %d", h.a.form.auth)
+	if h.a.form.auth.Peek() != 0 {
+		t.Fatalf("默认认证应为自动模式 (0)，实际 %d", h.a.form.auth.Peek())
 	}
 	if _, ok := h.tt.Find("密码"); !ok {
 		t.Fatalf("自动认证模式下也应显示密码输入框: %q", h.tt.Texts())
 	}
 
-	h.a.form.name = "dev-testconn"
-	h.a.form.address = dev.Address
-	h.a.form.port = fmt.Sprint(dev.Port)
-	h.a.form.user = dev.User
-	h.a.form.password = testPassword
+	h.a.form.name.Set("dev-testconn")
+	h.a.form.address.Set(dev.Address)
+	h.a.form.port.Set(fmt.Sprint(dev.Port))
+	h.a.form.user.Set(dev.User)
+	h.a.form.password.Set(testPassword)
 	h.tt.Frame()
 
 	h.click("测试连接")
@@ -741,25 +770,25 @@ func TestHostFormAuthAutoPasswordAndTestConn(t *testing.T) {
 	}
 	h.click("信任并连接")
 	h.pump("测试连接成功", func() bool {
-		return !h.a.form.testBusy && h.a.form.testOK && strings.Contains(h.a.form.testMsg, "连接并认证成功")
+		return !h.a.form.testBusy.Peek() && h.a.form.testOK.Peek() && strings.Contains(h.a.form.testMsg.Peek(), "连接并认证成功")
 	})
-	if !h.tt.HasText(h.a.form.testMsg) {
-		t.Fatalf("表单内应展示成功反馈: msg=%q texts=%q", h.a.form.testMsg, h.tt.Texts())
+	if !h.tt.HasText(h.a.form.testMsg.Peek()) {
+		t.Fatalf("表单内应展示成功反馈: msg=%q texts=%q", h.a.form.testMsg.Peek(), h.tt.Texts())
 	}
 
 	// 错误端口时“测试连接”应失败并展示错误，不关闭表单
-	h.a.form.port = "1"
+	h.a.form.port.Set("1")
 	h.tt.Frame()
 	h.click("测试连接")
 	h.pump("测试连接失败", func() bool {
-		return !h.a.form.testBusy && !h.a.form.testOK && h.a.form.testMsg != ""
+		return !h.a.form.testBusy.Peek() && !h.a.form.testOK.Peek() && h.a.form.testMsg.Peek() != ""
 	})
-	if !h.a.form.open {
+	if !h.a.form.open.Peek() {
 		t.Fatal("测试失败后表单应保持打开")
 	}
 
 	// 恢复正确端口并保存，验证自动模式也保存了输入的密码
-	h.a.form.port = fmt.Sprint(dev.Port)
+	h.a.form.port.Set(fmt.Sprint(dev.Port))
 	h.tt.Frame()
 	h.click("添加")
 	h.tt.Frame()

@@ -626,7 +626,7 @@ func (a *app) sidebar() {
 						}, func() {
 							ui.For(visibleGroupNames, func(g string) string { return g }, func(group string) {
 								rowsFn := func() []hosts.Host { return a.filteredHostsMemo.Get()[group] }
-								collapsed := func() bool { return a.collapsedGroups.Has(group) }
+								collapsed := func() bool { return !filtering() && a.collapsedGroups.Has(group) }
 								ui.Column().Key("group:" + group).Style(style.Gap(2)).Children(func() {
 									groupInsert := ui.NewSignal(false)
 									header := ui.ButtonBase().Key("groupToggle:"+group).
@@ -1964,12 +1964,13 @@ func (a *app) paneView(t *tab, get func() *pane) {
 // paneHeader 是卡片顶部的一行：哪台主机、在哪个目录、连接是否健康。
 func (a *app) paneHeader(t *tab, p *pane, card ui.Element) {
 	c := ui.Current()
+	cardSize := card.Size()
 	compact := func() bool {
-		w := card.Size().Get().Width
+		w := cardSize.Get().Width
 		return w > 0 && w < 540
 	}
 	tiny := func() bool {
-		w := card.Size().Get().Width
+		w := cardSize.Get().Width
 		return w > 0 && w < 380
 	}
 	multiPane := func() bool {
@@ -1985,7 +1986,7 @@ func (a *app) paneHeader(t *tab, p *pane, card ui.Element) {
 			cancelSize = nil
 		}
 	})
-	ui.Watch(func() ui.Size { return card.Size().Get() }, func(sz, prev ui.Size) {
+	ui.Watch(cardSize.Get, func(sz, prev ui.Size) {
 		if prev.Width <= 0 && prev.Height <= 0 {
 			return
 		}
@@ -2815,6 +2816,7 @@ func (a *app) searchBar(t *tab, p *pane) {
 		input.Label(locales.ViewFindField()).
 			Style(style.Grow(1), style.FontSize(design.TextSmall), style.BorderWidth(0), style.BorderColor(style.Transparent), style.Background(style.Transparent)).
 			Key(fmt.Sprintf("searchInput:%d", p.id)).
+			AutoFocus().
 			OnShortcut(0, ui.KeyEscape, func() { a.closeSearch(p) }).
 			OnShortcut(0, ui.KeyEnter, func() { p.term.SearchNext() }).
 			OnShortcut(ui.Shift, ui.KeyEnter, func() { p.term.SearchPrevious() })

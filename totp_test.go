@@ -27,12 +27,12 @@ func TestLooksLikeOTP(t *testing.T) {
 func TestSaveOTPAuthLinkHidesSecret(t *testing.T) {
 	h := newHarness(t)
 	h.a.openEdit(h.devHost())
-	h.a.form.totp = "otpauth://totp/dev?secret=JBSWY3DPEHPK3PXP&digits=8&period=45"
+	h.a.form.totp.Set("otpauth://totp/dev?secret=JBSWY3DPEHPK3PXP&digits=8&period=45")
 	h.tt.Frame()
 	h.click("保存")
 	h.tt.Frame()
-	if h.a.form.open {
-		t.Fatalf("保存失败: %s", h.a.form.err)
+	if h.a.form.open.Peek() {
+		t.Fatalf("保存失败: %s", h.a.form.err.Peek())
 	}
 	got := h.devHost()
 	if got.TOTPSecret != "JBSWY3DPEHPK3PXP" || got.TOTPDigits != 8 || got.TOTPPeriod != 45 {
@@ -43,8 +43,8 @@ func TestSaveOTPAuthLinkHidesSecret(t *testing.T) {
 	}
 	h.a.openEdit(got)
 	h.tt.Frame()
-	if !h.a.form.totpSaved || h.a.form.totp != "" {
-		t.Fatalf("再次编辑不应回显密钥: saved=%v totp=%q", h.a.form.totpSaved, h.a.form.totp)
+	if !h.a.form.totpSaved.Peek() || h.a.form.totp.Peek() != "" {
+		t.Fatalf("再次编辑不应回显密钥: saved=%v totp=%q", h.a.form.totpSaved.Peek(), h.a.form.totp.Peek())
 	}
 }
 
@@ -52,12 +52,12 @@ func TestSaveOTPAuthLinkHidesSecret(t *testing.T) {
 func TestSaveTOTPRequiresProtection(t *testing.T) {
 	h := newBareHarness(t)
 	h.a.openEdit(h.devHost())
-	h.a.form.totp = "JBSWY3DPEHPK3PXP"
+	h.a.form.totp.Set("JBSWY3DPEHPK3PXP")
 	h.tt.Frame()
 	h.click("保存")
 	h.tt.Frame()
-	if !h.a.setup.open || h.a.form.totp == "" {
-		t.Fatalf("应先设置主密码并保留表单: setup=%v totp空=%v", h.a.setup.open, h.a.form.totp == "")
+	if !h.a.setup.open.Peek() || h.a.form.totp.Peek() == "" {
+		t.Fatalf("应先设置主密码并保留表单: setup=%v totp空=%v", h.a.setup.open.Peek(), h.a.form.totp.Peek() == "")
 	}
 	if h.vaultFileContains("JBSWY3DPEHPK3PXP") {
 		t.Fatal("设置主密码之前不应写入验证码密钥")
@@ -86,12 +86,12 @@ func TestTOTPAutoFillsChallenge(t *testing.T) {
 		User: "tester", Group: defaultGroup, TOTPSecret: secret, TOTPPeriod: 3600,
 	})
 	h.click("otp-auto")
-	for step := 0; len(h.a.tabs) == 0 && h.a.notice == ""; step++ {
+	for step := 0; len(h.a.tabs) == 0 && h.a.notice.Peek() == ""; step++ {
 		if step > 6 {
-			t.Fatalf("连接没有完成: notice=%q texts=%q", h.a.notice, h.tt.Texts())
+			t.Fatalf("连接没有完成: notice=%q texts=%q", h.a.notice.Peek(), h.tt.Texts())
 		}
 		h.pump("下一步", func() bool {
-			return h.a.auth.open || len(h.a.prompts) > 0 || len(h.a.tabs) > 0 || h.a.notice != "" || h.a.currentChallenge() != nil
+			return h.a.auth.open.Peek() || len(h.a.prompts) > 0 || len(h.a.tabs) > 0 || h.a.notice.Peek() != "" || h.a.currentChallenge() != nil
 		})
 		if h.a.currentChallenge() != nil {
 			t.Fatal("保存了验证码密钥时不应再询问验证码")
@@ -99,17 +99,17 @@ func TestTOTPAutoFillsChallenge(t *testing.T) {
 		switch {
 		case len(h.a.prompts) > 0:
 			h.click("信任并连接")
-		case h.a.auth.open:
-			h.a.auth.secret = "irrelevant"
+		case h.a.auth.open.Peek():
+			h.a.auth.secret.Set("irrelevant")
 			h.tt.Frame()
 			h.click("连接")
 		}
 		h.tt.Frame()
 	}
 	if len(h.a.tabs) != 1 {
-		t.Fatalf("应自动填写验证码并连上: notice=%q", h.a.notice)
+		t.Fatalf("应自动填写验证码并连上: notice=%q", h.a.notice.Peek())
 	}
-	if strings.Contains(h.a.notice, secret) {
+	if strings.Contains(h.a.notice.Peek(), secret) {
 		t.Fatal("提示里不应出现验证码密钥")
 	}
 }

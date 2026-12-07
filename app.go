@@ -1695,8 +1695,9 @@ func (a *app) addTab(h hosts.Host, client *sshconn.Client, shell *sshconn.Shell)
 	go a.watchLatency(ctx, t, t.client, a.pingInterval)
 	if a.openFilesOnHostID != "" && a.openFilesOnHostID == h.ID {
 		a.openFilesOnHostID = ""
-		t.filesOpen.Set(true)
 		t.lastDrawer = "files"
+		a.lastDrawer.Set("files")
+		a.setFilesOpen(t, true)
 	}
 	if t.filesOpen.Peek() {
 		a.ensureFiles(t)
@@ -1906,8 +1907,11 @@ func (a *app) addTabWithLayout(h hosts.Host, client *sshconn.Client, shells []*s
 	go a.watchLatency(ctx, t, t.client, a.pingInterval)
 	if a.openFilesOnHostID != "" && a.openFilesOnHostID == h.ID {
 		a.openFilesOnHostID = ""
-		t.filesOpen.Set(true)
 		t.lastDrawer = "files"
+		if a.current() == t {
+			a.lastDrawer.Set("files")
+		}
+		a.setFilesOpen(t, true)
 	}
 	if t.filesOpen.Peek() {
 		a.ensureFiles(t)
@@ -2321,8 +2325,8 @@ func (a *app) split(t *tab, vertical bool) {
 			sp := &pane{id: a.nextID, first: target, second: leaf, vertical: vertical}
 			sp.initSignals()
 			sp.percent.Set(50)
-			t.replace(target, sp)
 			t.setFocus(leaf)
+			t.replace(target, sp)
 			// 新窗格还没加入广播。焦点已经移走，不能再把原来那个窗格的写入镜像出去。
 			a.syncBroadcastSource()
 			a.saveSessionLayout()
@@ -2395,17 +2399,19 @@ func (a *app) closePane(t *tab, closing *pane) {
 	if sibling == closing {
 		sibling = parent.second
 	}
-	t.replace(parent, sibling)
+	var nextFocus *pane
 	if t.focus == closing || t.focus == nil {
 		// 焦点若在已关闭窗格上，落到兄弟分支的第一个叶子。
-		var nextFocus *pane
 		sibling.each(func(p *pane) {
 			if nextFocus == nil {
 				nextFocus = p
 			}
 		})
+	}
+	if nextFocus != nil {
 		t.setFocus(nextFocus)
 	}
+	t.replace(parent, sibling)
 	// removeBroadcast 时焦点可能还在要关掉的窗格上，这里按新焦点再算一次镜像源。
 	a.syncBroadcastSource()
 	a.saveSessionLayout()
@@ -2987,6 +2993,7 @@ func (a *app) askChallenge(ctx context.Context, host hosts.Host, name, instructi
 		answerChan:  ch,
 	}
 	a.post(func() {
+		prompt.ensureSignals()
 		a.challenges = append(a.challenges, prompt)
 		a.emitChallenges()
 	})
@@ -3101,6 +3108,9 @@ func (a *app) setFilesOpen(t *tab, open bool) {
 	if open {
 		t.floatingQueue.Set(false)
 		a.cancelFloatingQueueTimer(t)
+		a.ensureFiles(t)
+		a.ensureLocalList()
+		a.followCwd(t)
 		return
 	}
 	if hasActiveTransfer(t) {
@@ -3125,12 +3135,11 @@ func (a *app) toggleFiles() {
 	}
 	t.initSignals()
 	open := !t.filesOpen.Peek()
-	a.setFilesOpen(t, open)
 	if open {
 		t.lastDrawer = "files"
 		a.lastDrawer.Set("files")
-		a.ensureFiles(t)
 	}
+	a.setFilesOpen(t, open)
 }
 
 // syncFilesTab 按当前活动标签页隔离 SFTP 文件抽屉的展开状态。
@@ -3231,7 +3240,15 @@ func (a *app) ensureFiles(t *tab) {
 				info.Home = home
 				t.userInfos[loginUser] = info
 			}
-			a.openDir(t, home)
+			if !t.filesPinned.Peek() && t.focus != nil && t.focus.term != nil {
+				if cwd := t.focus.term.Dir(); cwd != "" && path.IsAbs(cwd) {
+					a.followCwd(t)
+				} else {
+					a.openDir(t, home)
+				}
+			} else {
+				a.openDir(t, home)
+			}
 			for _, fn := range waiting {
 				fn()
 			}

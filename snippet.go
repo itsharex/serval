@@ -585,14 +585,10 @@ func (a *app) snippetFillPage() {
 		vars := p.vars.Get()
 		items := make([]snippetVarItem, 0, len(vars))
 		for i, name := range vars {
-			var val *ui.Signal[string]
-			if i < len(p.values) {
-				val = p.values[i]
+			if i >= len(p.values) || p.values[i] == nil {
+				continue
 			}
-			if val == nil {
-				val = ui.NewSignal("")
-			}
-			items = append(items, snippetVarItem{name: name, index: i, value: val})
+			items = append(items, snippetVarItem{name: name, index: i, value: p.values[i]})
 		}
 		return items
 	}

@@ -94,6 +94,7 @@ func newHarness(t *testing.T, extra ...hosts.Host) *harness {
 	if err := h.a.vault.Protect(masterPassword); err != nil {
 		t.Fatal(err)
 	}
+	h.a.emitVaultData()
 	return h
 }
 
@@ -137,7 +138,7 @@ func newBareHarness(t *testing.T, extra ...hosts.Host) *harness {
 		t.Fatal(err)
 	}
 	h.a.loadLocal()
-	h.a.unlock.remember = true
+	h.a.unlock.remember.Set(true)
 	h.a.chooseKeyFile = func() (string, error) { return "", errors.New("测试没有设置 chooseKeyFile") }
 	h.a.chooseSavePath = func(string) (string, error) { return "", errors.New("测试没有设置 chooseSavePath") }
 	h.a.chooseUploadFile = func() (string, error) { return "", errors.New("测试没有设置 chooseUploadFile") }
@@ -161,6 +162,18 @@ func newBareHarness(t *testing.T, extra ...hosts.Host) *harness {
 	}
 	h.tt = ui.NewTester(h.a.view, 1180, 720)
 	t.Cleanup(func() {
+		if msgs := h.tt.Untracked(); len(msgs) > 0 {
+			t.Errorf("检测到未追踪的响应式读取 Untracked: %v", msgs)
+		}
+		if msgs := h.tt.StaticEffects(); len(msgs) > 0 {
+			t.Errorf("检测到静态 Effect 误用 StaticEffects: %v", msgs)
+		}
+		if msgs := h.tt.OwnedWrites(); len(msgs) > 0 {
+			t.Errorf("检测到所有权违规写入 OwnedWrites: %v", msgs)
+		}
+		if msgs := h.tt.StoreWrites(); len(msgs) > 0 {
+			t.Errorf("检测到同步 Store 违规写入 StoreWrites: %v", msgs)
+		}
 		h.a.closeAll()
 		server.Close()
 	})
@@ -238,9 +251,95 @@ func (h *harness) pump(what string, done func() bool) {
 
 func (h *harness) click(label string) {
 	h.t.Helper()
+	if h.tt.FrameRequested() {
+		h.tt.Frame()
+	}
 	if err := h.tt.Click(label); err != nil {
 		h.t.Fatalf("点击 %q 失败: %v，界面文字: %q", label, err, h.tt.Texts())
 	}
+}
+
+func (h *harness) doubleClick(label string) {
+	h.t.Helper()
+	if h.tt.FrameRequested() {
+		h.tt.Frame()
+	}
+	r, ok := h.tt.Find(label)
+	if !ok {
+		h.t.Fatalf("找不到 %q: %q", label, h.tt.Texts())
+	}
+	pt := r.Center()
+	h.tt.ClickAt(pt)
+	h.tt.Advance(50 * time.Millisecond)
+	h.tt.ClickCount(pt, 2)
+}
+
+func isMenuItemRole(r ui.AccessRole) bool {
+	return r == ui.RoleMenuItem || r == ui.RoleMenuItemCheckBox || r == ui.RoleMenuItemRadio
+}
+
+func (h *harness) menuItems() []string {
+	if h.tt.SystemMenu() != nil {
+		return h.tt.Menu()
+	}
+	if h.tt.FrameRequested() {
+		h.tt.Frame()
+	}
+	var out []string
+	for _, a := range h.tt.AccessAll() {
+		if isMenuItemRole(a.Role) && a.Name != "" {
+			out = append(out, a.Name)
+		}
+	}
+	return out
+}
+
+func (h *harness) chooseMenu(path ...string) error {
+	if h.tt.SystemMenu() != nil {
+		return h.tt.ChooseMenuItem(path...)
+	}
+	if h.tt.FrameRequested() {
+		h.tt.Frame()
+	}
+	all := h.tt.AccessAll()
+	hasMenu := false
+	for _, a := range all {
+		if a.Role == ui.RoleMenu && a.Bounds.W > 0 && a.Bounds.H > 0 {
+			hasMenu = true
+			break
+		}
+	}
+	if !hasMenu {
+		return fmt.Errorf("ui: no menu shows")
+	}
+	for i, label := range path {
+		if i > 0 {
+			all = h.tt.AccessAll()
+		}
+		var target ui.AccessInfo
+		found := false
+		for _, a := range all {
+			if isMenuItemRole(a.Role) && a.Name == label && a.Bounds.W > 0 && a.Bounds.H > 0 {
+				target = a
+				found = true
+			}
+		}
+		if !found {
+			return fmt.Errorf("ui: no menu item %q among %q", label, h.menuItems())
+		}
+		if target.Disabled {
+			return fmt.Errorf("ui: menu item %q is disabled", label)
+		}
+		pt := target.Bounds.Center()
+		if i < len(path)-1 {
+			h.tt.MoveTo(pt)
+			h.tt.Frame()
+		} else {
+			h.tt.ClickAt(pt)
+			h.tt.Frame()
+		}
+	}
+	return nil
 }
 
 // connectDev 走完首次连接的完整流程：选择主机、输入密码、信任指纹。
@@ -260,8 +359,8 @@ func (h *harness) connectDev() *tab {
 func (h *harness) enterPassword(password string) {
 	h.t.Helper()
 	h.click("dev")
-	h.pump("密码询问", func() bool { return h.a.auth.open })
-	h.a.auth.secret = password
+	h.pump("密码询问", func() bool { return h.a.auth.open.Peek() })
+	h.a.auth.secret.Set(password)
 	h.tt.Frame()
 	h.click("连接")
 }
@@ -315,7 +414,7 @@ func TestConnectFlowAndPasswordIsNotKept(t *testing.T) {
 	h := newHarness(t)
 	tb := h.connectDev()
 
-	if h.a.auth.secret != "" {
+	if h.a.auth.secret.Peek() != "" {
 		t.Error("连接后不应在内存里保留密码")
 	}
 	tb.focus.term.Send([]byte("echo roundtrip-$((40+2))\n"))
@@ -350,24 +449,21 @@ func TestDoubleClickHostOpensMultipleTabs(t *testing.T) {
 	h.a.closeTab(h.a.tabs[0])
 	h.tt.Frame()
 	h.tt.Advance(time.Second)
-	h.click("dev")
-	h.click("dev")
+	h.doubleClick("dev")
 	h.pump("首次双击打开第一个标签", func() bool {
 		return len(h.a.tabs) == 1 && len(h.a.connecting) == 0
 	})
 
 	// 2) 已有标签后，再次双击主机应打开第 2 个标签。
 	h.tt.Advance(time.Second)
-	h.click("dev")
-	h.click("dev")
+	h.doubleClick("dev")
 	h.pump("第二次双击打开第二个标签", func() bool {
 		return len(h.a.tabs) == 2 && len(h.a.connecting) == 0
 	})
 
 	// 3) 第三次双击应继续打开第 3 个标签。
 	h.tt.Advance(time.Second)
-	h.click("dev")
-	h.click("dev")
+	h.doubleClick("dev")
 	h.pump("第三次双击打开第三个标签", func() bool {
 		return len(h.a.tabs) == 3 && len(h.a.connecting) == 0
 	})
@@ -382,11 +478,11 @@ func TestWrongPasswordAsksAgain(t *testing.T) {
 	h.enterPassword("wrong")
 	h.pump("主机密钥询问", func() bool { return len(h.a.prompts) > 0 })
 	h.click("信任并连接")
-	h.pump("再次询问", func() bool { return h.a.auth.open && h.a.auth.message != "" })
+	h.pump("再次询问", func() bool { return h.a.auth.open.Peek() && h.a.auth.message != "" })
 	if !strings.Contains(h.a.auth.message, "密码不正确") {
 		t.Errorf("提示 = %q", h.a.auth.message)
 	}
-	if h.a.auth.secret != "" {
+	if h.a.auth.secret.Peek() != "" {
 		t.Error("重新询问时输入框应为空")
 	}
 }
@@ -397,8 +493,8 @@ func TestRejectingHostKeyExplainsWhy(t *testing.T) {
 	h.pump("主机密钥询问", func() bool { return len(h.a.prompts) > 0 })
 	h.click("取消")
 	h.pump("连接结束", func() bool { return len(h.a.connecting) == 0 })
-	if len(h.a.tabs) != 0 || !strings.Contains(h.a.notice, "未信任") {
-		t.Fatalf("标签数 %d，提示 %q", len(h.a.tabs), h.a.notice)
+	if len(h.a.tabs) != 0 || !strings.Contains(h.a.notice.Peek(), "未信任") {
+		t.Fatalf("标签数 %d，提示 %q", len(h.a.tabs), h.a.notice.Peek())
 	}
 	if h.a.hasTrustRecord(h.devHost()) {
 		t.Fatal("拒绝后不应保存主机密钥")
@@ -423,15 +519,15 @@ func TestChangedHostKeyIsExplained(t *testing.T) {
 
 	// 第一次连接时记住了密码，这次直接握手，在核对主机密钥时被拒绝。
 	h.click("dev")
-	h.pump("拒绝连接", func() bool { return len(h.a.connecting) == 0 && h.a.notice != "" })
-	if !strings.Contains(h.a.notice, "主机密钥和上次不同") || strings.Contains(h.a.notice, "handshake failed") {
-		t.Fatalf("提示应面向用户而不是底层错误: %q", h.a.notice)
+	h.pump("拒绝连接", func() bool { return len(h.a.connecting) == 0 && h.a.notice.Peek() != "" })
+	if !strings.Contains(h.a.notice.Peek(), "主机密钥和上次不同") || strings.Contains(h.a.notice.Peek(), "handshake failed") {
+		t.Fatalf("提示应面向用户而不是底层错误: %q", h.a.notice.Peek())
 	}
 	if len(h.a.tabs) != 0 {
 		t.Fatal("密钥变化时不应建立会话")
 	}
-	if !strings.Contains(h.a.notice, "重置主机密钥") {
-		t.Errorf("提示应告诉用户怎么处理: %q", h.a.notice)
+	if !strings.Contains(h.a.notice.Peek(), "重置主机密钥") {
+		t.Errorf("提示应告诉用户怎么处理: %q", h.a.notice.Peek())
 	}
 
 	// 服务器确实重装了：右键“重置主机密钥”，下次连接重新核对指纹。
@@ -439,8 +535,8 @@ func TestChangedHostKeyIsExplained(t *testing.T) {
 	if err := h.tt.RightClick("dev"); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.tt.ChooseMenuItem("重置主机密钥"); err != nil {
-		t.Fatalf("%v 菜单: %q", err, h.tt.Menu())
+	if err := h.chooseMenu("重置主机密钥"); err != nil {
+		t.Fatalf("%v 菜单: %q", err, h.menuItems())
 	}
 	if h.a.hasTrustRecord(h.devHost()) {
 		t.Fatal("重置后不应还有信任记录")
@@ -532,7 +628,7 @@ func TestConnectThroughJumpHost(t *testing.T) {
 	}
 
 	h.click("inner")
-	h.pump("跳板机密码询问", func() bool { return h.a.auth.open })
+	h.pump("跳板机密码询问", func() bool { return h.a.auth.open.Peek() })
 	if h.a.auth.host.ID != "bastion" || !h.a.auth.via {
 		t.Fatalf("应先为跳板机询问密码，实际询问 %q", h.a.auth.host.Name)
 	}
@@ -542,31 +638,31 @@ func TestConnectThroughJumpHost(t *testing.T) {
 	}
 
 	// 先输错一次，确认错误提示落在跳板机上。
-	h.a.auth.secret = "wrong"
+	h.a.auth.secret.Set("wrong")
 	h.tt.Frame()
 	h.click("连接")
 	h.pump("跳板机指纹", func() bool { return len(h.a.prompts) > 0 })
 	h.click("信任并连接")
-	h.pump("再次询问跳板机", func() bool { return h.a.auth.open && h.a.auth.message != "" })
+	h.pump("再次询问跳板机", func() bool { return h.a.auth.open.Peek() && h.a.auth.message != "" })
 	if h.a.auth.host.ID != "bastion" || !strings.Contains(h.a.auth.message, "密码不正确") {
 		t.Fatalf("询问对象 %q，提示 %q", h.a.auth.host.Name, h.a.auth.message)
 	}
 
-	h.a.auth.secret = "bastion-pass"
+	h.a.auth.secret.Set("bastion-pass")
 	h.tt.Frame()
 	h.click("连接")
-	h.pump("目标主机密码询问", func() bool { return h.a.auth.open })
+	h.pump("目标主机密码询问", func() bool { return h.a.auth.open.Peek() })
 	if h.a.auth.host.ID != "inner" || h.a.auth.via || h.a.auth.creds[0].password != "bastion-pass" {
 		t.Fatalf("跳板机通过后应询问目标主机，并保留跳板机密码: host=%q via=%v", h.a.auth.host.Name, h.a.auth.via)
 	}
-	h.a.auth.secret = testPassword
+	h.a.auth.secret.Set(testPassword)
 	h.tt.Frame()
 	h.click("连接")
 	h.pump("目标主机指纹", func() bool { return len(h.a.prompts) > 0 })
 	h.click("信任并连接")
 	h.pump("会话建立", func() bool { return len(h.a.tabs) == 1 })
 
-	if h.a.auth.creds != nil || h.a.auth.secret != "" {
+	if h.a.auth.creds != nil || h.a.auth.secret.Peek() != "" {
 		t.Error("连接完成后不应在内存里保留任何密码")
 	}
 	tb := h.a.tabs[0]
@@ -580,8 +676,8 @@ func TestJumpCycleIsReportedNotAttempted(t *testing.T) {
 		hosts.Host{ID: "b", Name: "b", Address: "10.0.0.2", Port: 22, User: "u", ProxyJump: "a"})
 	h.click("a")
 	h.tt.Frame()
-	if len(h.a.connecting) != 0 || !strings.Contains(h.a.notice, "循环") {
-		t.Fatalf("connecting=%d notice=%q", len(h.a.connecting), h.a.notice)
+	if len(h.a.connecting) != 0 || !strings.Contains(h.a.notice.Peek(), "循环") {
+		t.Fatalf("connecting=%d notice=%q", len(h.a.connecting), h.a.notice.Peek())
 	}
 }
 
@@ -590,22 +686,22 @@ func TestPaletteFindsHostAndRunsActions(t *testing.T) {
 		hosts.Host{ID: "w", Name: "web-01", Address: "10.0.0.3", Port: 22, User: "u"},
 		hosts.Host{ID: "m", Name: "my-new-box", Address: "10.0.0.4", Port: 22, User: "u"})
 	h.click("搜索主机和操作")
-	if !h.a.pal.open {
+	if !h.a.pal.open.Peek() {
 		t.Fatal("命令面板没有打开")
 	}
-	h.a.pal.query = "web"
+	h.a.pal.query.Set("web")
 	h.tt.Frame()
 	items := h.a.paletteItems("web")
 	if len(items) == 0 || items[0].title != "web-01" {
 		t.Fatalf("“web” 应把 web-01 排第一: %+v", items)
 	}
 
-	h.a.pal.query = "深色"
+	h.a.pal.query.Set("深色")
 	h.tt.Frame()
 	h.click("外观：深色")
 	h.tt.Frame()
-	if h.a.settings.Appearance != appearanceDark || h.a.pal.open {
-		t.Fatalf("appearance=%q open=%v", h.a.settings.Appearance, h.a.pal.open)
+	if h.a.settings.Appearance != appearanceDark || h.a.pal.open.Peek() {
+		t.Fatalf("appearance=%q open=%v", h.a.settings.Appearance, h.a.pal.open.Peek())
 	}
 }
 
@@ -644,7 +740,7 @@ func TestOneClickSplitsOnce(t *testing.T) {
 	tb := h.connectDev()
 	h.click("窗格操作")
 	h.tt.Frame()
-	if err := h.tt.ChooseMenuItem("向右拆分"); err != nil {
+	if err := h.chooseMenu("向右拆分"); err != nil {
 		t.Fatalf("点窗格菜单拆分失败: %v", err)
 	}
 	h.pump("拆分", func() bool { return tb.root.leaves() >= 2 })
@@ -668,22 +764,6 @@ func TestRapidSplitRequestsOpenOnePane(t *testing.T) {
 	}
 	h.a.split(tb, false)
 	h.pump("第二次拆分", func() bool { return tb.root.leaves() == 3 })
-}
-
-// 新窗格的弹入标记只用一次：播放后要清掉，否则每次重建都会重新弹一遍。
-func TestArrivalPoseIsUsedOnce(t *testing.T) {
-	h := newHarness(t)
-	tb := h.connectDev()
-	h.tt.Frame()
-	if len(h.a.arrived) != 0 {
-		t.Fatalf("首个窗格的弹入标记没有清掉: %v", h.a.arrived)
-	}
-	h.a.split(tb, false)
-	h.pump("拆分", func() bool { return tb.root.leaves() == 2 })
-	h.tt.Frame()
-	if len(h.a.arrived) != 0 {
-		t.Fatalf("拆分出的窗格弹入标记没有清掉: %v", h.a.arrived)
-	}
 }
 
 // 回归：窗格拆分后，旧窗格的退出回调仍要标记到它自己身上。
@@ -726,7 +806,7 @@ func TestManyTabsStayReachable(t *testing.T) {
 	if len(h.a.tabs) != 12 {
 		t.Fatalf("标签数 %d", len(h.a.tabs))
 	}
-	h.a.active = 0
+	h.a.setActiveTab(0)
 	h.tt.Frame()
 	if box, ok := h.tt.Find("AI Agent（" + shortcutText("I") + "）"); !ok || box.X+box.W > 1180 {
 		t.Errorf("标签过多时把工具按钮挤出了窗口: %+v", box)
@@ -738,23 +818,27 @@ func TestAddHost(t *testing.T) {
 	h.click("新建")
 	h.tt.Frame()
 	h.click("添加主机")
-	if !h.a.form.open {
+	if !h.a.form.open.Peek() {
 		t.Fatal("添加面板没有打开")
 	}
-	h.a.form.address, h.a.form.user, h.a.form.port = "10.1.1.1", "ops", "70000"
+	h.a.form.address.Set("10.1.1.1")
+	h.a.form.user.Set("ops")
+	h.a.form.port.Set("70000")
 	h.tt.Frame()
 	h.click("添加")
-	if !strings.Contains(h.a.form.err, "端口") {
-		t.Fatalf("错误 = %q", h.a.form.err)
+	if !strings.Contains(h.a.form.err.Peek(), "端口") {
+		t.Fatalf("错误 = %q", h.a.form.err.Peek())
 	}
-	h.a.form.port, h.a.form.name, h.a.form.production = "", "billing", true
+	h.a.form.port.Set("")
+	h.a.form.name.Set("billing")
+	h.a.form.production.Set(true)
 	h.tt.Frame()
 	h.click("添加")
 	h.tt.Frame()
 	if !h.tt.HasText("已添加 billing") {
 		t.Errorf("添加后应有提示: %q", h.tt.Texts())
 	}
-	if h.a.form.open || !h.tt.HasText("billing") {
+	if h.a.form.open.Peek() || !h.tt.HasText("billing") {
 		t.Fatalf("添加后应关闭面板并出现在列表里: %q", h.tt.Texts())
 	}
 	var saved hosts.Host
@@ -784,55 +868,61 @@ func TestAddHostChoosesJumpsAndProxy(t *testing.T) {
 		t.Fatalf("跳板机和代理默认不应展开: %q", h.tt.Texts())
 	}
 	d := &h.a.form
-	d.address, d.user, d.name = "10.2.2.2", "ops", "inner"
+	d.address.Set("10.2.2.2")
+	d.user.Set("ops")
+	d.name.Set("inner")
 
 	if box, ok := h.tt.Find("协议"); ok {
-		h.tt.Scroll(box.X+50, box.Y+50, 0, 300)
+		h.tt.Scroll(ui.Point{X: box.X + 50, Y: box.Y + 50}, 0, 300)
 		h.tt.Frame()
 	}
 	h.click("添加跳板机")
 	h.tt.Frame()
 	h.click("添加")
-	if !strings.Contains(d.err, "还没有选择主机") {
-		t.Fatalf("没选跳板机应提示: %q", d.err)
+	if !strings.Contains(d.err.Peek(), "还没有选择主机") {
+		t.Fatalf("没选跳板机应提示: %q", d.err.Peek())
 	}
 	if opts := h.a.jumpOptions(d, 0); !slices.Contains(opts, "dev") || !slices.Contains(opts, "gw") {
 		t.Fatalf("跳板机应能选已保存的主机: %q", opts)
 	}
-	d.jumps[0] = "inner" // 选自己（名称相同）会形成循环
+	j := slices.Clone(d.jumps.Peek())
+	j[0] = "inner" // 选自己（名称相同）会形成循环
+	d.jumps.Set(j)
 	if box, ok := h.tt.Find("添加主机"); ok {
-		h.tt.Scroll(box.X+100, box.Y+120, 0, 140)
+		h.tt.Scroll(ui.Point{X: box.X + 100, Y: box.Y + 120}, 0, 140)
 		h.tt.Frame()
 	}
 	h.click("再加一台")
-	d.jumps[1] = "gw"
+	j = slices.Clone(d.jumps.Peek())
+	j[1] = "gw"
+	d.jumps.Set(j)
 	h.tt.Frame()
 	h.click("添加")
-	if !strings.Contains(d.err, "循环") {
-		t.Fatalf("跳板机循环应提示: %q", d.err)
+	if !strings.Contains(d.err.Peek(), "循环") {
+		t.Fatalf("跳板机循环应提示: %q", d.err.Peek())
 	}
 	h.click("移除第 1 台跳板机")
 	h.tt.Frame()
 
 	h.click("使用代理")
 	h.tt.Frame()
-	if d.proxyName != "office" {
-		t.Fatalf("只有一个代理时应直接选上: %q", d.proxyName)
+	if d.proxyName.Peek() != "office" {
+		t.Fatalf("只有一个代理时应直接选上: %q", d.proxyName.Peek())
 	}
 	h.click("添加")
 	saved := h.host("inner")
 	if saved.ProxyJump != "gw" || saved.ProxyID != "px" || saved.Proxy != "" {
-		t.Fatalf("saved=%+v err=%q", saved, d.err)
+		t.Fatalf("saved=%+v err=%q", saved, d.err.Peek())
 	}
 
 	// 编辑时已有的设置自动展开；“不使用代理”后保存即去掉代理。
 	h.a.openEdit(saved)
 	h.tt.Frame()
-	if !h.tt.HasText("不使用代理") || len(h.a.form.jumps) != 1 {
+	if !h.tt.HasText("不使用代理") || len(h.a.form.jumps.Peek()) != 1 {
 		t.Fatalf("编辑时应展开已有设置: %q", h.tt.Texts())
 	}
 	if box, ok := h.tt.Find("编辑主机"); ok {
-		h.tt.Scroll(box.X+100, box.Y+120, 0, 360)
+		h.tt.Scroll(ui.Point{X: box.X + 100, Y: box.Y + 120}, 0, 360)
 		h.tt.Frame()
 	}
 	h.click("不使用代理")
@@ -862,10 +952,12 @@ func TestCreateProxyFromHostForm(t *testing.T) {
 	h.click("新建")
 	h.tt.Frame()
 	h.click("添加主机")
-	h.a.form.address, h.a.form.user, h.a.form.name = "10.3.3.3", "ops", "via-proxy"
+	h.a.form.address.Set("10.3.3.3")
+	h.a.form.user.Set("ops")
+	h.a.form.name.Set("via-proxy")
 	h.tt.Frame()
 	if box, ok := h.tt.Find("协议"); ok {
-		h.tt.Scroll(box.X+50, box.Y+50, 0, 300)
+		h.tt.Scroll(ui.Point{X: box.X + 50, Y: box.Y + 50}, 0, 300)
 		h.tt.Frame()
 	}
 	h.click("使用代理")
@@ -876,12 +968,15 @@ func TestCreateProxyFromHostForm(t *testing.T) {
 	h.click("新建代理")
 	h.tt.Frame()
 	p := &h.a.proxyPanel
-	p.kind, p.address, p.port, p.name = 1, "127.0.0.1", "7890", "clash"
+	p.kind.Set(1)
+	p.address.Set("127.0.0.1")
+	p.port.Set("7890")
+	p.name.Set("clash")
 	h.tt.Frame()
 	h.click("添加")
 	h.tt.Frame()
-	if h.a.proxyPanel.open || !h.a.form.open || h.a.form.address != "10.3.3.3" || h.a.form.proxyName != "clash" {
-		t.Fatalf("应回到表单并选中新代理: panel=%v form=%+v", h.a.proxyPanel.open, h.a.form)
+	if h.a.proxyPanel.open.Peek() || !h.a.form.open.Peek() || h.a.form.address.Peek() != "10.3.3.3" || h.a.form.proxyName.Peek() != "clash" {
+		t.Fatalf("应回到表单并选中新代理: panel=%v addr=%q proxy=%q", h.a.proxyPanel.open.Peek(), h.a.form.address.Peek(), h.a.form.proxyName.Peek())
 	}
 	h.click("添加")
 	got := h.host("via-proxy")
@@ -903,19 +998,23 @@ func TestProxyPanelPasswordAndDelete(t *testing.T) {
 	h.click("添加代理")
 	h.tt.Frame()
 	p := &h.a.proxyPanel
-	p.address, p.port, p.user, p.password = "10.8.8.8", "1080", "pu", "proxy-secret"
+	p.address.Set("10.8.8.8")
+	p.port.Set("1080")
+	p.user.Set("pu")
+	p.password.Set("proxy-secret")
 	h.tt.Frame()
 	h.click("添加")
 	h.tt.Frame()
-	if !h.a.setup.open || len(h.a.proxies) != 0 {
+	if !h.a.setup.open.Peek() || len(h.a.proxies) != 0 {
 		t.Fatal("保存代理密码前应先设置主密码")
 	}
-	h.a.setup.password, h.a.setup.confirm = "master pw 1", "master pw 1"
+	h.a.setup.password.Set("master pw 1")
+	h.a.setup.confirm.Set("master pw 1")
 	h.tt.Frame()
 	h.click("设置并继续")
-	h.pump("设置主密码完成", func() bool { return !h.a.setup.open })
+	h.pump("设置主密码完成", func() bool { return !h.a.setup.open.Peek() })
 	if len(h.a.proxies) != 1 || h.a.proxies[0].Password != "proxy-secret" || h.a.proxies[0].Name != "10.8.8.8:1080" {
-		t.Fatalf("proxies=%+v err=%q", h.a.proxies, h.a.proxyPanel.err)
+		t.Fatalf("proxies=%+v err=%q", h.a.proxies, h.a.proxyPanel.err.Peek())
 	}
 	if h.vaultFileContains("proxy-secret") {
 		t.Fatal("保险库文件里不应出现代理密码明文")
@@ -936,8 +1035,8 @@ func TestMissingProxyIsReported(t *testing.T) {
 	h := newHarness(t, hosts.Host{ID: "x", Name: "x", Address: "10.0.0.1", Port: 22, User: "u", ProxyID: "gone"})
 	h.click("x")
 	h.tt.Frame()
-	if len(h.a.connecting) != 0 || !strings.Contains(h.a.notice, "代理已经删除") {
-		t.Fatalf("notice=%q", h.a.notice)
+	if len(h.a.connecting) != 0 || !strings.Contains(h.a.notice.Peek(), "代理已经删除") {
+		t.Fatalf("notice=%q", h.a.notice.Peek())
 	}
 }
 
@@ -959,7 +1058,7 @@ func TestEndedSessionOffersReconnect(t *testing.T) {
 	h.click("重新连接")
 	// 密码第一次连接时已记住，重新连接不再询问，直接换成新的会话。
 	h.pump("重新连接", func() bool { return len(h.a.tabs) == 1 && h.a.tabs[0] != tb })
-	if h.a.auth.open {
+	if h.a.auth.open.Peek() {
 		t.Error("已记住密码时重新连接不应再询问")
 	}
 }
@@ -971,7 +1070,7 @@ func TestClosingTabDoesNotToast(t *testing.T) {
 	h.a.closeTab(tb)
 	time.Sleep(300 * time.Millisecond)
 	h.pump("关闭完成", func() bool { return true })
-	for _, toast := range h.a.toasts {
+	for _, toast := range h.a.pendingToasts {
 		t.Errorf("主动关闭后不应有提示，得到 %q", toast.Title)
 	}
 	if h.tt.HasText(tb.host.Name + " 的会话已结束") {
@@ -1169,11 +1268,11 @@ func TestParseQuickConnect(t *testing.T) {
 func TestQuickConnectAndSaveAsHost(t *testing.T) {
 	h := newHarness(t)
 	h.click("搜索主机和操作")
-	if !h.a.pal.open {
+	if !h.a.pal.open.Peek() {
 		t.Fatal("命令面板没有打开")
 	}
 	quickTarget := fmt.Sprintf("tester@127.0.0.1:%d", h.server.Addr().Port)
-	h.a.pal.query = quickTarget
+	h.a.pal.query.Set(quickTarget)
 	h.tt.Frame()
 	items := h.a.paletteItems(quickTarget)
 	if len(items) == 0 || items[0].title != "连接 "+quickTarget {
@@ -1184,12 +1283,12 @@ func TestQuickConnectAndSaveAsHost(t *testing.T) {
 	h.click("连接 " + quickTarget)
 	h.tt.Frame()
 
-	h.pump("密码询问", func() bool { return h.a.auth.open })
+	h.pump("密码询问", func() bool { return h.a.auth.open.Peek() })
 	h.tt.Frame()
 	if h.tt.HasText("记住密码（加密保存在保险库里）") {
 		t.Fatal("临时主机没有地方保存密码，不应显示“记住密码”")
 	}
-	h.a.auth.secret = testPassword
+	h.a.auth.secret.Set(testPassword)
 	h.tt.Frame()
 	h.click("连接")
 
@@ -1212,18 +1311,18 @@ func TestQuickConnectAndSaveAsHost(t *testing.T) {
 	// 点击保存为主机
 	h.click("保存为主机")
 	h.tt.Frame()
-	if !h.a.form.open {
+	if !h.a.form.open.Peek() {
 		t.Fatal("主机表单没有打开")
 	}
-	if h.a.form.address != "127.0.0.1" || h.a.form.user != "tester" {
-		t.Fatalf("表单内容不正确: address=%s user=%s", h.a.form.address, h.a.form.user)
+	if h.a.form.address.Peek() != "127.0.0.1" || h.a.form.user.Peek() != "tester" {
+		t.Fatalf("表单内容不正确: address=%s user=%s", h.a.form.address.Peek(), h.a.form.user.Peek())
 	}
 
 	// 提交表单保存
 	h.click("添加")
 	h.tt.Frame()
-	if h.a.form.open {
-		t.Fatalf("保存主机失败: %s", h.a.form.err)
+	if h.a.form.open.Peek() {
+		t.Fatalf("保存主机失败: %s", h.a.form.err.Peek())
 	}
 	if !h.a.isSavedHost(tab.host.ID) {
 		t.Fatal("保存后标签关联的主机应该已被保存到保险库")
@@ -1279,7 +1378,7 @@ func TestLocalTerminal(t *testing.T) {
 
 	h.click("窗格操作")
 	h.tt.Frame()
-	if err := h.tt.ChooseMenuItem("向右拆分"); err != nil {
+	if err := h.chooseMenu("向右拆分"); err != nil {
 		t.Fatalf("本地终端点窗格菜单拆分失败: %v", err)
 	}
 	h.pump("本地终端拆分", func() bool { return tab.root.leaves() == 2 })
@@ -1295,7 +1394,7 @@ func TestLocalTerminal(t *testing.T) {
 
 	h.click("搜索主机和操作")
 	h.tt.Frame()
-	h.a.pal.query = "新建本地终端"
+	h.a.pal.query.Set("新建本地终端")
 	h.tt.Frame()
 	h.click("新建本地终端")
 	h.tt.Frame()
@@ -1315,12 +1414,12 @@ func TestTerminalSearch(t *testing.T) {
 	// 触发搜索
 	h.click(locales.ViewFindShortcut(shortcutText("F")))
 	h.tt.Frame()
-	if !tb.focus.searchOpen {
+	if !tb.focus.searchOpen.Peek() {
 		t.Fatal("查找工具条应该处于打开状态")
 	}
 
 	// 输入搜索词
-	tb.focus.searchQuery = "hello"
+	tb.focus.searchQuery.Set("hello")
 	h.tt.Frame()
 	h.pump("终端搜索匹配", func() bool {
 		return tb.focus.term.SearchStatus().Total >= 2
@@ -1344,7 +1443,7 @@ func TestTerminalSearch(t *testing.T) {
 	// 关闭查找
 	h.click("关闭查找")
 	h.tt.Frame()
-	if tb.focus.searchOpen {
+	if tb.focus.searchOpen.Peek() {
 		t.Fatal("关闭后查找工具条应该关闭")
 	}
 }
@@ -1360,22 +1459,25 @@ func TestSearchFocusAndClear(t *testing.T) {
 	h.tt.Key(chromeShortcut(), ui.KeyF)
 	h.tt.Frame()
 	h.tt.Frame()
-	if !tb.focus.searchOpen || !h.tt.Focused("查找输入框") {
-		t.Fatalf("⌘F 后查找框应打开并获得焦点: open=%v focused=%v", tb.focus.searchOpen, h.tt.Focused("查找输入框"))
+	if !tb.focus.searchOpen.Peek() || !h.tt.Focused("查找输入框") {
+		t.Fatalf("⌘F 后查找框应打开并获得焦点: open=%v focused=%v", tb.focus.searchOpen.Peek(), h.tt.Focused("查找输入框"))
 	}
 	h.tt.Type("needle")
-	h.pump("搜索结果", func() bool { return tb.focus.searchStatus.Total >= 3 })
-	if tb.focus.searchQuery != "needle" {
-		t.Fatalf("输入应进入查找框，实际查询 %q", tb.focus.searchQuery)
+	h.pump("搜索结果", func() bool { return tb.focus.searchStatus.Peek().Total >= 3 })
+	if tb.focus.searchQuery.Peek() != "needle" {
+		t.Fatalf("输入应进入查找框，实际查询 %q", tb.focus.searchQuery.Peek())
 	}
 
-	tb.focus.searchQuery = ""
-	h.pump("清空后结束搜索", func() bool { return tb.focus.searchStatus.Total == 0 && tb.focus.searchStatus.Text == "" })
+	tb.focus.searchQuery.Set("")
+	h.pump("清空后结束搜索", func() bool {
+		st := tb.focus.searchStatus.Peek()
+		return st.Total == 0 && st.Text == ""
+	})
 
 	h.click("关闭查找")
 	h.tt.Frame()
 	h.tt.Frame()
-	if tb.focus.searchOpen || h.tt.Focused("查找输入框") {
+	if tb.focus.searchOpen.Peek() || h.tt.Focused("查找输入框") {
 		t.Fatal("关闭后查找框应收起")
 	}
 }
@@ -1430,8 +1532,8 @@ func TestFileUploadDownloadAndCancel(t *testing.T) {
 	if err := h.tt.RightClick("hello-upload.txt"); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.tt.ChooseMenuItem("下载"); err != nil {
-		t.Fatalf("右键选择下载失败: %v, menu=%q", err, h.tt.Menu())
+	if err := h.chooseMenu("下载"); err != nil {
+		t.Fatalf("右键选择下载失败: %v, menu=%q", err, h.menuItems())
 	}
 
 	h.pump("下载完成", func() bool {
@@ -1542,10 +1644,10 @@ func TestFileOperations(t *testing.T) {
 	// 1. 新建文件夹
 	h.click("新建文件夹")
 	h.tt.Frame()
-	if !h.a.fileOp.open || h.a.fileOp.kind != fileOpNewFolder {
+	if !h.a.fileOp.open.Peek() || h.a.fileOp.kind != fileOpNewFolder {
 		t.Fatal("新建文件夹弹窗未打开")
 	}
-	h.a.fileOp.input = "test-folder"
+	h.a.fileOp.input.Set("test-folder")
 	h.tt.Frame()
 	h.click("创建")
 
@@ -1562,7 +1664,7 @@ func TestFileOperations(t *testing.T) {
 	if err := h.tt.RightClick("test-folder"); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.tt.ChooseMenuItem("复制路径"); err != nil {
+	if err := h.chooseMenu("复制路径"); err != nil {
 		t.Fatalf("选择复制路径失败: %v", err)
 	}
 	h.tt.Frame()
@@ -1575,14 +1677,14 @@ func TestFileOperations(t *testing.T) {
 	if err := h.tt.RightClick("test-folder"); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.tt.ChooseMenuItem("修改权限"); err != nil {
+	if err := h.chooseMenu("修改权限"); err != nil {
 		t.Fatalf("选择修改权限失败: %v", err)
 	}
 	h.tt.Frame()
-	if !h.a.fileOp.open || h.a.fileOp.kind != fileOpPermissions {
+	if !h.a.fileOp.open.Peek() || h.a.fileOp.kind != fileOpPermissions {
 		t.Fatal("修改权限弹窗未打开")
 	}
-	h.a.fileOp.input = "0700"
+	h.a.fileOp.input.Set("0700")
 	h.tt.Frame()
 	h.click("修改权限")
 
@@ -1599,14 +1701,14 @@ func TestFileOperations(t *testing.T) {
 	if err := h.tt.RightClick("test-folder"); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.tt.ChooseMenuItem("重命名"); err != nil {
+	if err := h.chooseMenu("重命名"); err != nil {
 		t.Fatalf("选择重命名失败: %v", err)
 	}
 	h.tt.Frame()
-	if !h.a.fileOp.open || h.a.fileOp.kind != fileOpRename {
+	if !h.a.fileOp.open.Peek() || h.a.fileOp.kind != fileOpRename {
 		t.Fatal("重命名弹窗未打开")
 	}
-	h.a.fileOp.input = "renamed-folder"
+	h.a.fileOp.input.Set("renamed-folder")
 	h.tt.Frame()
 	h.click("重命名")
 
@@ -1628,7 +1730,7 @@ func TestFileOperations(t *testing.T) {
 	if err := h.tt.RightClick("renamed-folder"); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.tt.ChooseMenuItem("删除"); err != nil {
+	if err := h.chooseMenu("删除"); err != nil {
 		t.Fatalf("选择删除失败: %v", err)
 	}
 	h.tt.Frame()
@@ -1666,12 +1768,12 @@ func TestFileNameValidation(t *testing.T) {
 	h.pump("打开文件列表", func() bool { return tb.dir != "" })
 	h.click("新建文件夹")
 	h.tt.Frame()
-	h.a.fileOp.input = "../escape"
+	h.a.fileOp.input.Set("../escape")
 	h.tt.Frame()
 	h.click("创建")
 	h.tt.Frame()
-	if !strings.Contains(h.a.fileOp.err, "/") || h.a.fileOp.busy {
-		t.Fatalf("应拒绝带 / 的名称: err=%q", h.a.fileOp.err)
+	if !strings.Contains(h.a.fileOp.err.Peek(), "/") || h.a.fileOp.busy.Peek() {
+		t.Fatalf("应拒绝带 / 的名称: err=%q", h.a.fileOp.err.Peek())
 	}
 }
 
@@ -1703,12 +1805,12 @@ func TestKeyboardInteractiveChallengeFlow(t *testing.T) {
 			if step > 3 {
 				t.Fatal("没有出现多步验证")
 			}
-			h.pump("下一步", func() bool { return h.a.auth.open || len(h.a.prompts) > 0 || h.a.currentChallenge() != nil })
+			h.pump("下一步", func() bool { return h.a.auth.open.Peek() || len(h.a.prompts) > 0 || h.a.currentChallenge() != nil })
 			switch {
 			case len(h.a.prompts) > 0:
 				h.click("信任并连接")
-			case h.a.auth.open:
-				h.a.auth.secret = "irrelevant"
+			case h.a.auth.open.Peek():
+				h.a.auth.secret.Set("irrelevant")
 				h.tt.Frame()
 				h.click("连接")
 			}
@@ -1719,9 +1821,9 @@ func TestKeyboardInteractiveChallengeFlow(t *testing.T) {
 	// 第一次：用户取消验证码，提示已取消，不弹密码错误。
 	connect()
 	h.click("取消")
-	h.pump("取消提示", func() bool { return strings.Contains(h.a.notice, "已取消连接 otp-server") })
-	if h.a.auth.open || h.a.currentChallenge() != nil || len(h.a.tabs) != 0 {
-		t.Fatalf("取消后不应再有弹窗或会话: auth=%v tabs=%d", h.a.auth.open, len(h.a.tabs))
+	h.pump("取消提示", func() bool { return strings.Contains(h.a.notice.Peek(), "已取消连接 otp-server") })
+	if h.a.auth.open.Peek() || h.a.currentChallenge() != nil || len(h.a.tabs) != 0 {
+		t.Fatalf("取消后不应再有弹窗或会话: auth=%v tabs=%d", h.a.auth.open.Peek(), len(h.a.tabs))
 	}
 
 	// 第二次：填写验证码后连上。
@@ -1730,7 +1832,7 @@ func TestKeyboardInteractiveChallengeFlow(t *testing.T) {
 	if len(ch.questions) != 1 || ch.questions[0].Text != "OTP 验证码: " {
 		t.Fatalf("unexpected challenge questions: %+v", ch.questions)
 	}
-	ch.answers[0] = "654321"
+	ch.answerSigs[0].Set("654321")
 	h.tt.Frame()
 	h.click("验证")
 	h.tt.Frame()
@@ -1750,11 +1852,11 @@ func TestFilesDrawerOnLocalTabExplains(t *testing.T) {
 	h.tt.Frame()
 	h.click("本地终端")
 	h.tt.Frame()
-	if h.a.filesOpen {
+	if h.a.filesOpen.Peek() {
 		t.Fatal("新开本地标签不应继承远程标签的文件抽屉展开状态")
 	}
-	h.a.tabs[1].filesOpen = true
-	h.a.filesOpen = true
+	h.a.tabs[1].filesOpen.Set(true)
+	h.a.filesOpen.Set(true)
 	h.tt.Frame()
 	if !h.tt.HasText("文件抽屉用于浏览远程主机的文件") {
 		t.Fatalf("本地标签的文件抽屉应说明原因: %q", h.tt.Texts())

@@ -9,6 +9,8 @@ import (
 
 	"serval/core/hosts"
 	"serval/core/vault"
+
+	"github.com/egoist/mygo/ui"
 )
 
 func TestConflictCopyName(t *testing.T) {
@@ -43,7 +45,7 @@ func TestSyncDirExportsAndMergesFolder(t *testing.T) {
 	h.tt.Frame()
 	if box, ok := h.tt.Find("WebDAV 服务器地址"); ok {
 		for range 5 {
-			h.tt.Scroll(box.X+50, box.Y+50, 0, 200)
+			h.tt.Scroll(ui.Point{X: box.X + 50, Y: box.Y + 50}, 0, 200)
 			h.tt.Frame()
 		}
 	}

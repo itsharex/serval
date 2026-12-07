@@ -16,19 +16,19 @@ func TestEditorSavesConflictAndDiscard(t *testing.T) {
 	tb := h.connectDev()
 	path := openEditorOn(t, h, tb, "note.txt", "hello")
 	h.tt.Frame()
-	if h.a.editor.dirty || h.a.editor.buf.String() != "hello" {
-		t.Fatalf("刚打开不应标成未保存: dirty=%v text=%q", h.a.editor.dirty, h.a.editor.buf.String())
+	if h.a.editor.dirty.Peek() || h.a.editor.buf.String() != "hello" {
+		t.Fatalf("刚打开不应标成未保存: dirty=%v text=%q", h.a.editor.dirty.Peek(), h.a.editor.buf.String())
 	}
 
 	h.a.editor.buf.Set("edited")
 	h.tt.Frame()
 	h.click("保存")
 	h.pump("保存完成", func() bool {
-		if h.a.editor.busy {
+		if h.a.editor.busy.Peek() {
 			return false
 		}
 		got, err := os.ReadFile(path)
-		return err == nil && string(got) == "edited" && !h.a.editor.dirty
+		return err == nil && string(got) == "edited" && !h.a.editor.dirty.Peek()
 	})
 
 	// 打开之后远端被改过：先取消，文件保持服务器上的新内容；确认后才覆盖。
@@ -42,23 +42,23 @@ func TestEditorSavesConflictAndDiscard(t *testing.T) {
 	h.a.editor.buf.Set("local")
 	h.tt.Frame()
 	h.click("保存")
-	h.pump("覆盖确认", func() bool { return h.a.editor.askOverwrite })
+	h.pump("覆盖确认", func() bool { return h.a.editor.askOverwrite.Peek() })
 	h.tt.Frame()
 	h.click("取消")
 	h.tt.Frame()
-	if h.a.editor.askOverwrite || !h.a.editor.open {
-		t.Fatalf("取消后应回到编辑器: overwrite=%v open=%v", h.a.editor.askOverwrite, h.a.editor.open)
+	if h.a.editor.askOverwrite.Peek() || !h.a.editor.open.Peek() {
+		t.Fatalf("取消后应回到编辑器: overwrite=%v open=%v", h.a.editor.askOverwrite.Peek(), h.a.editor.open.Peek())
 	}
 	if got, _ := os.ReadFile(path); string(got) != "remote" {
 		t.Fatalf("取消后远端应保持新内容，= %q", got)
 	}
 
 	h.click("保存")
-	h.pump("再次确认", func() bool { return h.a.editor.askOverwrite })
+	h.pump("再次确认", func() bool { return h.a.editor.askOverwrite.Peek() })
 	h.tt.Frame()
 	h.click("仍然保存")
 	h.pump("覆盖完成", func() bool {
-		if h.a.editor.busy || h.a.editor.askOverwrite {
+		if h.a.editor.busy.Peek() || h.a.editor.askOverwrite.Peek() {
 			return false
 		}
 		got, err := os.ReadFile(path)
@@ -69,19 +69,19 @@ func TestEditorSavesConflictAndDiscard(t *testing.T) {
 	h.tt.Frame()
 	h.click("关闭")
 	h.tt.Frame()
-	if !h.a.editor.askDiscard || !h.tt.HasText("放弃修改？") {
-		t.Fatalf("有修改时应先确认: discard=%v texts=%q", h.a.editor.askDiscard, h.tt.Texts())
+	if !h.a.editor.askDiscard.Peek() || !h.tt.HasText("放弃修改？") {
+		t.Fatalf("有修改时应先确认: discard=%v texts=%q", h.a.editor.askDiscard.Peek(), h.tt.Texts())
 	}
 	h.click("取消")
 	h.tt.Frame()
-	if !h.a.editor.open || h.a.editor.buf == nil || h.a.editor.buf.String() != "discard-me" {
+	if !h.a.editor.open.Peek() || h.a.editor.buf == nil || h.a.editor.buf.String() != "discard-me" {
 		t.Fatal("取消放弃后应继续编辑")
 	}
 	h.click("关闭")
 	h.tt.Frame()
 	h.click("放弃修改")
 	h.tt.Frame()
-	if h.a.editor.open {
+	if h.a.editor.open.Peek() {
 		t.Fatal("放弃修改后编辑器应关闭")
 	}
 	if got, _ := os.ReadFile(path); string(got) != "local" {
@@ -95,7 +95,7 @@ func TestEditorSavesConflictAndDiscard(t *testing.T) {
 	h.tt.Key(chromeShortcut(), ui.KeyS)
 	h.pump("快捷键保存", func() bool {
 		got, err := os.ReadFile(path)
-		return err == nil && string(got) == "via-key" && !h.a.editor.busy && !h.a.editor.dirty
+		return err == nil && string(got) == "via-key" && !h.a.editor.busy.Peek() && !h.a.editor.dirty.Peek()
 	})
 }
 
@@ -112,7 +112,7 @@ func TestEditorRejectsBinaryAndHuge(t *testing.T) {
 	refreshUntil(t, h, tb, "bin.dat")
 	chooseEdit(t, h, "bin.dat")
 	h.pump("拒绝二进制", func() bool {
-		return !h.a.editor.loading && !h.a.editor.open && h.tt.HasText("不是 UTF-8")
+		return !h.a.editor.loading && !h.a.editor.open.Peek() && h.tt.HasText("不是 UTF-8")
 	})
 
 	big := filepath.Join(tb.dir, "big.txt")
@@ -122,7 +122,7 @@ func TestEditorRejectsBinaryAndHuge(t *testing.T) {
 	refreshUntil(t, h, tb, "big.txt")
 	chooseEdit(t, h, "big.txt")
 	h.pump("拒绝大文件", func() bool {
-		return !h.a.editor.loading && !h.a.editor.open && h.tt.HasText("超过 1 MB")
+		return !h.a.editor.loading && !h.a.editor.open.Peek() && h.tt.HasText("超过 1 MB")
 	})
 }
 
@@ -134,7 +134,7 @@ func TestEditorCloseTabConfirmsUnsaved(t *testing.T) {
 	path := openEditorOn(t, h, tb, "note.txt", "hello")
 	h.a.editor.buf.Set("unsaved")
 	h.tt.Frame()
-	if !h.a.editor.dirty {
+	if !h.a.editor.dirty.Peek() {
 		t.Fatal("应有未保存修改")
 	}
 
@@ -148,7 +148,7 @@ func TestEditorCloseTabConfirmsUnsaved(t *testing.T) {
 	}
 	h.click("取消")
 	h.tt.Frame()
-	if len(h.a.tabs) != 1 || !h.a.editor.open {
+	if len(h.a.tabs) != 1 || !h.a.editor.open.Peek() {
 		t.Fatal("取消后标签和编辑器都应保留")
 	}
 	if h.a.editor.buf == nil || h.a.editor.buf.String() != "unsaved" {
@@ -159,7 +159,7 @@ func TestEditorCloseTabConfirmsUnsaved(t *testing.T) {
 	h.pump("再次确认", func() bool { return h.tt.HasText("放弃修改？") })
 	h.click("放弃修改")
 	h.pump("关闭标签", func() bool { return len(h.a.tabs) == 0 })
-	if h.a.editor.open {
+	if h.a.editor.open.Peek() {
 		t.Fatal("放弃后编辑器应随标签一起关闭")
 	}
 	if got, _ := os.ReadFile(path); string(got) != "hello" {
@@ -180,7 +180,7 @@ func openEditorOn(t *testing.T, h *harness, tb *tab, name, content string) strin
 	refreshUntil(t, h, tb, name)
 	chooseEdit(t, h, name)
 	h.pump("打开编辑器", func() bool {
-		return h.a.editor.open && h.a.editor.buf != nil && !h.a.editor.loading && h.a.editor.name == name
+		return h.a.editor.open.Peek() && h.a.editor.buf != nil && !h.a.editor.loading && h.a.editor.name.Peek() == name
 	})
 	return path
 }
@@ -203,14 +203,14 @@ func chooseEdit(t *testing.T, h *harness, name string) {
 	if err := h.tt.RightClick(name); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.tt.ChooseMenuItem("编辑"); err != nil {
-		t.Fatalf("选择编辑失败: %v menu=%q", err, h.tt.Menu())
+	if err := h.chooseMenu("编辑"); err != nil {
+		t.Fatalf("选择编辑失败: %v menu=%q", err, h.menuItems())
 	}
 }
 
 func TestEditorAdaptiveSizeAndHeader(t *testing.T) {
 	h := newHarness(t)
-	h.tt.SetSize(1100, 820)
+	h.tt.Resize(1100, 820)
 	tb := h.connectDev()
 	openEditorOn(t, h, tb, "tall.txt", "line1\nline2")
 	h.tt.Frame()
@@ -243,18 +243,18 @@ func TestEditorLocalFileAndConflict(t *testing.T) {
 	if err := h.tt.RightClick("本地 local-note.txt"); err != nil {
 		t.Fatalf("右键本地文件失败: %v", err)
 	}
-	if err := h.tt.ChooseMenuItem("编辑"); err != nil {
-		t.Fatalf("选择编辑失败: %v menu=%q", err, h.tt.Menu())
+	if err := h.chooseMenu("编辑"); err != nil {
+		t.Fatalf("选择编辑失败: %v menu=%q", err, h.menuItems())
 	}
 	h.pump("打开本地编辑器", func() bool {
-		return h.a.editor.open && h.a.editor.local && h.a.editor.buf != nil
+		return h.a.editor.open.Peek() && h.a.editor.local && h.a.editor.buf != nil
 	})
 	h.a.editor.buf.Set("local-updated")
 	h.tt.Frame()
 	h.click("保存")
 	h.pump("本地保存完成", func() bool {
 		got, err := os.ReadFile(localPath)
-		return err == nil && string(got) == "local-updated" && !h.a.editor.busy && !h.a.editor.dirty
+		return err == nil && string(got) == "local-updated" && !h.a.editor.busy.Peek() && !h.a.editor.dirty.Peek()
 	})
 
 	future := time.Now().Add(5 * time.Second)
@@ -267,11 +267,11 @@ func TestEditorLocalFileAndConflict(t *testing.T) {
 	h.a.editor.buf.Set("local-force")
 	h.tt.Frame()
 	h.click("保存")
-	h.pump("本地冲突弹窗", func() bool { return h.a.editor.askOverwrite && h.tt.HasText("本地文件已变化") })
+	h.pump("本地冲突弹窗", func() bool { return h.a.editor.askOverwrite.Peek() && h.tt.HasText("本地文件已变化") })
 	h.click("仍然保存")
 	h.pump("本地强制覆盖", func() bool {
 		got, err := os.ReadFile(localPath)
-		return err == nil && string(got) == "local-force" && !h.a.editor.busy
+		return err == nil && string(got) == "local-force" && !h.a.editor.busy.Peek()
 	})
 }
 
@@ -291,11 +291,12 @@ func TestEditorDoubleClickOpensFile(t *testing.T) {
 		t.Fatalf("找不到 dbl.txt")
 	}
 	cx, cy := box.X+box.W/2, box.Y+box.H/2
-	h.tt.ClickAt(cx, cy)
+	pt := ui.Point{X: cx, Y: cy}
+	h.tt.ClickAt(pt)
 	h.tt.Advance(50 * time.Millisecond)
-	h.tt.ClickAt(cx, cy)
+	h.tt.ClickCount(pt, 2)
 	h.pump("双击打开远程编辑器", func() bool {
-		return h.a.editor.open && !h.a.editor.local && h.a.editor.name == "dbl.txt"
+		return h.a.editor.open.Peek() && !h.a.editor.local && h.a.editor.name.Peek() == "dbl.txt"
 	})
 }
 

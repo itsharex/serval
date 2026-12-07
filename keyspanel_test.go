@@ -42,11 +42,16 @@ func (h *harness) addHostWithKey(name string, server *devsshd.Server, keyName st
 	h.t.Helper()
 	h.a.openAdd()
 	f := &h.a.form
-	f.address, f.port, f.user, f.name, f.auth, f.keyName = "127.0.0.1", fmt.Sprint(server.Addr().Port), "tester", name, 2, keyName
+	f.address.Set("127.0.0.1")
+	f.port.Set(fmt.Sprint(server.Addr().Port))
+	f.user.Set("tester")
+	f.name.Set(name)
+	f.auth.Set(2)
+	f.keyName.Set(keyName)
 	h.tt.Frame()
 	h.click("添加")
-	if h.a.form.open {
-		h.t.Fatalf("添加主机失败: %q", h.a.form.err)
+	if h.a.form.open.Peek() {
+		h.t.Fatalf("添加主机失败: %q", h.a.form.err.Peek())
 	}
 }
 
@@ -63,29 +68,29 @@ func TestImportKeyFileAndConnect(t *testing.T) {
 	}
 	h.click("添加私钥")
 	h.click("选择文件…")
-	h.pump("读入私钥文件", func() bool { return h.a.keyPanel.pem != "" })
-	if h.a.keyPanel.name != "id_ed25519" {
-		t.Errorf("名称应默认用文件名，实际 %q", h.a.keyPanel.name)
+	h.pump("读入私钥文件", func() bool { return h.a.keyPanel.pem.Peek() != "" })
+	if h.a.keyPanel.name.Peek() != "id_ed25519" {
+		t.Errorf("名称应默认用文件名，实际 %q", h.a.keyPanel.name.Peek())
 	}
 	h.tt.Frame()
 	if !h.tt.HasText("保存口令（不保存时，每次连接都询问）") {
 		t.Fatalf("加了口令的私钥应出现口令输入框: %q", h.tt.Texts())
 	}
 	h.click("添加")
-	if !strings.Contains(h.a.keyPanel.err, "口令") {
-		t.Fatalf("没填口令应提示: %q", h.a.keyPanel.err)
+	if !strings.Contains(h.a.keyPanel.err.Peek(), "口令") {
+		t.Fatalf("没填口令应提示: %q", h.a.keyPanel.err.Peek())
 	}
-	h.a.keyPanel.passphrase = "wrong"
+	h.a.keyPanel.passphrase.Set("wrong")
 	h.tt.Frame()
 	h.click("添加")
-	if !strings.Contains(h.a.keyPanel.err, "口令不正确") {
-		t.Fatalf("口令错误应提示: %q", h.a.keyPanel.err)
+	if !strings.Contains(h.a.keyPanel.err.Peek(), "口令不正确") {
+		t.Fatalf("口令错误应提示: %q", h.a.keyPanel.err.Peek())
 	}
-	h.a.keyPanel.passphrase = "kp"
+	h.a.keyPanel.passphrase.Set("kp")
 	h.tt.Frame()
 	h.click("添加")
 	if len(h.a.keys) != 1 || h.a.keys[0].Fingerprint != generated.Fingerprint || h.a.keys[0].Passphrase != "kp" {
-		t.Fatalf("keys=%+v err=%q", h.a.keys, h.a.keyPanel.err)
+		t.Fatalf("keys=%+v err=%q", h.a.keys, h.a.keyPanel.err.Peek())
 	}
 	if h.vaultFileContains("PRIVATE KEY") || h.vaultFileContains("kp\"") {
 		t.Fatal("私钥和口令不应以明文出现在保险库文件里")
@@ -109,8 +114,8 @@ func TestSingleKeyIsPreselected(t *testing.T) {
 	k.ID = "k1"
 	h.a.apply(keyChange(k))
 	h.a.openAdd()
-	if h.a.form.keyName != "only" {
-		t.Fatalf("keyName=%q", h.a.form.keyName)
+	if h.a.form.keyName.Peek() != "only" {
+		t.Fatalf("keyName=%q", h.a.form.keyName.Peek())
 	}
 }
 
@@ -123,11 +128,11 @@ func TestUnsavedPassphraseIsAskedAndRemembered(t *testing.T) {
 	h.addHostWithKey("keyed", server, "work")
 
 	h.click("keyed")
-	h.pump("口令询问", func() bool { return h.a.auth.open })
+	h.pump("口令询问", func() bool { return h.a.auth.open.Peek() })
 	if !h.a.auth.passphrase || !h.tt.HasText("记住口令（加密保存在保险库里）") {
 		t.Fatalf("应询问私钥口令: %q", h.tt.Texts())
 	}
-	h.a.auth.secret = "kp"
+	h.a.auth.secret.Set("kp")
 	h.tt.Frame()
 	h.click("连接")
 	h.trustAndWait(0)
@@ -146,10 +151,10 @@ func TestGenerateKeyAndCopyPublicKey(t *testing.T) {
 	h.tt.Frame()
 	h.click("添加私钥")
 	h.click("生成新密钥")
-	h.a.keyPanel.name = "laptop"
+	h.a.keyPanel.name.Set("laptop")
 	h.tt.Frame()
 	h.click("生成")
-	h.pump("生成完成", func() bool { return h.a.keyPanel.page == keyDetail })
+	h.pump("生成完成", func() bool { return h.a.keyPanel.page.Peek() == keyDetail })
 	if len(h.a.keys) != 1 || h.a.keys[0].Name != "laptop" || h.a.keys[0].Type != ssh.KeyAlgoED25519 {
 		t.Fatalf("keys=%+v", h.a.keys)
 	}
@@ -166,10 +171,10 @@ func TestGenerateKeyAndCopyPublicKey(t *testing.T) {
 	}
 
 	// 重命名
-	h.a.keyPanel.rename = "laptop-2026"
+	h.a.keyPanel.rename.Set("laptop-2026")
 	h.tt.Frame()
 	h.click("保存")
-	if h.a.keys[0].Name != "laptop-2026" || h.a.keyPanel.page != keyList {
+	if h.a.keys[0].Name != "laptop-2026" || h.a.keyPanel.page.Peek() != keyList {
 		t.Fatalf("重命名失败: %+v", h.a.keys)
 	}
 }
@@ -218,17 +223,18 @@ func TestFirstKeyAsksForMasterPassword(t *testing.T) {
 	h.a.openKeys()
 	h.tt.Frame()
 	h.click("添加私钥")
-	h.a.keyPanel.pem = k.PrivateKey
+	h.a.keyPanel.pem.Set(k.PrivateKey)
 	h.tt.Frame()
 	h.click("添加")
 	h.tt.Frame()
-	if !h.a.setup.open || len(h.a.keys) != 0 {
+	if !h.a.setup.open.Peek() || len(h.a.keys) != 0 {
 		t.Fatal("添加私钥前应先设置主密码")
 	}
-	h.a.setup.password, h.a.setup.confirm = "some master", "some master"
+	h.a.setup.password.Set("some master")
+	h.a.setup.confirm.Set("some master")
 	h.tt.Frame()
 	h.click("设置并继续")
-	h.pump("设置主密码并添加私钥", func() bool { return !h.a.setup.open })
+	h.pump("设置主密码并添加私钥", func() bool { return !h.a.setup.open.Peek() })
 	if len(h.a.keys) != 1 || h.a.keys[0].Name != "ed25519" {
 		t.Fatalf("设置主密码后应继续添加私钥: %+v", h.a.keys)
 	}
@@ -243,17 +249,17 @@ func TestPastingPublicKeyIsExplained(t *testing.T) {
 	h.a.openKeys()
 	h.tt.Frame()
 	h.click("添加私钥")
-	h.a.keyPanel.pem = k.PublicKey
+	h.a.keyPanel.pem.Set(k.PublicKey)
 	h.tt.Frame()
 	h.click("添加")
-	if !strings.Contains(h.a.keyPanel.err, ".pub") {
-		t.Fatalf("err=%q", h.a.keyPanel.err)
+	if !strings.Contains(h.a.keyPanel.err.Peek(), ".pub") {
+		t.Fatalf("err=%q", h.a.keyPanel.err.Peek())
 	}
 }
 
 func TestPanelsOverflowScrollAndLayout(t *testing.T) {
 	h := newHarness(t)
-	h.tt.SetSize(1100, 720)
+	h.tt.Resize(1100, 720)
 	var changes []keys.Key
 	_ = changes
 	baseKey, _ := keys.Generate(keys.Ed25519, "base", "", "")

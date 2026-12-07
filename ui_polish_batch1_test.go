@@ -22,7 +22,7 @@ func TestBatch1ModalBlocksWorkspaceShortcuts(t *testing.T) {
 
 	h.a.openAdd()
 	h.tt.Frame()
-	if !h.a.form.open {
+	if !h.a.form.open.Peek() {
 		t.Fatal("添加主机弹窗应已打开")
 	}
 
@@ -33,13 +33,13 @@ func TestBatch1ModalBlocksWorkspaceShortcuts(t *testing.T) {
 	h.tt.Key(chromeShortcut(), ui.KeyW)
 	h.tt.Frame()
 
-	if h.a.pal.open {
+	if h.a.pal.open.Peek() {
 		t.Fatal("弹窗打开时 KeyK 不应打开命令面板")
 	}
-	if h.a.filesOpen {
+	if h.a.filesOpen.Peek() {
 		t.Fatal("弹窗打开时 KeyJ 不应打开文件抽屉")
 	}
-	if h.a.ai.open {
+	if h.a.ai.open.Peek() {
 		t.Fatal("弹窗打开时 KeyI 不应打开 AI 面板")
 	}
 	if len(h.a.tabs) != 1 {
@@ -78,7 +78,7 @@ func TestBatch1MoveTabRightAndHostDownAndGroupCleanup(t *testing.T) {
 
 	// 新建重复分组应报提示且不静默关闭；删除空分组应同步清理 CollapsedGroups。
 	h.a.openNewGroup()
-	h.a.groupSheet.name = "BatchEmpty"
+	h.a.groupSheet.name.Set("BatchEmpty")
 	h.a.submitGroupDialog()
 	h.a.toggleGroup("BatchEmpty")
 	if !h.a.groupCollapsed("BatchEmpty") {
@@ -86,12 +86,12 @@ func TestBatch1MoveTabRightAndHostDownAndGroupCleanup(t *testing.T) {
 	}
 
 	h.a.openNewGroup()
-	h.a.groupSheet.name = "BatchEmpty"
+	h.a.groupSheet.name.Set("BatchEmpty")
 	h.a.submitGroupDialog()
-	if !h.a.groupSheet.open || h.a.groupSheet.err == "" {
-		t.Fatalf("重复分组名称应提示错误并保持弹窗打开: open=%v err=%q", h.a.groupSheet.open, h.a.groupSheet.err)
+	if !h.a.groupSheet.open.Peek() || h.a.groupSheet.err.Peek() == "" {
+		t.Fatalf("重复分组名称应提示错误并保持弹窗打开: open=%v err=%q", h.a.groupSheet.open.Peek(), h.a.groupSheet.err.Peek())
 	}
-	h.a.groupSheet = groupDialogState{}
+	h.a.groupSheet.reset()
 
 	h.a.deleteEmptyGroup("BatchEmpty")
 	if h.a.groupCollapsed("BatchEmpty") {
@@ -108,13 +108,16 @@ func TestBatch1HostFormProtocolDistroAndForwardMissingHost(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := h.a.formFrom(telnetHost).port; got != "" {
+	h.a.openEdit(telnetHost)
+	if got := h.a.form.port.Peek(); got != "" {
 		t.Fatalf("Telnet 默认端口 23 不应作为自定义端口填入，实际 %q", got)
 	}
-	if got := h.a.formFrom(telnetCustomPort).port; got != "22" {
+	h.a.openEdit(telnetCustomPort)
+	if got := h.a.form.port.Peek(); got != "22" {
 		t.Fatalf("Telnet 使用非默认 22 端口时应保留显示 22，实际 %q", got)
 	}
-	if got := h.a.formFrom(serialHost).port; got != "" {
+	h.a.openEdit(serialHost)
+	if got := h.a.form.port.Peek(); got != "" {
 		t.Fatalf("Serial 不应预设 TCP 端口，实际 %q", got)
 	}
 
@@ -124,15 +127,15 @@ func TestBatch1HostFormProtocolDistroAndForwardMissingHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.a.openEdit(existing)
-	h.a.form.distro = "" // 重置为自动
+	h.a.form.distro.Set("") // 重置为自动
 	built, _, _, ok := h.a.buildHostFromForm(true)
 	if !ok {
-		t.Fatalf("buildHostFromForm 失败: %q", h.a.form.err)
+		t.Fatalf("buildHostFromForm 失败: %q", h.a.form.err.Peek())
 	}
 	if built.Distro != "" {
 		t.Fatalf("重置系统标识为自动后应保存为空，实际 %q", built.Distro)
 	}
-	h.a.form = hostForm{}
+	h.a.form.reset()
 
 	// 编辑端口转发时，非 SSH 主机不应出现，且已删除的绑定主机应明确提示。
 	if err := h.a.apply(forwardChange(hosts.Forward{
@@ -156,10 +159,10 @@ func TestBatch1HostFormProtocolDistroAndForwardMissingHost(t *testing.T) {
 	}
 	h.a.saveForward()
 	h.tt.Frame()
-	if h.a.forwardPanel.err == "" {
+	if h.a.forwardPanel.err.Peek() == "" {
 		t.Fatal("绑定主机已删除直接保存时应报错提醒重新选择")
 	}
-	h.a.forwardPanel = forwardPanel{}
+	h.a.forwardPanel.reset()
 	h.tt.Frame()
 }
 
@@ -171,6 +174,7 @@ func TestBatch1EnsureFilesStopsRetryAndAISessionBehavior(t *testing.T) {
 	tb.files = nil
 	tb.filesBusy = false
 	tb.filesError = "连接超时"
+	tb.emitFilesState()
 	h.a.ensureFiles(tb)
 	if tb.filesBusy {
 		t.Fatal("存在 filesError 时 ensureFiles 不应在未点击重试前自动重启")
@@ -178,12 +182,14 @@ func TestBatch1EnsureFilesStopsRetryAndAISessionBehavior(t *testing.T) {
 
 	// 渲染失败横幅与重试按钮，点击重试应清错并重新发起建连。
 	tb.files = &sshconn.Files{} // 先允许渲染抽屉，再置空验证点击重试走 ensureFiles
+	tb.emitFilesState()
 	h.a.toggleFiles()
 	h.tt.Frame()
 	if !h.tt.HasText("重试") {
 		t.Fatalf("filesError 非空时应显示重试按钮: %q", h.tt.Texts())
 	}
 	tb.files = nil
+	tb.emitFilesState()
 	h.click("重试")
 	h.pump("点击重试重新建连 SFTP", func() bool {
 		return tb.files != nil && tb.filesError == ""
@@ -192,8 +198,8 @@ func TestBatch1EnsureFilesStopsRetryAndAISessionBehavior(t *testing.T) {
 	// AI 面板：删除当前会话时不能中止其它后台会话；打开后第二帧不再强抢输入框焦点。
 	h.a.openAI()
 	h.tt.Frame()
-	if h.a.ai.fresh {
-		t.Fatal("首次渲染 AI 抽屉后 fresh 应复位为 false")
+	if !h.tt.Focused("AI 提问输入框") {
+		t.Fatal("首次打开 AI 抽屉应自动聚焦到输入框")
 	}
 
 	// 构造两个会话，其中后台会话正在运行。
@@ -221,8 +227,9 @@ func TestBatch1EnsureFilesStopsRetryAndAISessionBehavior(t *testing.T) {
 		t.Fatalf("删除当前会话不应中断其它后台会话: bg=%+v", bgConv)
 	}
 
-	// 用带输入和长内容的渲染检查 fresh=false 时可正常聚焦到其他按钮而不被每帧抢回焦点。
+	// 用带输入和长内容的渲染检查切走焦点后不会在后续帧被抢回焦点。
 	h.a.ai.turns = []aiTurn{{query: fmt.Sprintf("检查状态 %d", 1), prompt: "检查状态", err: "示例报错"}}
+	h.a.ai.touchStream()
 	h.tt.Frame()
 	if !h.tt.HasText("重试") {
 		t.Fatalf("AI 失败轮次应提供重试按钮: %q", h.tt.Texts())
@@ -231,6 +238,12 @@ func TestBatch1EnsureFilesStopsRetryAndAISessionBehavior(t *testing.T) {
 	if !ok {
 		t.Fatal("找不到 AI 历史会话按钮")
 	}
-	h.tt.Move(histBox.X+histBox.W/2, histBox.Y+histBox.H/2)
+	h.tt.MoveTo(ui.Point{X: histBox.X + histBox.W/2, Y: histBox.Y + histBox.H/2})
+	if err := h.tt.Focus("历史会话"); err != nil {
+		t.Fatalf("聚焦历史会话按钮失败: %v", err)
+	}
 	h.tt.Frame()
+	if h.tt.Focused("AI 提问输入框") {
+		t.Fatal("后续帧不应将焦点强行抢回 AI 输入框")
+	}
 }

@@ -1298,6 +1298,11 @@ func (a *app) vaultBackupSection() {
 			})
 		})
 		form.ScrollIntoView(ui.ScrollIntoViewOptions{})
+		ui.Watch(p.backupErr.Get, func(err, _ string) {
+			if err != "" {
+				form.ScrollIntoView(ui.ScrollIntoViewOptions{})
+			}
+		})
 	})
 }
 

@@ -1348,11 +1348,11 @@ func (a *app) openAI() {
 	a.syncTabDrawers()
 	a.syncAITab()
 	a.mergePersistedConvsInto(&a.ai, a.aiScopeKeyForTabID(a.aiActiveTabID))
-	a.ai.open.Set(true)
 	a.lastDrawer.Set("ai")
 	if cur := a.current(); cur != nil {
 		cur.lastDrawer = "ai"
 	}
+	a.ai.open.Set(true)
 	a.ai.targetOS = a.activeTargetOS()
 	a.ai.touchHeader()
 }
@@ -3552,8 +3552,8 @@ func (a *app) aiDrawerHeader() {
 				h := cur.hostSig.Get()
 				f := cur.focusSig.Get()
 				k.target = tabLabel(cur)
-				if cur.root != nil && f != nil {
-					if _, pIdx, pTotal := paneLeafIndexAndFind(cur.root, f.id); pTotal > 1 && pIdx > 0 {
+				if root := cur.rootSig.Get(); root != nil && f != nil {
+					if _, pIdx, pTotal := paneLeafIndexAndFind(root, f.id); pTotal > 1 && pIdx > 0 {
 						k.target += fmt.Sprintf(" · 窗格 #%d", pIdx)
 					}
 				}
@@ -5592,6 +5592,7 @@ func (a *app) aiComposer() {
 					return false
 				}).
 				Key("aiQueryInput").
+				Label("AI 提问输入框").
 				Style(style.Height(func() float32 { return aiComposerHeight(p.query.Get()) })).
 				AutoFocus()
 

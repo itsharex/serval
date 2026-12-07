@@ -79,18 +79,18 @@ func TestToggleMonitor(t *testing.T) {
 	a := &app{}
 	tb := &tab{local: false}
 	a.toggleMonitor(tb)
-	if !tb.monitorOpen {
+	if !tb.monitorOpen.Peek() {
 		t.Fatal("第一次调用应开启监控")
 	}
 	a.toggleMonitor(tb)
-	if tb.monitorOpen {
+	if tb.monitorOpen.Peek() {
 		t.Fatal("再次调用应关闭监控")
 	}
 
 	// 本地终端不允许开启监控
 	localTab := &tab{local: true}
 	a.toggleMonitor(localTab)
-	if localTab.monitorOpen {
+	if localTab.monitorOpen != nil && localTab.monitorOpen.Peek() {
 		t.Fatal("本地终端不应开启服务器监控")
 	}
 }
