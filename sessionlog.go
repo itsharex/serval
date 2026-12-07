@@ -70,15 +70,15 @@ func (a *app) noteSessionLogError() {
 
 func (a *app) setSessionLog(on bool) {
 	if on && strings.TrimSpace(a.local.SessionLogDir) == "" {
-		a.settingsPanel.sessionLog = false
+		a.settingsPanel.sessionLog.Set(false)
 		a.pickSessionLogDir(true)
 		return
 	}
 	next := a.local
 	next.SessionLog = on
 	if err := a.saveLocal(next); err != nil {
-		a.settingsPanel.err = "没能保存会话日志设置。"
-		a.settingsPanel.sessionLog = a.local.SessionLog
+		a.settingsPanel.err.Set("没能保存会话日志设置。")
+		a.settingsPanel.sessionLog.Set(a.local.SessionLog)
 		return
 	}
 	a.sessionLogNoted = false
@@ -96,7 +96,7 @@ func (a *app) pickSessionLogDir(enable bool) {
 		a.post(func() {
 			a.sessionLogPicking = false
 			if err != nil || strings.TrimSpace(dir) == "" {
-				a.settingsPanel.sessionLog = a.local.SessionLog
+				a.settingsPanel.sessionLog.Set(a.local.SessionLog)
 				if err != nil {
 					a.toast(ui.Toast{Title: "没能选择日志文件夹", Description: "可以稍后再试一次。"})
 				}
@@ -104,7 +104,7 @@ func (a *app) pickSessionLogDir(enable bool) {
 			}
 			info, statErr := os.Stat(dir)
 			if statErr != nil || !info.IsDir() {
-				a.settingsPanel.sessionLog = a.local.SessionLog
+				a.settingsPanel.sessionLog.Set(a.local.SessionLog)
 				a.toast(ui.Toast{Title: "选中的不是文件夹", Description: "请重新选择一个用来存放日志的文件夹。"})
 				return
 			}
@@ -114,11 +114,11 @@ func (a *app) pickSessionLogDir(enable bool) {
 				next.SessionLog = true
 			}
 			if err := a.saveLocal(next); err != nil {
-				a.settingsPanel.err = "没能保存会话日志设置。"
-				a.settingsPanel.sessionLog = a.local.SessionLog
+				a.settingsPanel.err.Set("没能保存会话日志设置。")
+				a.settingsPanel.sessionLog.Set(a.local.SessionLog)
 				return
 			}
-			a.settingsPanel.sessionLog = next.SessionLog
+			a.settingsPanel.sessionLog.Set(next.SessionLog)
 			a.sessionLogNoted = false
 			a.refreshSessionLogs()
 			a.toast(ui.Toast{Title: "已选择日志文件夹"})

@@ -6,6 +6,7 @@ import (
 
 	"serval/design"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -136,8 +137,8 @@ func localBroadcastBytes(mods ui.Modifiers, key ui.Key) []byte {
 // syncBroadcastSource 记下当前该镜像哪一个窗格。输入 goroutine 只读这个原子值，不碰 app 的其他字段。
 func (a *app) syncBroadcastSource() {
 	var id int64
-	if a.broadcastOn {
-		if t := a.current(); t != nil && t.focus != nil && a.broadcast[t.focus.id] && !t.focus.ended {
+	if a.broadcastOn.Peek() {
+		if t := a.current(); t != nil && t.focus != nil && a.broadcast.PeekHas(t.focus.id) && !t.focus.ended {
 			id = int64(t.focus.id)
 		}
 	}
@@ -145,16 +146,16 @@ func (a *app) syncBroadcastSource() {
 }
 
 func (a *app) clearBroadcast() {
-	a.broadcastOn = false
-	a.broadcast = nil
-	a.broadcastAsk = nil
+	a.broadcastOn.Set(false)
+	a.broadcast.Clear()
+	a.broadcastAsk.Set(nil)
 	a.syncBroadcastSource()
 }
 
 // toggleBroadcast 从命令面板开关广播。打开时把当前窗格加进去；生产环境要先确认。
 // 这次确认被取消、而且还没有任何窗格加入时，广播保持关闭。
 func (a *app) toggleBroadcast() {
-	if a.broadcastOn {
+	if a.broadcastOn.Peek() {
 		a.clearBroadcast()
 		a.toast(ui.Toast{Title: "已关闭广播"})
 		return
@@ -164,21 +165,21 @@ func (a *app) toggleBroadcast() {
 		a.toast(ui.Toast{Title: "先打开一个终端，再开启广播。"})
 		return
 	}
-	a.broadcastOn = true
+	a.broadcastOn.Set(true)
 	a.requestJoin(t, t.focus)
-	if a.broadcast[t.focus.id] {
+	if a.broadcast.PeekHas(t.focus.id) {
 		a.toast(ui.Toast{Title: "已开启广播"})
 	}
 }
 
 // requestJoin 把窗格加入广播。生产环境先弹出确认，确认前不加入。
 func (a *app) requestJoin(t *tab, p *pane) {
-	if t == nil || p == nil || p.term == nil || p.ended || a.broadcast[p.id] {
+	if t == nil || p == nil || p.term == nil || p.ended || a.broadcast.PeekHas(p.id) {
 		return
 	}
 	if t.host.Production {
-		a.broadcastAsk = &broadcastAsk{tab: t, pane: p}
-		a.broadcastOn = true
+		a.broadcastAsk.Set(&broadcastAsk{tab: t, pane: p})
+		a.broadcastOn.Set(true)
 		return
 	}
 	a.addBroadcast(p)
@@ -188,54 +189,46 @@ func (a *app) addBroadcast(p *pane) {
 	if p == nil {
 		return
 	}
-	if a.broadcast == nil {
-		a.broadcast = map[int]bool{}
-	}
-	a.broadcast[p.id] = true
-	a.broadcastOn = true
+	a.broadcast.Add(p.id)
+	a.broadcastOn.Set(true)
 	a.syncBroadcastSource()
 }
 
 // removeBroadcast 移出一个窗格。最后一个窗格离开且没有待确认的生产环境时，关闭广播。
 func (a *app) removeBroadcast(id int) {
-	_, member := a.broadcast[id]
-	asking := a.broadcastAsk != nil && a.broadcastAsk.pane != nil && a.broadcastAsk.pane.id == id
+	member := a.broadcast.PeekHas(id)
+	ask := a.broadcastAsk.Peek()
+	asking := ask != nil && ask.pane != nil && ask.pane.id == id
 	if !member && !asking {
 		return
 	}
-	delete(a.broadcast, id)
+	a.broadcast.Delete(id)
 	if asking {
-		a.broadcastAsk = nil
+		a.broadcastAsk.Set(nil)
 	}
-	if len(a.broadcast) == 0 {
-		a.broadcast = nil
-		if a.broadcastAsk == nil {
-			a.broadcastOn = false
-		}
+	if a.broadcast.PeekLen() == 0 && a.broadcastAsk.Peek() == nil {
+		a.broadcastOn.Set(false)
 	}
 	a.syncBroadcastSource()
 }
 
 func (a *app) dropTabBroadcast(t *tab) {
 	if t != nil && t.root != nil {
-		t.root.each(func(p *pane) { delete(a.broadcast, p.id) })
+		t.root.each(func(p *pane) { a.broadcast.Delete(p.id) })
 	}
-	if a.broadcastAsk != nil && a.broadcastAsk.tab == t {
-		a.broadcastAsk = nil
+	if ask := a.broadcastAsk.Peek(); ask != nil && ask.tab == t {
+		a.broadcastAsk.Set(nil)
 	}
-	if len(a.broadcast) == 0 {
-		a.broadcast = nil
-		if a.broadcastAsk == nil {
-			a.broadcastOn = false
-		}
+	if a.broadcast.PeekLen() == 0 && a.broadcastAsk.Peek() == nil {
+		a.broadcastOn.Set(false)
 	}
 	a.syncBroadcastSource()
 }
 
 func (a *app) togglePaneBroadcast(t *tab, p *pane) {
-	if a.broadcast[p.id] {
+	if a.broadcast.PeekHas(p.id) {
 		a.removeBroadcast(p.id)
-		if !a.broadcastOn {
+		if !a.broadcastOn.Peek() {
 			a.toast(ui.Toast{Title: "已关闭广播"})
 		}
 		return
@@ -245,7 +238,7 @@ func (a *app) togglePaneBroadcast(t *tab, p *pane) {
 
 // mirrorBroadcast 把 data 送到除来源以外的广播窗格。只在主线程调用。
 func (a *app) mirrorBroadcast(from int, data []byte) {
-	if !a.broadcastOn || !a.broadcast[from] || len(data) == 0 || isTerminalReply(data) {
+	if !a.broadcastOn.Peek() || !a.broadcast.PeekHas(from) || len(data) == 0 || isTerminalReply(data) {
 		return
 	}
 	for _, t := range a.tabs {
@@ -253,7 +246,7 @@ func (a *app) mirrorBroadcast(from int, data []byte) {
 			continue
 		}
 		t.root.each(func(p *pane) {
-			if p.id == from || !a.broadcast[p.id] || p.ended || p.term == nil {
+			if p.id == from || !a.broadcast.PeekHas(p.id) || p.ended || p.term == nil {
 				return
 			}
 			p.term.Send(data)
@@ -292,7 +285,7 @@ func (a *app) joinAllBroadcastInTab(t *tab) {
 	}
 	var pending []*pane
 	t.root.each(func(p *pane) {
-		if p.term != nil && !p.ended && !a.broadcast[p.id] {
+		if p.term != nil && !p.ended && !a.broadcast.PeekHas(p.id) {
 			pending = append(pending, p)
 		}
 	})
@@ -301,8 +294,8 @@ func (a *app) joinAllBroadcastInTab(t *tab) {
 		return
 	}
 	if t.host.Production {
-		a.broadcastAsk = &broadcastAsk{tab: t, allInTab: true}
-		a.broadcastOn = true
+		a.broadcastAsk.Set(&broadcastAsk{tab: t, allInTab: true})
+		a.broadcastOn.Set(true)
 		return
 	}
 	for _, p := range pending {
@@ -316,215 +309,336 @@ func (a *app) leaveAllBroadcastInTab(t *tab) {
 		return
 	}
 	t.root.each(func(p *pane) {
-		delete(a.broadcast, p.id)
+		a.broadcast.Delete(p.id)
 	})
-	if a.broadcastAsk != nil && a.broadcastAsk.tab == t {
-		a.broadcastAsk = nil
+	if ask := a.broadcastAsk.Peek(); ask != nil && ask.tab == t {
+		a.broadcastAsk.Set(nil)
 	}
-	if len(a.broadcast) == 0 {
-		a.broadcast = nil
-		if a.broadcastAsk == nil {
-			a.broadcastOn = false
-			a.toast(ui.Toast{Title: "已关闭广播"})
-		}
+	if a.broadcast.PeekLen() == 0 && a.broadcastAsk.Peek() == nil {
+		a.broadcastOn.Set(false)
+		a.toast(ui.Toast{Title: "已关闭广播"})
 	}
 	a.syncBroadcastSource()
 }
 
+type broadcastPaneItem struct {
+	t   *tab
+	p   *pane
+	ord int
+}
+
 // broadcastBar 在广播开启时置于工作区上方，可一眼看到并逐个开关当前标签页的窗格。
-func (a *app) broadcastBar(c *ui.Context, colors design.Colors) {
-	theme := c.Theme()
-	t := a.current()
-	var totalBroadcast, inCurrentTab int
-	hasProd := false
-	for _, tb := range a.tabs {
-		if tb.root == nil {
-			continue
-		}
-		tb.root.each(func(p *pane) {
-			if a.broadcast[p.id] {
-				totalBroadcast++
-				if tb == t {
-					inCurrentTab++
+func (a *app) broadcastBar() {
+	statsFn := func() (total, other int, hasProd bool) {
+		cur := a.activeTabMemo.Get()
+		_ = a.broadcast.Len()
+		inCur := 0
+		for _, tb := range a.tabsSig.Get() {
+			root := tb.rootSig.Get()
+			if root == nil {
+				continue
+			}
+			prod := tb.hostSig.Get().Production
+			root.each(func(p *pane) {
+				if a.broadcast.Has(p.id) {
+					total++
+					if tb == cur {
+						inCur++
+					}
+					if prod {
+						hasProd = true
+					}
 				}
-				if tb.host.Production {
-					hasProd = true
+			})
+		}
+		if total == 0 {
+			total = a.broadcast.Len()
+		}
+		other = max(0, total-inCur)
+		return total, other, hasProd
+	}
+	barAccentFn := func() s.Color {
+		_, _, hasProd := statsFn()
+		if hasProd {
+			return design.ColorDanger
+		}
+		return s.Palette.Accent
+	}
+	barBgFn := func() s.Color {
+		_, _, hasProd := statsFn()
+		if hasProd {
+			return design.ColorDangerSoft
+		}
+		return s.Palette.Accent.Alpha(0.08)
+	}
+	exitBgFn := func() s.Color {
+		return barAccentFn().Alpha(0.14)
+	}
+	exitHoverBg := s.Palette.Accent.Alpha(0.22)
+
+	currentPanes := func() []broadcastPaneItem {
+		cur := a.activeTabMemo.Get()
+		if cur == nil {
+			return nil
+		}
+		root := cur.rootSig.Get()
+		if root == nil {
+			return nil
+		}
+		var out []broadcastPaneItem
+		i := 0
+		root.each(func(p *pane) {
+			i++
+			out = append(out, broadcastPaneItem{t: cur, p: p, ord: i})
+		})
+		return out
+	}
+	liveStats := func() (liveCount int, allJoined bool) {
+		cur := a.activeTabMemo.Get()
+		if cur == nil {
+			return 0, false
+		}
+		root := cur.rootSig.Get()
+		if root == nil {
+			return 0, false
+		}
+		allJoined = true
+		root.each(func(p *pane) {
+			ended := p.endedSig.Get()
+			member := a.broadcast.Has(p.id)
+			if p.term != nil && !ended {
+				liveCount++
+				if !member {
+					allJoined = false
 				}
 			}
 		})
+		return liveCount, allJoined && liveCount > 0
 	}
-	if totalBroadcast == 0 {
-		totalBroadcast = len(a.broadcast)
-	}
-	otherTabs := max(0, totalBroadcast-inCurrentTab)
-	barBg, barAccent := theme.Accent.Alpha(0.08), theme.Accent
-	if hasProd {
-		barBg, barAccent = colors.DangerSoft, colors.Danger
-	}
-	ui.Row(c.Key("broadcastBar")).Height(34).Shrink(0).Padding(0, design.Gap+4).Gap(8).
-		AlignItems(ui.Center).Background(barBg).
-		BorderWidth(0, 0, 1, 0).BorderColor(colors.Hairline).Children(func() {
-		ui.Icon(c, design.Icon("radio")).FontSize(13).TextColor(barAccent)
-		ui.Textf(c, "广播中 · %d 个窗格", totalBroadcast).FontWeight(600).
-			FontSize(design.TextSmall).TextColor(theme.Text).NoWrap().Shrink(0)
-		if otherTabs > 0 {
-			ui.Textf(c, "（含其他标签 %d 个）", otherTabs).FontSize(design.TextSmall - 0.5).
-				TextColor(theme.TextMuted).NoWrap().Shrink(0)
-		}
 
-		if t != nil && t.root != nil {
-			var panes []*pane
-			t.root.each(func(p *pane) { panes = append(panes, p) })
-			liveCount := 0
-			allJoined := true
-			ui.ScrollHorizontal(c.Key("broadcastChipsScroll")).Grow(1).MinWidth(0).Height(26).
-				Scrollbars(false).AlignItems(ui.Center).Gap(6).Children(func() {
-				for i, p := range panes {
-					ord := i + 1
-					member := a.broadcast[p.id]
-					if p.term != nil && !p.ended {
-						liveCount++
-						if !member {
-							allJoined = false
-						}
-					}
-					disabled := p.ended && !member
-					fg, bg := theme.TextMuted, colors.Card
-					if member {
-						if t.host.Production {
-							fg, bg = colors.Danger, colors.DangerSoft
-						} else {
-							fg, bg = theme.Accent, theme.Accent.Alpha(0.16)
-						}
-					}
-					chipBtn := ui.ButtonBase(c.Key(fmt.Sprintf("bcastChip:%d", p.id))).
-						Label(fmt.Sprintf("切换广播窗格 %d", ord)).
-						Tooltip(fmt.Sprintf("%s #%d（点击加入或移出广播）", tabLabel(t), ord)).
-						Height(22).Padding(0, 8).Gap(5).Radius(design.RadiusChip).
-						AlignItems(ui.Center).Shrink(0).Background(bg).
-						Border(1, colors.CardBorder).Disabled(disabled).Transition(design.Hover)
-					if member {
-						chipBtn.Border(1, fg.Alpha(0.45))
-					} else if chipBtn.Hovered() {
-						chipBtn.Background(colors.Hover)
-					}
-					panePtr := p
-					chipBtn.Children(func() {
-						if member {
-							ui.Box(c).Size(6, 6).Radius(3).Background(fg)
-						}
-						ui.Textf(c, "#%d %s", ord, tabLabel(t)).FontSize(design.TextSmall - 0.5).
-							FontWeight(600).TextColor(fg).NoWrap()
-					}).OnClick(func() {
-						a.togglePaneBroadcast(t, panePtr)
-					})
-				}
-			})
-			allJoined = allJoined && liveCount > 0
-			selectLabel := "全选当前窗格"
-			if allJoined {
-				selectLabel = "取消全选本标签"
-			}
-			selectBtn := ui.ButtonBase(c.Key("broadcastSelectAll")).Label(selectLabel).
-				Height(24).Padding(0, 8).Radius(design.RadiusChip).AlignItems(ui.Center).Shrink(0).
-				Background(colors.Card).Border(1, colors.CardBorder).Disabled(liveCount == 0).Transition(design.Hover)
-			if selectBtn.Hovered() {
-				selectBtn.Background(colors.Hover)
-			}
-			selectBtn.Children(func() {
-				ui.Text(c, selectLabel).FontSize(design.TextSmall).FontWeight(500).TextColor(theme.Text).NoWrap()
-			}).OnClick(func() {
-				if allJoined {
-					a.leaveAllBroadcastInTab(t)
-				} else {
-					a.joinAllBroadcastInTab(t)
-				}
-			})
-		} else {
-			ui.Spacer(c)
-		}
-
-		exitBtn := ui.ButtonBase(c.Key("exitAllBroadcast")).Label("退出广播").Tooltip("退出全部广播").
-			Height(24).Padding(0, 8).Gap(4).Radius(design.RadiusChip).AlignItems(ui.Center).Shrink(0).
-			Background(barAccent.Alpha(0.14)).Transition(design.Hover)
-		if exitBtn.Hovered() {
-			exitBtn.Background(barAccent.Alpha(0.22))
-		}
-		exitBtn.Children(func() {
-			ui.Icon(c, design.Icon("radio")).FontSize(12).TextColor(barAccent)
-			ui.Text(c, "退出广播").TextColor(barAccent).FontWeight(600).FontSize(design.TextSmall).NoWrap()
-			ui.Icon(c, design.Icon("x")).FontSize(11).TextColor(barAccent)
-		}).OnClick(func() {
-			a.clearBroadcast()
-			a.toast(ui.Toast{Title: "已关闭广播"})
+	ui.Row().Key("broadcastBar").Style(
+		s.Height(34), s.NoShrink(true), s.Padding(0, design.Gap+4), s.Gap(8), s.Align(s.Center),
+		s.Background(barBgFn), s.BorderColor(design.ColorHairline), s.BorderWidth(0, 0, 1, 0),
+	).Children(func() {
+		ui.Icon(design.Icon("radio")).Style(s.FontSize(13), s.TextColor(barAccentFn))
+		ui.Text(func() string {
+			total, _, _ := statsFn()
+			return fmt.Sprintf("广播中 · %d 个窗格", total)
+		}).Style(s.FontWeight(600), s.FontSize(design.TextSmall), s.TextColor(s.Palette.Text), s.NoWrap(true), s.NoShrink(true))
+		ui.Show(func() bool {
+			_, other, _ := statsFn()
+			return other > 0
+		}, func() {
+			ui.Text(func() string {
+				_, other, _ := statsFn()
+				return fmt.Sprintf("（含其他标签 %d 个）", other)
+			}).Style(s.FontSize(design.TextSmall-0.5), s.TextColor(s.Palette.TextMuted), s.NoWrap(true), s.NoShrink(true))
 		})
+
+		ui.Show(func() bool {
+			cur := a.activeTabMemo.Get()
+			return cur != nil && cur.rootSig.Get() != nil
+		}, func() {
+			ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Grow(1), s.MinWidth(0), s.Height(26), s.Align(s.Center), s.Gap(6)).Key("broadcastChipsScroll").
+				Scrollbars(false).Children(func() {
+				ui.For(currentPanes, func(it broadcastPaneItem) int { return it.p.id }, func(it broadcastPaneItem) {
+					memberFn := func() bool { return a.broadcast.Has(it.p.id) }
+					disabledFn := func() bool { return it.p.endedSig.Get() && !memberFn() }
+					prodFn := func() bool { return it.t.hostSig.Get().Production }
+					fgFn := func() s.Color {
+						if !memberFn() {
+							return s.Palette.TextMuted
+						}
+						if prodFn() {
+							return design.ColorDanger
+						}
+						return s.Palette.Accent
+					}
+					bgFn := func() s.Color {
+						if !memberFn() {
+							return design.ColorCard
+						}
+						if prodFn() {
+							return design.ColorDangerSoft
+						}
+						return s.Palette.Accent.Alpha(0.16)
+					}
+					borderFn := func() s.Color {
+						if memberFn() {
+							return fgFn().Alpha(0.45)
+						}
+						return design.ColorCardBorder
+					}
+					chipLabel := fmt.Sprintf("切换广播窗格 %d", it.ord)
+					titleFn := func() string {
+						h := it.t.hostSig.Get()
+						name := it.t.label
+						if it.t.local {
+							if name == "" {
+								name = "本地终端"
+							}
+						} else if h.Name != "" {
+							name = h.Name
+						}
+						return fmt.Sprintf("#%d %s", it.ord, name)
+					}
+					tipFn := func() string {
+						return fmt.Sprintf("%s（点击加入或移出广播）", titleFn())
+					}
+					ui.ButtonBase().Key(fmt.Sprintf("bcastChip:%d", it.p.id)).
+						Label(chipLabel).
+						Tooltip(tipFn).
+						Style(
+							s.Height(22), s.Padding(0, 8), s.Gap(5), s.Radius(design.RadiusChip), s.Align(s.Center), s.NoShrink(true),
+							s.Background(bgFn), s.BorderWidth(1), s.BorderColor(borderFn),
+							design.Hover, s.Hover(s.Background(design.ColorHover)),
+						).
+						Disabled(disabledFn).
+						Children(func() {
+							ui.Show(memberFn, func() {
+								ui.Box().Size(6, 6).Style(s.Radius(3), s.Background(fgFn))
+							})
+							ui.Text(titleFn).Style(s.FontSize(design.TextSmall-0.5), s.FontWeight(600), s.TextColor(fgFn), s.NoWrap(true))
+						}).
+						OnClick(func() {
+							a.togglePaneBroadcast(it.t, it.p)
+						})
+				})
+			})
+			selectLabelFn := func() string {
+				if _, all := liveStats(); all {
+					return "取消全选本标签"
+				}
+				return "全选当前窗格"
+			}
+			ui.ButtonBase().Key("broadcastSelectAll").Label(selectLabelFn).
+				Style(
+					s.Height(24), s.Padding(0, 8), s.Radius(design.RadiusChip), s.Align(s.Center), s.NoShrink(true),
+					s.Background(design.ColorCard), s.BorderWidth(1), s.BorderColor(design.ColorCardBorder),
+					design.Hover, s.Hover(s.Background(design.ColorHover)),
+				).
+				Disabled(func() bool {
+					liveCount, _ := liveStats()
+					return liveCount == 0
+				}).
+				Children(func() {
+					ui.Text(selectLabelFn).Style(s.FontSize(design.TextSmall), s.FontWeight(500), s.TextColor(s.Palette.Text), s.NoWrap(true))
+				}).
+				OnClick(func() {
+					cur := a.activeTabMemo.Peek()
+					liveCount := 0
+					allJoined := true
+					if cur != nil && cur.root != nil {
+						cur.root.each(func(p *pane) {
+							if p.term != nil && !p.ended {
+								liveCount++
+								if !a.broadcast.PeekHas(p.id) {
+									allJoined = false
+								}
+							}
+						})
+					}
+					if allJoined && liveCount > 0 {
+						a.leaveAllBroadcastInTab(cur)
+					} else {
+						a.joinAllBroadcastInTab(cur)
+					}
+				})
+		}, func() {
+			ui.Spacer()
+		})
+
+		ui.ButtonBase().Key("exitAllBroadcast").Label("退出广播").Tooltip("退出全部广播").
+			Style(
+				s.Height(24), s.Padding(0, 8), s.Gap(4), s.Radius(design.RadiusChip), s.Align(s.Center), s.NoShrink(true),
+				s.Background(exitBgFn), design.Hover, s.Hover(s.Background(exitHoverBg)),
+			).
+			Children(func() {
+				ui.Icon(design.Icon("radio")).Style(s.FontSize(12), s.TextColor(barAccentFn))
+				ui.Text("退出广播").Style(s.TextColor(barAccentFn), s.FontWeight(600), s.FontSize(design.TextSmall), s.NoWrap(true))
+				ui.Icon(design.Icon("x")).Style(s.FontSize(11), s.TextColor(barAccentFn))
+			}).
+			OnClick(func() {
+				a.clearBroadcast()
+				a.toast(ui.Toast{Title: "已关闭广播"})
+			})
 	})
 }
 
 // broadcastDialog 确认把生产环境加入广播。默认按钮是“取消”。
-func (a *app) broadcastDialog(c *ui.Context) {
-	ask := a.broadcastAsk
-	if ask == nil || ask.tab == nil || ask.tab.root == nil || (!ask.allInTab && ask.pane == nil) {
-		return
-	}
-	if !slices.Contains(a.tabs, ask.tab) || (!ask.allInTab && !ask.tab.root.contains(ask.pane)) {
-		a.broadcastAsk = nil
-		if len(a.broadcast) == 0 {
-			a.broadcastOn = false
-		}
-		a.syncBroadcastSource()
-		return
-	}
-	open := true
-	title := "把生产环境加入广播？"
-	message := fmt.Sprintf("%s 是生产环境。加入以后，广播里的输入会同时发到这个窗格。", ask.tab.host.Name)
-	confirmText := "加入广播"
-	if ask.allInTab {
-		title = "把生产环境全部窗格加入广播？"
-		message = fmt.Sprintf("%s 是生产环境。确认后，当前标签页里所有可用窗格都会同时收到广播输入。", ask.tab.host.Name)
-		confirmText = "全部加入"
-	}
-	choice := ui.AlertDialogWith(c, &open, title, message,
-		ui.AlertButton{Label: confirmText, Destructive: true},
-		ui.AlertButton{Label: "取消"},
-	)
-	if choice == -1 && open {
-		return
-	}
-	tabPtr := ask.tab
-	panePtr := ask.pane
-	allInTab := ask.allInTab
-	a.broadcastAsk = nil
-	if choice == 0 {
-		if allInTab {
-			tabPtr.root.each(func(p *pane) {
-				if p.term != nil && !p.ended {
-					a.addBroadcast(p)
-				}
-			})
-			a.toast(ui.Toast{Title: "已把当前标签页的窗格加入广播"})
+func (a *app) broadcastDialog() {
+	ui.DynamicOn(a.broadcastAsk.Get, func(ask *broadcastAsk) {
+		if ask == nil || ask.tab == nil || ask.tab.root == nil || (!ask.allInTab && ask.pane == nil) {
 			return
 		}
-		if panePtr.term != nil && !panePtr.ended {
-			a.addBroadcast(panePtr)
-			a.toast(ui.Toast{Title: "已加入广播"})
+		open := ui.NewSignal(true)
+		handled := false
+		dismiss := func() {
+			if handled {
+				return
+			}
+			handled = true
+			if a.broadcastAsk.Peek() == ask {
+				a.broadcastAsk.Set(nil)
+			}
+			if a.broadcast.PeekLen() == 0 {
+				a.broadcastOn.Set(false)
+			}
+			a.syncBroadcastSource()
 		}
-		return
-	}
-	if len(a.broadcast) == 0 {
-		a.broadcastOn = false
-	}
-	a.syncBroadcastSource()
-}
-
-// broadcastMark 给已加入的窗格描边。生产环境继续用红色，避免被强调色盖掉“这是生产”这件事。
-func broadcastMark(card ui.Element, colors design.Colors, accent ui.Color, member, production bool) {
-	switch {
-	case member && production:
-		card.Border(2, colors.Danger)
-	case member:
-		card.Border(2, accent)
-	case production:
-		card.BorderColor(colors.Danger.Alpha(0.45))
-	}
+		ui.Watch(open.Get, func(cur, prev bool) {
+			if prev && !cur {
+				dismiss()
+			}
+		})
+		title := "把生产环境加入广播？"
+		message := fmt.Sprintf("%s 是生产环境。加入以后，广播里的输入会同时发到这个窗格。", ask.tab.host.Name)
+		confirmText := "加入广播"
+		if ask.allInTab {
+			title = "把生产环境全部窗格加入广播？"
+			message = fmt.Sprintf("%s 是生产环境。确认后，当前标签页里所有可用窗格都会同时收到广播输入。", ask.tab.host.Name)
+			confirmText = "全部加入"
+		}
+		ui.AlertDialog(open, title, message,
+			ui.AlertButton{
+				Label:       confirmText,
+				Destructive: true,
+				OnClick: func() {
+					handled = true
+					if a.broadcastAsk.Peek() == ask {
+						a.broadcastAsk.Set(nil)
+					}
+					if !slices.Contains(a.tabs, ask.tab) || ask.tab.root == nil {
+						if a.broadcast.PeekLen() == 0 {
+							a.broadcastOn.Set(false)
+						}
+						a.syncBroadcastSource()
+						return
+					}
+					if ask.allInTab {
+						ask.tab.root.each(func(p *pane) {
+							if p.term != nil && !p.ended {
+								a.addBroadcast(p)
+							}
+						})
+						a.toast(ui.Toast{Title: "已把当前标签页的窗格加入广播"})
+						return
+					}
+					if ask.tab.root.contains(ask.pane) && ask.pane.term != nil && !ask.pane.ended {
+						a.addBroadcast(ask.pane)
+						a.toast(ui.Toast{Title: "已加入广播"})
+						return
+					}
+					if a.broadcast.PeekLen() == 0 {
+						a.broadcastOn.Set(false)
+					}
+					a.syncBroadcastSource()
+				},
+			},
+			ui.AlertButton{
+				Label:   "取消",
+				OnClick: dismiss,
+			},
+		)
+	})
 }

@@ -29,18 +29,19 @@ func (a *app) toggleMonitor(t *tab) {
 	if t == nil || t.local || t.host.EffectiveProtocol() != hosts.ProtocolSSH {
 		return
 	}
-	t.monitorOpen = !t.monitorOpen
+	open := !t.monitorOpen.Peek()
+	t.monitorOpen.Set(open)
 	if t.host.ID != "" {
 		next := a.local
 		m := make(map[string]bool, len(next.HostMonitor)+1)
 		for k, v := range next.HostMonitor {
 			m[k] = v
 		}
-		m[t.host.ID] = t.monitorOpen
+		m[t.host.ID] = open
 		next.HostMonitor = m
 		_ = a.saveLocal(next)
 	}
-	if t.monitorOpen {
+	if open {
 		a.startTabMonitor(t)
 	} else {
 		a.stopTabMonitor(t)
@@ -90,8 +91,9 @@ func (a *app) startTabMonitor(t *tab) {
 			sample = next
 			if a.post != nil {
 				a.post(func() {
-					if t.monitorOpen && t.monitorStop == stop {
+					if t.monitorOpen.Peek() && t.monitorStop == stop {
 						t.stats = stats
+						t.emitStats()
 					}
 				})
 			}
@@ -103,8 +105,9 @@ func (a *app) startTabMonitor(t *tab) {
 			}
 			if a.post != nil {
 				a.post(func() {
-					if t.monitorOpen && t.monitorStop == stop {
+					if t.monitorOpen.Peek() && t.monitorStop == stop {
 						t.stats.LastErr = "监控探测失败"
+						t.emitStats()
 					}
 				})
 			}
@@ -119,8 +122,9 @@ func (a *app) startTabMonitor(t *tab) {
 				if err != nil {
 					if a.post != nil {
 						a.post(func() {
-							if t.monitorOpen && t.monitorStop == stop {
+							if t.monitorOpen.Peek() && t.monitorStop == stop {
 								t.stats.LastErr = "监控探测失败"
+								t.emitStats()
 							}
 						})
 					}
@@ -130,8 +134,9 @@ func (a *app) startTabMonitor(t *tab) {
 				sample = next
 				if a.post != nil {
 					a.post(func() {
-						if t.monitorOpen && t.monitorStop == stop {
+						if t.monitorOpen.Peek() && t.monitorStop == stop {
 							t.stats = stats
+							t.emitStats()
 						}
 					})
 				}
@@ -146,4 +151,5 @@ func (a *app) stopTabMonitor(t *tab) {
 		t.monitorStop = nil
 	}
 	t.stats = ServerStats{}
+	t.emitStats()
 }

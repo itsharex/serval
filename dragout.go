@@ -128,12 +128,14 @@ func (a *app) prepareDragOut(t *tab, entry sshconn.Entry) {
 			if !slices.Contains(a.tabs, t) || err != nil {
 				os.RemoveAll(destDir)
 				delete(a.dragCopies, key)
+				a.emitDragReady()
 				if err != nil && slices.Contains(a.tabs, t) {
 					a.toast(ui.Toast{Title: "没法拖出 " + name, Description: transferReason(err), Type: "error"})
 				}
 				return
 			}
 			copy.local = local
+			a.emitDragReady()
 			desc := "再拖一次，就可以拖到桌面。"
 			if skipped > 0 {
 				desc = fmt.Sprintf("跳过了 %d 个符号链接或特殊文件。%s", skipped, desc)
@@ -160,21 +162,30 @@ func (a *app) clearTabDragOut(tabID int) {
 	if tabID == 0 || len(a.dragCopies) == 0 {
 		return
 	}
+	removed := false
 	for k, c := range a.dragCopies {
 		if k.tab == tabID {
 			if c != nil && c.local != "" {
 				_ = os.RemoveAll(filepath.Dir(c.local))
 			}
 			delete(a.dragCopies, k)
+			removed = true
 		}
+	}
+	if removed {
+		a.emitDragReady()
 	}
 }
 
 // clearDragOut 删掉为拖出准备的临时文件。窗口关闭时调用。
 func (a *app) clearDragOut() {
+	had := a.dragRoot != "" || len(a.dragCopies) > 0
 	if a.dragRoot != "" {
 		os.RemoveAll(a.dragRoot)
 	}
 	a.dragRoot = ""
 	a.dragCopies = nil
+	if had {
+		a.emitDragReady()
+	}
 }

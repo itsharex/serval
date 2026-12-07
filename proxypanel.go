@@ -10,45 +10,106 @@ import (
 	"serval/design"
 	"serval/locales"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // proxyPanel 是“代理”面板：独立管理代理配置，主机表单里只做选择。
 // 一个代理通常给很多台主机用，改地址、改密码只需改一处。
 type proxyPanel struct {
-	open, fresh bool
+	open *ui.Signal[bool]
 	// editing 为真时显示编辑页；id 为空表示新建。
-	editing bool
-	id      string
+	editing *ui.Signal[bool]
+	id      *ui.Signal[string]
 	// fromForm 表示从主机表单里打开的“新建代理”：保存后回到表单并选中它。
 	fromForm bool
 
-	name, address, port, user, password string
-	showPassword                        bool
-	kind                                int // 0 SOCKS5，1 HTTP
-	passwordSaved, clearPassword        bool
-	err                                 string
+	name          *ui.Signal[string]
+	address       *ui.Signal[string]
+	port          *ui.Signal[string]
+	user          *ui.Signal[string]
+	password      *ui.Signal[string]
+	showPassword  *ui.Signal[bool]
+	kind          *ui.Signal[int] // 0 SOCKS5，1 HTTP
+	passwordSaved *ui.Signal[bool]
+	clearPassword *ui.Signal[bool]
+	err           *ui.Signal[string]
 
-	deleting *hosts.Proxy
+	deleting *ui.Signal[*hosts.Proxy]
+}
+
+func (p *proxyPanel) init() {
+	if p.open != nil {
+		return
+	}
+	p.open = ui.NewSignal(false)
+	p.editing = ui.NewSignal(false)
+	p.id = ui.NewSignal("")
+	p.name = ui.NewSignal("")
+	p.address = ui.NewSignal("")
+	p.port = ui.NewSignal("")
+	p.user = ui.NewSignal("")
+	p.password = ui.NewSignal("")
+	p.showPassword = ui.NewSignal(false)
+	p.kind = ui.NewSignal(0)
+	p.passwordSaved = ui.NewSignal(false)
+	p.clearPassword = ui.NewSignal(false)
+	p.err = ui.NewSignal("")
+	p.deleting = ui.NewSignalFunc[*hosts.Proxy](nil, func(x, y *hosts.Proxy) bool { return x == y })
+}
+
+func (p *proxyPanel) resetFields() {
+	p.init()
+	p.editing.Set(false)
+	p.id.Set("")
+	p.fromForm = false
+	p.name.Set("")
+	p.address.Set("")
+	p.port.Set("")
+	p.user.Set("")
+	p.password.Set("")
+	p.showPassword.Set(false)
+	p.kind.Set(0)
+	p.passwordSaved.Set(false)
+	p.clearPassword.Set(false)
+	p.err.Set("")
+}
+
+func (p *proxyPanel) reset() {
+	p.resetFields()
+	p.open.Set(false)
+	p.deleting.Set(nil)
 }
 
 var proxyKinds = []string{hosts.ProxySOCKS5, hosts.ProxyHTTP}
 
-func (a *app) openProxies() { a.proxyPanel = proxyPanel{open: true, fresh: true} }
+func (a *app) openProxies() {
+	a.proxyPanel.reset()
+	a.proxyPanel.open.Set(true)
+}
 
 // openProxyAdd 打开新建代理页。fromForm 为真时保存或返回后回到主机表单。
 func (a *app) openProxyAdd(fromForm bool) {
-	a.proxyPanel = proxyPanel{open: true, fresh: true, editing: true, fromForm: fromForm}
+	a.proxyPanel.reset()
+	a.proxyPanel.editing.Set(true)
+	a.proxyPanel.fromForm = fromForm
+	a.proxyPanel.open.Set(true)
 }
 
 func (a *app) editProxy(p hosts.Proxy) {
 	pp := &a.proxyPanel
-	pp.editing, pp.id, pp.err = true, p.ID, ""
-	pp.name, pp.address, pp.user, pp.password = p.Name, p.Address, p.User, ""
-	pp.showPassword = false
-	pp.port = strconv.Itoa(p.Port)
-	pp.kind = max(slices.Index(proxyKinds, p.Kind), 0)
-	pp.passwordSaved, pp.clearPassword = p.Password != "", false
+	pp.editing.Set(true)
+	pp.id.Set(p.ID)
+	pp.err.Set("")
+	pp.name.Set(p.Name)
+	pp.address.Set(p.Address)
+	pp.user.Set(p.User)
+	pp.password.Set("")
+	pp.showPassword.Set(false)
+	pp.port.Set(strconv.Itoa(p.Port))
+	pp.kind.Set(max(slices.Index(proxyKinds, p.Kind), 0))
+	pp.passwordSaved.Set(p.Password != "")
+	pp.clearPassword.Set(false)
 }
 
 // proxyUsers 返回选用了这个代理的主机。
@@ -73,64 +134,73 @@ func hostNames(list []hosts.Host) string {
 // closeProxyEdit 离开编辑页：从表单打开的回到表单，否则回到列表。
 func (a *app) closeProxyEdit() {
 	if a.proxyPanel.fromForm {
-		a.proxyPanel = proxyPanel{}
+		a.proxyPanel.reset()
 		return
 	}
 	p := &a.proxyPanel
-	p.editing, p.id, p.err, p.password, p.showPassword = false, "", "", "", false
+	p.editing.Set(false)
+	p.id.Set("")
+	p.err.Set("")
+	p.password.Set("")
+	p.showPassword.Set(false)
 }
 
 // saveProxy 校验并保存代理。填了密码而保险库还没有主密码时，先设置主密码。
 func (a *app) saveProxy() {
 	p := &a.proxyPanel
-	name := strings.TrimSpace(p.name)
-	address := strings.TrimSpace(p.address)
+	name := strings.TrimSpace(p.name.Peek())
+	address := strings.TrimSpace(p.address.Peek())
 	if address == "" {
-		p.err = locales.ProxyAddressRequired()
+		p.err.Set(locales.ProxyAddressRequired())
 		return
 	}
 	if strings.Contains(address, "://") || strings.Contains(address, "/") {
-		p.err = locales.ProxyAddressPlain()
+		p.err.Set(locales.ProxyAddressPlain())
 		return
 	}
-	port, err := strconv.Atoi(strings.TrimSpace(p.port))
+	port, err := strconv.Atoi(strings.TrimSpace(p.port.Peek()))
 	if err != nil || port < 1 || port > 65535 {
-		p.err = locales.ProxyPortInvalid()
+		p.err.Set(locales.ProxyPortInvalid())
 		return
 	}
 	if name == "" {
 		name = address + ":" + strconv.Itoa(port)
 	}
-	if slices.ContainsFunc(a.proxies, func(x hosts.Proxy) bool { return x.Name == name && x.ID != p.id }) {
-		p.err = locales.ProxyNameTaken(name)
+	id := p.id.Peek()
+	if slices.ContainsFunc(a.proxies, func(x hosts.Proxy) bool { return x.Name == name && x.ID != id }) {
+		p.err.Set(locales.ProxyNameTaken(name))
 		return
 	}
-	proxy := hosts.Proxy{ID: p.id, Name: name, Kind: proxyKinds[p.kind], Address: address, Port: port,
-		User: strings.TrimSpace(p.user)}
-	previous, _ := a.proxyByID(p.id)
+	proxy := hosts.Proxy{
+		ID: id, Name: name, Kind: proxyKinds[p.kind.Peek()], Address: address, Port: port,
+		User: strings.TrimSpace(p.user.Peek()),
+	}
+	previous, _ := a.proxyByID(id)
+	pw := p.password.Peek()
 	switch {
-	case proxy.User == "" || p.clearPassword:
+	case proxy.User == "" || p.clearPassword.Peek():
 		proxy.Password = ""
-	case p.password != "":
-		proxy.Password = p.password
+	case pw != "":
+		proxy.Password = pw
 	default:
 		proxy.Password = previous.Password
 	}
 	if proxy.ID == "" {
 		proxy.ID = vault.NewID()
-		p.id = proxy.ID // 设置主密码后重试时沿用同一个 ID
+		p.id.Set(proxy.ID) // 设置主密码后重试时沿用同一个 ID
 	}
 	if proxy.Password != "" && a.vault.State() == vault.Unprotected {
 		a.requireProtection(a.saveProxy)
 		return
 	}
 	if err := a.apply(proxyChange(proxy)); err != nil {
-		p.err = err.Error()
+		p.err.Set(err.Error())
 		return
 	}
 	a.toast(ui.Toast{Title: locales.ProxySaved(name)})
 	if p.fromForm {
-		a.form.showProxy, a.form.proxyName = true, name
+		a.form.showProxy.Set(true)
+		a.form.proxyName.Set(name)
 	}
 	a.closeProxyEdit()
 }
@@ -143,149 +213,147 @@ func (a *app) deleteProxy(p hosts.Proxy) {
 		changes = append(changes, hostChange(h))
 	}
 	if err := a.apply(changes...); err != nil {
-		a.proxyPanel.err = err.Error()
+		a.proxyPanel.err.Set(err.Error())
 		return
 	}
 	a.toast(ui.Toast{Title: locales.ProxyDeleted(p.Name)})
 }
 
 // proxiesDialog 是代理面板。设置主密码的面板打开时让位，内容保留。
-func (a *app) proxiesDialog(c *ui.Context, colors design.Colors) {
+func (a *app) proxiesDialog() {
 	p := &a.proxyPanel
-	if !p.open || a.setup.open {
-		return
-	}
-	sheet(c, colors, &p.open, &p.fresh, 480, 22, func() {
-		if p.editing {
-			a.proxyEditPage(c, colors)
-		} else {
-			a.proxyListPage(c, colors)
-		}
+	a.sheet(p.open, 480, 22, p.resetFields, func() {
+		ui.Show(p.editing, a.proxyEditPage, a.proxyListPage)
 	})
-	if !p.open {
-		a.proxyPanel = proxyPanel{} // 关闭时丢掉输入的密码
-	}
-	a.proxyDeleteDialog(c)
+	a.proxyDeleteDialog()
 }
 
-func (a *app) proxyListPage(c *ui.Context, colors design.Colors) {
-	listSheet(c, listSheetConfig{
+func (a *app) proxyListPage() {
+	p := &a.proxyPanel
+	listSheet(listSheetConfig{
 		title:      locales.Proxy(),
 		addKey:     "proxiesAdd",
 		addLabel:   locales.AddProxy(),
 		onAdd:      func() { a.openProxyAdd(false) },
-		empty:      len(a.proxies) == 0,
+		empty:      func() bool { return len(a.proxiesSig.Get()) == 0 },
 		emptyTitle: locales.ProxyEmptyTitle(),
 		emptyBody:  locales.ProxyEmptyBody(),
 		scrollKey:  "proxiesListScroll",
 		maxHCap:    340,
 		renderRows: func() {
-			for _, px := range a.proxies {
-				a.proxyRow(c, colors, px)
-			}
+			ui.For(a.proxiesSig, func(px hosts.Proxy) string { return px.ID }, func(px hosts.Proxy) {
+				a.proxyRow(px)
+			})
 		},
-		errText:    a.proxyPanel.err,
+		errText:    p.err,
 		closeKey:   "proxiesClose",
 		closeLabel: locales.Done(),
-		onClose:    func() { a.proxyPanel = proxyPanel{} },
+		onClose:    p.reset,
 	})
 }
 
-func (a *app) proxyRow(c *ui.Context, colors design.Colors, px hosts.Proxy) {
-	t := c.Theme()
+func (a *app) proxyRow(px hosts.Proxy) {
 	menu := func(m *ui.Menu) {
-		if m.Item(locales.Edit()).Chosen() {
-			a.editProxy(px)
-		}
+		styleGlassMenu(m)
+		m.Item(locales.Edit()).OnClick(func() { a.editProxy(px) })
 		m.Separator()
-		if m.Item(locales.Delete()).Danger().Chosen() {
-			a.proxyPanel.deleting = &px
-		}
+		m.Item(locales.Delete()).Danger().OnClick(func() {
+			del := px
+			a.proxyPanel.deleting.Set(&del)
+		})
 	}
-	line := ui.Row(c.Key("proxyline:"+px.ID)).AlignItems(ui.Center).Gap(6).Padding(0, 4, 0, 0).Radius(design.RadiusRow).Transition(design.Hover)
-	if line.Hovered() {
-		line.Background(colors.Hover)
-	}
-	line.Children(func() {
-		row := ui.ButtonBase(c.Key("proxy:"+px.ID)).Label(px.Name).Tooltip(px.Name+" · "+px.Target()).Grow(1).MinWidth(0).Padding(8, 10).Gap(10).
-			Justify(ui.Start).AlignItems(ui.Center)
-		row.Children(func() {
-			ui.Icon(c, design.Icon("globe")).FontSize(18).TextColor(t.TextMuted)
-			ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-				ui.Text(c, px.Name).FontWeight(500).SingleLine().Ellipsis("…")
-				sub := px.Target()
-				if n := len(a.proxyUsers(px.ID)); n > 0 {
-					sub = locales.ProxyHostsUsing(sub, n)
-				}
-				ui.Text(c, sub).FontSize(design.TextSmall).TextColor(t.TextMuted).SingleLine().Ellipsis("…")
-			})
-		}).OnClick(func() { a.editProxy(px) })
-		row.PopoverMenu(menu, menuOptions(colors))
-		more := ui.ButtonBase(c.Key("proxyMore:"+px.ID)).Label(locales.MoreActions()).Size(26, 26).Radius(6).Shrink(0)
-		if more.Hovered() {
-			more.Background(colors.Hover)
-		}
-		more.Children(func() {
-			ui.Icon(c, design.Icon("ellipsis")).FontSize(14).TextColor(t.TextMuted)
-		}).PopoverMenuButton(menu, menuButtonOptions(colors))
+	ui.Row().Key("proxyline:"+px.ID).Style(
+		s.Align(s.Center), s.Gap(6), s.Padding(0, 4, 0, 0), s.Radius(design.RadiusRow),
+		design.Hover, s.Hover(s.Background(design.ColorHover)),
+	).Children(func() {
+		ui.ButtonBase().Key("proxy:"+px.ID).Label(px.Name).Tooltip(px.Name+" · "+px.Target()).
+			Style(s.Grow(1), s.MinWidth(0), s.Padding(8, 10), s.Gap(10), s.Justify(s.Start), s.Align(s.Center)).
+			Children(func() {
+				ui.Icon(design.Icon("globe")).Style(s.FontSize(18), s.TextColor(s.Palette.TextMuted))
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+					ui.Text(px.Name).Style(s.FontWeight(500), s.SingleLine(true), s.Ellipsis("…"))
+					ui.Text(func() string {
+						_ = a.hostsSig.Get()
+						sub := px.Target()
+						if n := len(a.proxyUsers(px.ID)); n > 0 {
+							sub = locales.ProxyHostsUsing(sub, n)
+						}
+						return sub
+					}).Style(s.FontSize(design.TextSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…"))
+				})
+			}).OnClick(func() { a.editProxy(px) }).PopoverMenu(menu)
+		ui.ButtonBase().Key("proxyMore:"+px.ID).Label(locales.MoreActions()).Size(26, 26).
+			Style(s.Radius(6), s.NoShrink(true), design.Hover, s.Hover(s.Background(design.ColorHover))).
+			Children(func() {
+				ui.Icon(design.Icon("ellipsis")).Style(s.FontSize(14), s.TextColor(s.Palette.TextMuted))
+			}).PopoverMenuButton(menu, menuButtonOptions())
 	})
 }
 
-func (a *app) proxyEditPage(c *ui.Context, colors design.Colors) {
-	t := c.Theme()
+func (a *app) proxyEditPage() {
 	p := &a.proxyPanel
-	title, submit := locales.AddProxy(), locales.Add()
-	if p.id != "" {
-		if _, ok := a.proxyByID(p.id); ok {
-			title, submit = locales.ProxyEdit(), locales.Save()
+	editingSaved := func() bool {
+		id := p.id.Get()
+		_ = a.proxiesSig.Get()
+		if id == "" {
+			return false
 		}
+		_, ok := a.proxyByID(id)
+		return ok
 	}
-	ui.Column(c).Gap(12).Children(func() {
-		ui.Text(c, title).FontSize(design.TextHeading).FontWeight(600)
-		ui.Field(c, locales.ProxyProtocol(), func() {
-			c.Key("proxyKind")
-			ui.Segmented(c, &p.kind, "SOCKS5", "HTTP")
+	titleFn := func() string {
+		if editingSaved() {
+			return locales.ProxyEdit()
+		}
+		return locales.AddProxy()
+	}
+	submitFn := func() string {
+		if editingSaved() {
+			return locales.Save()
+		}
+		return locales.Add()
+	}
+	ui.Column().Style(s.Gap(12)).Children(func() {
+		ui.Text(titleFn).Style(s.FontSize(design.TextHeading), s.FontWeight(600))
+		ui.Field(locales.ProxyProtocol(), func() {
+			ui.Segmented(p.kind, "SOCKS5", "HTTP").Key("proxyKind")
 		})
-		ui.Row(c).Gap(10).Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).Children(func() {
-				ui.Field(c, locales.Address(), func() {
-					c.Key("proxyAddress")
-					ui.TextInput(c, &p.address).Placeholder("127.0.0.1").AutoFocus().OnSubmit(a.saveProxy)
+		ui.Row().Style(s.Gap(10)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+				ui.Field(locales.Address(), func() {
+					ui.TextInput(p.address).Placeholder("127.0.0.1").OnSubmit(a.saveProxy).Key("proxyAddress").AutoFocus()
 				})
 			})
-			ui.Column(c).Width(90).Children(func() {
-				ui.Field(c, locales.Port(), func() {
-					c.Key("proxyPort")
-					ui.TextInput(c, &p.port).Placeholder("1080").OnSubmit(a.saveProxy)
+			ui.Column().Style(s.Width(90)).Children(func() {
+				ui.Field(locales.Port(), func() {
+					ui.TextInput(p.port).Placeholder("1080").OnSubmit(a.saveProxy).Key("proxyPort")
 				})
 			})
 		})
-		ui.Field(c, locales.Name(), func() {
-			c.Key("proxyName")
-			ui.TextInput(c, &p.name).Placeholder(locales.ProxyNamePlaceholder()).OnSubmit(a.saveProxy)
+		ui.Field(locales.Name(), func() {
+			ui.TextInput(p.name).Placeholder(locales.ProxyNamePlaceholder()).OnSubmit(a.saveProxy).Key("proxyName")
 		})
-		ui.Field(c, locales.ProxyUserOptional(), func() {
-			c.Key("proxyUser")
-			ui.TextInput(c, &p.user).OnSubmit(a.saveProxy)
+		ui.Field(locales.ProxyUserOptional(), func() {
+			ui.TextInput(p.user).OnSubmit(a.saveProxy).Key("proxyUser")
 		})
-		if strings.TrimSpace(p.user) != "" {
-			secretClearField(c, colors, "proxyPassword", "proxyPasswordClear", "代理密码", locales.Password(),
+		ui.Show(func() bool { return strings.TrimSpace(p.user.Get()) != "" }, func() {
+			secretClearField("proxyPassword", "proxyPasswordClear", "代理密码", locales.Password(),
 				"", locales.ProxyClearPasswordPending(), locales.ProxyPasswordUnchanged(),
 				locales.ProxyClearPassword(), locales.ProxyUndoClear(), "",
-				&p.password, &p.showPassword, &p.clearPassword, p.passwordSaved, a.saveProxy)
-		}
-		if p.err != "" {
-			ui.Text(c.Key("proxyError"), p.err).TextColor(t.Danger)
-		}
-		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-			ui.Button(c.Key("proxyBack"), locales.Back()).OnClick(a.closeProxyEdit)
-			ui.PrimaryButton(c.Key("proxySubmit"), submit).OnClick(a.saveProxy)
+				p.password, p.showPassword, p.clearPassword, p.passwordSaved.Get, a.saveProxy)
+		})
+		ui.Show(func() bool { return p.err.Get() != "" }, func() {
+			ui.Text(p.err).Key("proxyError").Style(s.TextColor(s.Palette.Danger))
+		})
+		ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+			ui.Button(locales.Back()).Key("proxyBack").OnClick(a.closeProxyEdit)
+			ui.PrimaryButton(submitFn).Key("proxySubmit").OnClick(a.saveProxy)
 		})
 	})
 }
 
-func (a *app) proxyDeleteDialog(c *ui.Context) {
-	confirmDeleteDialog(c, &a.proxyPanel.deleting,
+func (a *app) proxyDeleteDialog() {
+	confirmDeleteDialog(a.proxyPanel.deleting,
 		func(px hosts.Proxy) string { return locales.ProxyDeleteTitle(px.Name) },
 		func(px hosts.Proxy) string {
 			msg := locales.ProxyDeleteBody()

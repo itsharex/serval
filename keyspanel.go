@@ -15,6 +15,7 @@ import (
 	"serval/design"
 	"serval/locales"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -30,43 +31,101 @@ const maxKeyFile = 64 << 10
 
 // keyPanel 是“密钥”面板：管理保险库里的私钥。
 type keyPanel struct {
-	open, fresh bool
-	page        int
+	open *ui.Signal[bool]
+	page *ui.Signal[int]
 
 	// 添加页
-	generate       bool // false 导入已有私钥，true 生成新密钥
-	genIndex       int  // 生成类型：0 Ed25519，1 RSA 4096
-	name, pem      string
-	passphrase     string
-	showPassphrase bool
-	savePassphrase bool
-	busy           bool // 正在生成 RSA 密钥（需要一两秒）
-	err            string
+	genIndex       *ui.Signal[int] // 生成类型：0 Ed25519，1 RSA 4096
+	name           *ui.Signal[string]
+	pem            *ui.Signal[string]
+	passphrase     *ui.Signal[string]
+	showPassphrase *ui.Signal[bool]
+	savePassphrase *ui.Signal[bool]
+	busy           *ui.Signal[bool] // 正在生成 RSA 密钥（需要一两秒）
+	err            *ui.Signal[string]
 
 	// 详情页
-	detail     string // 正在查看的私钥 ID
-	rename     string
-	deleting   *keys.Key
-	addingMode int // Segmented 的选中项，和 generate 对应
+	detail     *ui.Signal[string] // 正在查看的私钥 ID
+	rename     *ui.Signal[string]
+	deleting   *ui.Signal[*keys.Key]
+	addingMode *ui.Signal[int] // Segmented 的选中项：0 导入已有私钥，1 生成新密钥
 	// fromHostForm 表示从主机表单行内发起导入，保存后自动选中并返回主机表单。
 	fromHostForm bool
 }
 
+func (p *keyPanel) init() {
+	if p.open != nil {
+		return
+	}
+	p.open = ui.NewSignal(false)
+	p.page = ui.NewSignal(keyList)
+	p.genIndex = ui.NewSignal(0)
+	p.name = ui.NewSignal("")
+	p.pem = ui.NewSignal("")
+	p.passphrase = ui.NewSignal("")
+	p.showPassphrase = ui.NewSignal(false)
+	p.savePassphrase = ui.NewSignal(true)
+	p.busy = ui.NewSignal(false)
+	p.err = ui.NewSignal("")
+	p.detail = ui.NewSignal("")
+	p.rename = ui.NewSignal("")
+	p.deleting = ui.NewSignalFunc[*keys.Key](nil, func(x, y *keys.Key) bool { return x == y })
+	p.addingMode = ui.NewSignal(0)
+}
+
+func (p *keyPanel) resetFields() {
+	p.init()
+	p.page.Set(keyList)
+	p.genIndex.Set(0)
+	p.name.Set("")
+	p.pem.Set("")
+	p.passphrase.Set("")
+	p.showPassphrase.Set(false)
+	p.savePassphrase.Set(true)
+	p.busy.Set(false)
+	p.err.Set("")
+	p.detail.Set("")
+	p.rename.Set("")
+	p.addingMode.Set(0)
+	p.fromHostForm = false
+}
+
+func (p *keyPanel) reset() {
+	p.resetFields()
+	p.open.Set(false)
+	p.deleting.Set(nil)
+}
+
+func (p *keyPanel) isGenerate() bool {
+	return p.addingMode != nil && p.addingMode.Peek() == 1
+}
+
 // openKeys 打开密钥面板。
 func (a *app) openKeys() {
-	a.keyPanel = keyPanel{open: true, fresh: true}
+	a.keyPanel.reset()
+	a.keyPanel.open.Set(true)
 }
 
 func (a *app) startAddKey() {
 	p := &a.keyPanel
-	p.page, p.err = keyAdd, ""
-	p.name, p.pem, p.passphrase, p.showPassphrase, p.savePassphrase, p.generate, p.addingMode, p.genIndex = "", "", "", false, true, false, 0, 0
+	p.page.Set(keyAdd)
+	p.err.Set("")
+	p.name.Set("")
+	p.pem.Set("")
+	p.passphrase.Set("")
+	p.showPassphrase.Set(false)
+	p.savePassphrase.Set(true)
+	p.addingMode.Set(0)
+	p.genIndex.Set(0)
 }
 
 func (a *app) showKey(id string) {
 	p := &a.keyPanel
 	k, _ := a.keyByID(id)
-	p.page, p.detail, p.rename, p.err = keyDetail, id, k.Name, ""
+	p.page.Set(keyDetail)
+	p.detail.Set(id)
+	p.rename.Set(k.Name)
+	p.err.Set("")
 }
 
 // pickKeyFile 弹出系统的文件选择框（默认在 ~/.ssh），把选中的私钥读进输入框。
@@ -91,19 +150,20 @@ func (a *app) pickKeyFile() {
 		}
 		a.post(func() {
 			p := &a.keyPanel
-			if !a.vaultOpen() || !p.open || p.page != keyAdd || p.generate {
+			if !a.vaultOpen() || !p.open.Peek() || p.page.Peek() != keyAdd || p.isGenerate() {
 				return
 			}
 			if err != nil {
-				p.err = err.Error()
+				p.err.Set(err.Error())
 				return
 			}
 			if path == "" {
 				return // 用户取消
 			}
-			p.pem, p.err = string(data), ""
-			if strings.TrimSpace(p.name) == "" {
-				p.name = strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+			p.pem.Set(string(data))
+			p.err.Set("")
+			if strings.TrimSpace(p.name.Peek()) == "" {
+				p.name.Set(strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)))
 			}
 		})
 	}()
@@ -140,25 +200,25 @@ func (a *app) defaultKeyName(base string) string {
 // submitAddKey 导入或生成私钥。私钥是秘密，保险库还没有主密码时先设置。
 func (a *app) submitAddKey() {
 	p := &a.keyPanel
-	name := strings.TrimSpace(p.name)
+	name := strings.TrimSpace(p.name.Peek())
 	if name != "" && a.keyNameTaken(name, "") {
-		p.err = locales.KeyNameTaken(name)
+		p.err.Set(locales.KeyNameTaken(name))
 		return
 	}
-	if !p.generate {
-		k, err := keys.Parse(name, []byte(p.pem), p.passphrase)
+	if !p.isGenerate() {
+		k, err := keys.Parse(name, []byte(p.pem.Peek()), p.passphrase.Peek())
 		switch {
 		case errors.Is(err, keys.ErrPassphraseNeeded):
-			p.err = locales.KeyPassphraseNeeded()
+			p.err.Set(locales.KeyPassphraseNeeded())
 			return
 		case err != nil:
-			p.err = err.Error()
+			p.err.Set(err.Error())
 			return
 		}
 		if k.Name == "" {
 			k.Name = a.defaultKeyName(strings.ToLower(k.Label()))
 		}
-		if !p.savePassphrase {
+		if !p.savePassphrase.Peek() {
 			k.Passphrase = "" // 不保存口令：连接时再询问
 		}
 		k.ID = vault.NewID()
@@ -166,24 +226,25 @@ func (a *app) submitAddKey() {
 		return
 	}
 
-	kind := []string{keys.Ed25519, keys.RSA4096}[p.genIndex]
+	kind := []string{keys.Ed25519, keys.RSA4096}[p.genIndex.Peek()]
 	if name == "" {
 		name = a.defaultKeyName(map[string]string{keys.Ed25519: "ed25519", keys.RSA4096: "rsa"}[kind])
 	}
-	passphrase := p.passphrase
+	passphrase := p.passphrase.Peek()
 	comment := a.keyComment()
 	// 先确保有主密码再生成，免得生成完了用户取消设置，白等一场。
 	a.requireProtection(func() {
-		a.keyPanel.busy, a.keyPanel.err = true, ""
+		a.keyPanel.busy.Set(true)
+		a.keyPanel.err.Set("")
 		go func() {
 			k, err := keys.Generate(kind, name, comment, passphrase)
 			a.post(func() {
-				a.keyPanel.busy = false
-				if !a.keyPanel.open || a.keyPanel.page != keyAdd {
+				a.keyPanel.busy.Set(false)
+				if !a.keyPanel.open.Peek() || a.keyPanel.page.Peek() != keyAdd {
 					return
 				}
 				if err != nil {
-					a.keyPanel.err = err.Error()
+					a.keyPanel.err.Set(err.Error())
 					return
 				}
 				k.ID = vault.NewID()
@@ -208,17 +269,17 @@ func (a *app) keyComment() string {
 
 func (a *app) storeNewKey(k keys.Key, generated bool) {
 	if err := a.apply(keyChange(k)); err != nil {
-		a.keyPanel.err = err.Error()
+		a.keyPanel.err.Set(err.Error())
 		return
 	}
 	a.toast(ui.Toast{Title: locales.KeyAdded(k.Name)})
-	if a.form.open {
-		a.form.keyName = k.Name
-		if a.form.auth == 1 {
-			a.form.auth = 0
+	if a.form.open.Peek() {
+		a.form.keyName.Set(k.Name)
+		if a.form.auth.Peek() == 1 {
+			a.form.auth.Set(0)
 		}
 		if a.keyPanel.fromHostForm {
-			a.keyPanel = keyPanel{}
+			a.keyPanel.reset()
 			return
 		}
 	}
@@ -226,7 +287,7 @@ func (a *app) storeNewKey(k keys.Key, generated bool) {
 		a.showKey(k.ID) // 新生成的钥匙要先把公钥放到服务器上，直接打开详情方便复制
 		return
 	}
-	a.keyPanel.page = keyList
+	a.keyPanel.page.Set(keyList)
 }
 
 // usedBy 返回选用了这把私钥的主机。
@@ -242,35 +303,36 @@ func (a *app) usedBy(id string) []hosts.Host {
 
 func (a *app) saveKeyDetail() {
 	p := &a.keyPanel
-	k, ok := a.keyByID(p.detail)
+	k, ok := a.keyByID(p.detail.Peek())
 	if !ok {
-		p.page = keyList
+		p.page.Set(keyList)
 		return
 	}
-	name := strings.TrimSpace(p.rename)
+	name := strings.TrimSpace(p.rename.Peek())
 	if name == "" {
-		p.err = locales.KeyNameRequired()
+		p.err.Set(locales.KeyNameRequired())
 		return
 	}
 	if a.keyNameTaken(name, k.ID) {
-		p.err = locales.KeyNameTakenShort(name)
+		p.err.Set(locales.KeyNameTakenShort(name))
 		return
 	}
 	if name != k.Name {
 		k.Name = name
 		if err := a.apply(keyChange(k)); err != nil {
-			p.err = err.Error()
+			p.err.Set(err.Error())
 			return
 		}
 	}
-	p.page, p.err = keyList, ""
+	p.page.Set(keyList)
+	p.err.Set("")
 }
 
 func (a *app) clearPassphrase(id string) {
 	if k, ok := a.keyByID(id); ok {
 		k.Passphrase = ""
 		if err := a.apply(keyChange(k)); err != nil {
-			a.keyPanel.err = err.Error()
+			a.keyPanel.err.Set(err.Error())
 		}
 	}
 }
@@ -286,60 +348,58 @@ func (a *app) deleteKey(k keys.Key) {
 		changes = append(changes, hostChange(h))
 	}
 	if err := a.apply(changes...); err != nil {
-		a.keyPanel.err = err.Error()
+		a.keyPanel.err.Set(err.Error())
 		return
 	}
-	a.keyPanel.page = keyList
+	a.keyPanel.page.Set(keyList)
 	a.toast(ui.Toast{Title: locales.KeyDeleted(k.Name)})
 }
 
-func (a *app) copyPublicKey(c *ui.Context, k keys.Key) {
+func (a *app) copyPublicKey(k keys.Key) {
+	c := ui.Current()
 	c.WriteClipboard(k.PublicKey)
 	a.toast(ui.Toast{ID: "copy", Title: locales.KeyCopied(k.Name)})
 }
 
 // keysDialog 是密钥面板。设置主密码的面板打开时让位，内容保留。
-func (a *app) keysDialog(c *ui.Context, colors design.Colors) {
+func (a *app) keysDialog() {
 	p := &a.keyPanel
-	if !p.open || a.setup.open {
-		return
-	}
-	sheet(c, colors, &p.open, &p.fresh, 520, 22, func() {
-		switch p.page {
-		case keyAdd:
-			a.keyAddPage(c, colors)
-		case keyDetail:
-			a.keyDetailPage(c, colors)
-		default:
-			a.keyListPage(c, colors)
-		}
+	a.sheet(p.open, 520, 22, p.resetFields, func() {
+		ui.DynamicOn(p.page.Get, func(page int) {
+			switch page {
+			case keyAdd:
+				a.keyAddPage()
+			case keyDetail:
+				a.keyDetailPage()
+			default:
+				a.keyListPage()
+			}
+		})
 	})
-	if !p.open {
-		a.keyPanel = keyPanel{} // 关闭时丢掉输入框里的私钥和口令
-	}
-	a.keyDeleteDialog(c)
+	a.keyDeleteDialog()
 }
 
-func (a *app) keyListPage(c *ui.Context, colors design.Colors) {
-	listSheet(c, listSheetConfig{
+func (a *app) keyListPage() {
+	p := &a.keyPanel
+	listSheet(listSheetConfig{
 		title:      locales.KeyTitle(),
 		addKey:     "keysAdd",
 		addLabel:   locales.AddPrivateKey(),
 		onAdd:      a.startAddKey,
-		empty:      len(a.keys) == 0,
+		empty:      func() bool { return len(a.keysSig.Get()) == 0 },
 		emptyTitle: locales.KeyEmptyTitle(),
 		emptyBody:  locales.KeyEmptyBody(),
 		scrollKey:  "keysListScroll",
 		maxHCap:    340,
 		renderRows: func() {
-			for _, k := range a.keys {
-				a.keyRow(c, colors, k)
-			}
+			ui.For(a.keysSig, func(k keys.Key) string { return k.ID }, func(k keys.Key) {
+				a.keyRow(k)
+			})
 		},
-		errText:    a.keyPanel.err,
+		errText:    p.err,
 		closeKey:   "keysClose",
 		closeLabel: locales.Done(),
-		onClose:    func() { a.keyPanel = keyPanel{} },
+		onClose:    p.reset,
 	})
 }
 
@@ -353,239 +413,273 @@ func (a *app) sshHosts() []hosts.Host {
 	return out
 }
 
-func (a *app) keyRow(c *ui.Context, colors design.Colors, k keys.Key) {
-	t := c.Theme()
+func (a *app) keyRow(k keys.Key) {
 	menu := func(m *ui.Menu) {
-		if m.Item(locales.KeyDetails()).Chosen() {
-			a.showKey(k.ID)
-		}
-		if m.Item(locales.CopyPublicKey()).Chosen() {
-			a.copyPublicKey(c, k)
-		}
+		styleGlassMenu(m)
+		m.Item(locales.KeyDetails()).OnClick(func() { a.showKey(k.ID) })
+		m.Item(locales.CopyPublicKey()).OnClick(func() { a.copyPublicKey(k) })
 		if k.PublicKey != "" {
 			if sshHosts := a.sshHosts(); len(sshHosts) > 0 {
 				m.Submenu("部署到主机", func(sub *ui.Menu) {
+					styleGlassMenu(sub)
 					for _, h := range sshHosts {
 						host := h
-						if sub.Item(host.Name).Chosen() {
-							a.deployKeyToHost(host, k)
-						}
+						sub.Item(host.Name).OnClick(func() { a.deployKeyToHost(host, k) })
 					}
 				})
 			}
 		}
 		m.Separator()
-		if m.Item(locales.Delete()).Danger().Chosen() {
-			a.keyPanel.deleting = &k
-		}
+		m.Item(locales.Delete()).Danger().OnClick(func() {
+			del := k
+			a.keyPanel.deleting.Set(&del)
+		})
 	}
-	line := ui.Row(c.Key("keyline:"+k.ID)).AlignItems(ui.Center).Gap(6).Padding(0, 4, 0, 0).Radius(design.RadiusRow).Transition(design.Hover)
-	if line.Hovered() {
-		line.Background(colors.Hover)
-	}
-	line.Children(func() {
-		row := ui.ButtonBase(c.Key("key:"+k.ID)).Label(k.Name).Tooltip(k.Name).Grow(1).MinWidth(0).Padding(8, 10).Gap(10).
-			Justify(ui.Start).AlignItems(ui.Center)
-		row.Children(func() {
-			ui.Icon(c, design.Icon("key-round")).FontSize(18).TextColor(t.TextMuted)
-			ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-				ui.Text(c, k.Name).FontWeight(500).SingleLine().Ellipsis("…")
-				sub := k.Label() + "  " + k.Fingerprint
-				if n := len(a.usedBy(k.ID)); n > 0 {
-					sub = locales.KeyHostsUsing(k.Label(), n)
-				}
-				ui.Text(c, sub).FontSize(design.TextSmall).TextColor(t.TextMuted).SingleLine().Ellipsis("…")
-			})
-		}).OnClick(func() { a.showKey(k.ID) })
-		row.PopoverMenu(menu, menuOptions(colors))
-		ui.Button(c.Key("keyCopy:"+k.ID), locales.CopyPublicKey()).OnClick(func() { a.copyPublicKey(c, k) })
-		more := ui.ButtonBase(c.Key("keyMore:"+k.ID)).Label(locales.MoreActions()).Size(26, 26).Radius(6).Shrink(0)
-		if more.Hovered() {
-			more.Background(colors.Hover)
-		}
-		more.Children(func() {
-			ui.Icon(c, design.Icon("ellipsis")).FontSize(14).TextColor(t.TextMuted)
-		}).PopoverMenuButton(menu, menuButtonOptions(colors))
+	ui.Row().Key("keyline:"+k.ID).Style(
+		s.Align(s.Center), s.Gap(6), s.Padding(0, 4, 0, 0), s.Radius(design.RadiusRow),
+		design.Hover, s.Hover(s.Background(design.ColorHover)),
+	).Children(func() {
+		ui.ButtonBase().Key("key:"+k.ID).Label(k.Name).Tooltip(k.Name).
+			Style(s.Grow(1), s.MinWidth(0), s.Padding(8, 10), s.Gap(10), s.Justify(s.Start), s.Align(s.Center)).
+			Children(func() {
+				ui.Icon(design.Icon("key-round")).Style(s.FontSize(18), s.TextColor(s.Palette.TextMuted))
+				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(1)).Children(func() {
+					ui.Text(k.Name).Style(s.FontWeight(500), s.SingleLine(true), s.Ellipsis("…"))
+					ui.Text(func() string {
+						_ = a.hostsSig.Get()
+						if n := len(a.usedBy(k.ID)); n > 0 {
+							return locales.KeyHostsUsing(k.Label(), n)
+						}
+						return k.Label() + "  " + k.Fingerprint
+					}).Style(s.FontSize(design.TextSmall), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…"))
+				})
+			}).OnClick(func() { a.showKey(k.ID) }).PopoverMenu(menu)
+		ui.Button(locales.CopyPublicKey()).Key("keyCopy:" + k.ID).OnClick(func() { a.copyPublicKey(k) })
+		ui.ButtonBase().Key("keyMore:"+k.ID).Label(locales.MoreActions()).Size(26, 26).
+			Style(s.Radius(6), s.NoShrink(true), design.Hover, s.Hover(s.Background(design.ColorHover))).
+			Children(func() {
+				ui.Icon(design.Icon("ellipsis")).Style(s.FontSize(14), s.TextColor(s.Palette.TextMuted))
+			}).PopoverMenuButton(menu, menuButtonOptions())
 	})
 }
 
-func (a *app) keyAddPage(c *ui.Context, colors design.Colors) {
-	t := c.Theme()
+func (a *app) keyAddPage() {
+	c := ui.Current()
 	p := &a.keyPanel
-	_, windowHeight := c.Size()
-	maxBodyH := max(min(windowHeight-200, 480), 120)
-	ui.Column(c).Gap(12).Children(func() {
-		ui.Text(c, locales.AddPrivateKey()).FontSize(design.TextHeading).FontWeight(600)
-		ui.Scroll(c.Key("keyAddScroll")).MaxHeight(maxBodyH).Children(func() {
-			ui.Column(c).Gap(12).Padding(0, 4, 0, 0).Children(func() {
-				c.Key("keyMode")
-				if ui.Segmented(c, &p.addingMode, locales.KeyImport(), locales.KeyGenerateOption()).Changed() {
-					p.err, p.passphrase, p.showPassphrase = "", "", false
-				}
-				p.generate = p.addingMode == 1
-				ui.Field(c, locales.Name(), func() {
-					c.Key("keyName")
-					placeholder := locales.KeyNameExample()
-					if !p.generate {
-						placeholder = locales.KeyNameFromFile()
-					}
-					ui.TextInput(c, &p.name).Placeholder(placeholder).AutoFocus().OnSubmit(func() {
-						if !p.busy {
-							a.submitAddKey()
-						}
+	size := c.Size()
+	maxBodyH := func() float32 {
+		return max(min(size.Get().Height-200, 480), 120)
+	}
+	isGen := func() bool { return p.addingMode.Get() == 1 }
+	submitAdd := func() {
+		if !p.busy.Peek() {
+			a.submitAddKey()
+		}
+	}
+	ui.Column().Style(s.Gap(12)).Children(func() {
+		ui.Text(locales.AddPrivateKey()).Style(s.FontSize(design.TextHeading), s.FontWeight(600))
+		ui.ScrollView().Key("keyAddScroll").Style(style.MaxHeight(maxBodyH)).Children(func() {
+			ui.Column().Style(s.Gap(12), s.Padding(0, 4, 0, 0)).Children(func() {
+				ui.Segmented(p.addingMode, locales.KeyImport(), locales.KeyGenerateOption()).
+					Key("keyMode").
+					OnChange(func() {
+						p.err.Set("")
+						p.passphrase.Set("")
+						p.showPassphrase.Set(false)
 					})
+				ui.Field(locales.Name(), func() {
+					ui.TextInput(p.name).
+						Placeholder(func() string {
+							if isGen() {
+								return locales.KeyNameExample()
+							}
+							return locales.KeyNameFromFile()
+						}).
+						OnSubmit(submitAdd).
+						Key("keyName").
+						AutoFocus()
 				})
-				if p.generate {
-					ui.Field(c, locales.KeyType(), func() {
-						c.Key("keyType")
-						ui.Segmented(c, &p.genIndex, "Ed25519", "RSA 4096")
-					}).Description(locales.KeyTypeHint())
-					ui.Field(c, locales.KeyPassphraseOptional(), func() {
-						passwordInput(c, colors, "keyPassphrase", "私钥口令", &p.passphrase, &p.showPassphrase, func(el ui.Element) {
-							el.OnSubmit(func() {
-								if !p.busy {
-									a.submitAddKey()
-								}
+				ui.Show(isGen,
+					func() {
+						ui.Field(locales.KeyType(), func() {
+							ui.Segmented(p.genIndex, "Ed25519", "RSA 4096").Key("keyType")
+						}).Description(locales.KeyTypeHint())
+						ui.Field(locales.KeyPassphraseOptional(), func() {
+							passwordInput("keyPassphrase", "私钥口令", p.passphrase, p.showPassphrase, func(ti *ui.TextInputElement) {
+								ti.OnSubmit(submitAdd)
 							})
-						})
-					}).Description(locales.KeyPassphraseHint())
-				} else {
-					ui.Field(c, locales.PrivateKey(), func() {
-						ui.Column(c).Gap(8).Children(func() {
-							ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-								ui.Button(c.Key("keyPick"), locales.KeyChooseFile()).OnClick(a.pickKeyFile)
-								ui.Text(c, locales.KeyPasteHint()).FontSize(design.TextSmall).TextColor(t.TextMuted)
+						}).Description(locales.KeyPassphraseHint())
+					},
+					func() {
+						ui.Field(locales.PrivateKey(), func() {
+							ui.Column().Style(s.Gap(8)).Children(func() {
+								ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+									ui.Button(locales.KeyChooseFile()).Key("keyPick").OnClick(a.pickKeyFile)
+									ui.Text(locales.KeyPasteHint()).Style(s.FontSize(design.TextSmall), s.TextColor(s.Palette.TextMuted))
+								})
+								ui.TextArea(p.pem).
+									Placeholder("-----BEGIN OPENSSH PRIVATE KEY-----").
+									Key("keyPem").
+									Style(s.Height(120), s.Font(design.FontTerminal), s.FontSize(design.TextSmall))
 							})
-							c.Key("keyPem")
-							ui.TextArea(c, &p.pem).Height(120).Font(design.FontTerminal).FontSize(design.TextSmall).
-								Placeholder("-----BEGIN OPENSSH PRIVATE KEY-----")
-						})
-					}).Description(locales.KeyPemHint())
-					if keys.Encrypted([]byte(strings.TrimSpace(p.pem) + "\n")) {
-						ui.Field(c, locales.Passphrase(), func() {
-							passwordInput(c, colors, "keyPassphrase", "私钥口令", &p.passphrase, &p.showPassphrase, func(el ui.Element) {
-								el.OnSubmit(func() {
-									if !p.busy {
-										a.submitAddKey()
-									}
+						}).Description(locales.KeyPemHint())
+						ui.Show(func() bool {
+							return keys.Encrypted([]byte(strings.TrimSpace(p.pem.Get()) + "\n"))
+						}, func() {
+							ui.Field(locales.Passphrase(), func() {
+								passwordInput("keyPassphrase", "私钥口令", p.passphrase, p.showPassphrase, func(ti *ui.TextInputElement) {
+									ti.OnSubmit(submitAdd)
 								})
 							})
+							ui.Checkbox(p.savePassphrase, locales.KeySavePassphrase()).Key("keySavePassphrase")
 						})
-						c.Key("keySavePassphrase")
-						ui.Checkbox(c, &p.savePassphrase, locales.KeySavePassphrase())
-					}
-				}
+					},
+				)
 			})
 		})
-		if p.err != "" {
-			ui.Text(c.Key("keyError"), p.err).TextColor(t.Danger)
-		}
-		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-			ui.Button(c.Key("keyBack"), locales.Back()).Disabled(p.busy).OnClick(func() {
+		ui.Show(func() bool { return p.err.Get() != "" }, func() {
+			ui.Text(p.err).Key("keyError").Style(s.TextColor(s.Palette.Danger))
+		})
+		ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+			ui.Button(locales.Back()).Key("keyBack").Disabled(p.busy).OnClick(func() {
 				if p.fromHostForm {
-					a.keyPanel = keyPanel{}
+					p.reset()
 					return
 				}
-				p.page, p.err, p.showPassphrase = keyList, "", false
+				p.page.Set(keyList)
+				p.err.Set("")
+				p.showPassphrase.Set(false)
 			})
-			label := locales.Add()
-			switch {
-			case p.busy:
-				label = locales.KeyGenerating()
-			case p.generate:
-				label = locales.KeyGenerate()
+			submitLabel := func() string {
+				switch {
+				case p.busy.Get():
+					return locales.KeyGenerating()
+				case isGen():
+					return locales.KeyGenerate()
+				default:
+					return locales.Add()
+				}
 			}
-			b := ui.PrimaryButton(c.Key("keySubmit"), label).Disabled(p.busy)
-			if b.Clicked() && !p.busy {
-				a.submitAddKey()
-			}
+			ui.PrimaryButton(submitLabel).Key("keySubmit").Disabled(p.busy).OnClick(submitAdd)
 		})
 	})
 }
 
-func (a *app) keyDetailPage(c *ui.Context, colors design.Colors) {
-	t := c.Theme()
+func (a *app) keyDetailPage() {
+	c := ui.Current()
 	p := &a.keyPanel
-	k, ok := a.keyByID(p.detail)
-	if !ok {
-		p.page = keyList
-		return
+	size := c.Size()
+	maxBodyH := func() float32 {
+		return max(min(size.Get().Height-220, 440), 120)
 	}
-	_, windowHeight := c.Size()
-	maxBodyH := max(min(windowHeight-220, 440), 120)
-	ui.Column(c).Gap(12).Children(func() {
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, design.Icon("key-round")).FontSize(20).TextColor(t.TextMuted)
-			ui.Text(c, k.Name).FontSize(design.TextHeading).FontWeight(600).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
-			ui.Text(c, k.Label()).FontSize(design.TextSmall).TextColor(t.TextMuted).Shrink(0)
-		})
-		ui.Scroll(c.Key("keyDetailScroll")).MaxHeight(maxBodyH).Children(func() {
-			ui.Column(c).Gap(12).Padding(0, 4, 0, 0).Children(func() {
-				ui.Field(c, locales.Name(), func() {
-					c.Key("keyRename")
-					ui.TextInput(c, &p.rename).OnSubmit(a.saveKeyDetail)
-				})
-				ui.Field(c, locales.KeyPublicKey(), func() {
-					ui.Column(c).Gap(8).Children(func() {
-						ui.Text(c.Key("keyPublic"), k.PublicKey).Font(design.FontTerminal).FontSize(design.TextSmall).
-							Padding(8, 10).Radius(design.RadiusRow).Background(colors.Chip).Selectable()
-						ui.Row(c).Gap(8).Children(func() {
-							ui.Button(c.Key("keyCopyDetail"), locales.CopyPublicKey()).OnClick(func() { a.copyPublicKey(c, k) })
-							if k.PublicKey != "" {
-								if sshHosts := a.sshHosts(); len(sshHosts) > 0 {
-									ui.Button(c.Key("keyDeployDetail"), "部署到主机").PopoverMenuButton(func(m *ui.Menu) {
-										for _, h := range sshHosts {
-											host := h
-											if m.Item(host.Name).Chosen() {
-												a.deployKeyToHost(host, k)
-											}
-										}
-									}, menuButtonOptions(colors))
-								}
-							}
-						})
-					})
-				}).Description(locales.KeyPublicKeyHint())
-				ui.Field(c, locales.KeyFingerprint(), func() {
-					ui.Text(c, k.Fingerprint).Font(design.FontTerminal).FontSize(design.TextSmall).Selectable()
-				})
-				if keys.Encrypted([]byte(k.PrivateKey)) {
-					ui.Field(c, locales.Passphrase(), func() {
-						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-							if k.Passphrase != "" {
-								ui.Text(c, locales.KeyPassphraseSaved()).Grow(1)
-								ui.Button(c.Key("keyClearPassphrase"), locales.Clear()).OnClick(func() { a.clearPassphrase(k.ID) })
-							} else {
-								ui.Text(c, locales.KeyPassphraseUnsaved()).TextColor(t.TextMuted)
-							}
-						})
-					})
-				}
-				if used := a.usedBy(k.ID); len(used) > 0 {
-					names := make([]string, len(used))
-					for i, h := range used {
-						names[i] = h.Name
-					}
-					ui.Field(c, locales.KeyUsedBy(), func() {
-						ui.Text(c, strings.Join(names, locales.NameSeparator()))
-					})
-				}
-			})
-		})
-		if p.err != "" {
-			ui.Text(c, p.err).TextColor(t.Danger)
+	ui.DynamicOn(p.detail.Get, func(id string) {
+		k, ok := a.keyByID(id)
+		if !ok {
+			return
 		}
-		ui.Row(c).Gap(8).Children(func() {
-			ui.Button(c.Key("keyDelete"), locales.KeyDelete()).OnClick(func() { p.deleting = &k })
-			ui.Box(c).Grow(1)
-			ui.Button(c.Key("keyBack"), locales.Back()).OnClick(func() { p.page, p.err = keyList, "" })
-			ui.PrimaryButton(c.Key("keySave"), locales.Save()).OnClick(a.saveKeyDetail)
+		currentKey := func() (keys.Key, bool) {
+			_ = a.keysSig.Get()
+			return a.keyByID(id)
+		}
+		ui.Column().Style(s.Gap(12)).Children(func() {
+			ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+				ui.Icon(design.Icon("key-round")).Style(s.FontSize(20), s.TextColor(s.Palette.TextMuted))
+				ui.Text(func() string {
+					if cur, ok := currentKey(); ok {
+						return cur.Name
+					}
+					return k.Name
+				}).Style(s.FontSize(design.TextHeading), s.FontWeight(600), s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.Ellipsis("…"))
+				ui.Text(k.Label()).Style(s.FontSize(design.TextSmall), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+			})
+			ui.ScrollView().Key("keyDetailScroll").Style(s.MaxHeight(maxBodyH)).Children(func() {
+				ui.Column().Style(s.Gap(12), s.Padding(0, 4, 0, 0)).Children(func() {
+					ui.Field(locales.Name(), func() {
+						ui.TextInput(p.rename).OnSubmit(a.saveKeyDetail).Key("keyRename")
+					})
+					ui.Field(locales.KeyPublicKey(), func() {
+						ui.Column().Style(s.Gap(8)).Children(func() {
+							ui.Text(k.PublicKey).Key("keyPublic").Style(s.Font(design.FontTerminal), s.FontSize(design.TextSmall), s.Padding(8, 10), s.Radius(design.RadiusRow), s.Background(design.ColorChip)).Selectable()
+							ui.Row().Style(s.Gap(8)).Children(func() {
+								ui.Button(locales.CopyPublicKey()).Key("keyCopyDetail").OnClick(func() { a.copyPublicKey(k) })
+								if k.PublicKey != "" {
+									ui.Show(func() bool {
+										_ = a.hostsSig.Get()
+										return len(a.sshHosts()) > 0
+									}, func() {
+										ui.Button("部署到主机").Key("keyDeployDetail").PopoverMenuButton(func(m *ui.Menu) {
+											styleGlassMenu(m)
+											for _, h := range a.sshHosts() {
+												host := h
+												m.Item(host.Name).OnClick(func() { a.deployKeyToHost(host, k) })
+											}
+										}, menuButtonOptions())
+									})
+								}
+							})
+						})
+					}).Description(locales.KeyPublicKeyHint())
+					ui.Field(locales.KeyFingerprint(), func() {
+						ui.Text(k.Fingerprint).Style(s.Font(design.FontTerminal), s.FontSize(design.TextSmall)).Selectable()
+					})
+					if keys.Encrypted([]byte(k.PrivateKey)) {
+						ui.Field(locales.Passphrase(), func() {
+							ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+								ui.Show(func() bool {
+									cur, ok := currentKey()
+									return ok && cur.Passphrase != ""
+								},
+									func() {
+										ui.Text(locales.KeyPassphraseSaved()).Style(s.Grow(1))
+										ui.Button(locales.Clear()).Key("keyClearPassphrase").OnClick(func() { a.clearPassphrase(id) })
+									},
+									func() {
+										ui.Text(locales.KeyPassphraseUnsaved()).Style(s.TextColor(s.Palette.TextMuted))
+									},
+								)
+							})
+						})
+					}
+					ui.Show(func() bool {
+						_ = a.hostsSig.Get()
+						return len(a.usedBy(id)) > 0
+					}, func() {
+						ui.Field(locales.KeyUsedBy(), func() {
+							ui.Text(func() string {
+								_ = a.hostsSig.Get()
+								used := a.usedBy(id)
+								names := make([]string, len(used))
+								for i, h := range used {
+									names[i] = h.Name
+								}
+								return strings.Join(names, locales.NameSeparator())
+							})
+						})
+					})
+				})
+			})
+			ui.Show(func() bool { return p.err.Get() != "" }, func() {
+				ui.Text(p.err).Style(s.TextColor(s.Palette.Danger))
+			})
+			ui.Row().Style(s.Gap(8)).Children(func() {
+				ui.Button(locales.KeyDelete()).Key("keyDelete").OnClick(func() {
+					if cur, ok := a.keyByID(id); ok {
+						p.deleting.Set(&cur)
+					}
+				})
+				ui.Box().Style(s.Grow(1))
+				ui.Button(locales.Back()).Key("keyBack").OnClick(func() {
+					p.page.Set(keyList)
+					p.err.Set("")
+				})
+				ui.PrimaryButton(locales.Save()).Key("keySave").OnClick(a.saveKeyDetail)
+			})
 		})
 	})
 }
 
-func (a *app) keyDeleteDialog(c *ui.Context) {
-	confirmDeleteDialog(c, &a.keyPanel.deleting,
+func (a *app) keyDeleteDialog() {
+	confirmDeleteDialog(a.keyPanel.deleting,
 		func(k keys.Key) string { return locales.KeyDeleteTitle(k.Name) },
 		func(k keys.Key) string {
 			msg := locales.KeyDeleteBody()

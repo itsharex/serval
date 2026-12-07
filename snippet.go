@@ -12,6 +12,7 @@ import (
 	"serval/design"
 	"serval/locales"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -118,45 +119,105 @@ func snippetPreview(body string, max int) string {
 
 // snippetPanel 是代码片段的管理面板，也暂存“填写变量”和“多行确认”这两步。
 type snippetPanel struct {
-	open, fresh bool
-	filter      string
-	editing     bool
-	id          string
-	name, body  string
-	err         string
-	deleting    *snippet
+	open     *ui.Signal[bool]
+	filter   *ui.Signal[string]
+	editing  *ui.Signal[bool]
+	id       *ui.Signal[string]
+	name     *ui.Signal[string]
+	body     *ui.Signal[string]
+	err      *ui.Signal[string]
+	deleting *ui.Signal[*snippet]
 
 	// filling 为真时面板改成填写变量。fillOnly 表示面板是为了填写才打开的，取消后关掉。
-	filling  bool
+	filling  *ui.Signal[bool]
 	fillOnly bool
-	vars     []string
-	values   []string
+	vars     *ui.Signal[[]string]
+	values   []*ui.Signal[string]
 	pending  string
 
 	// confirming 为真时弹出多行确认。确认可以发生在面板已经关上之后，所以和 open 分开。
-	confirming  bool
+	confirming  *ui.Signal[bool]
 	confirmBody string
 }
 
-func (a *app) openSnippets() { a.snippetPanel = snippetPanel{open: true, fresh: true} }
+func (p *snippetPanel) init() {
+	if p.open != nil {
+		return
+	}
+	p.open = ui.NewSignal(false)
+	p.filter = ui.NewSignal("")
+	p.editing = ui.NewSignal(false)
+	p.id = ui.NewSignal("")
+	p.name = ui.NewSignal("")
+	p.body = ui.NewSignal("")
+	p.err = ui.NewSignal("")
+	p.deleting = ui.NewSignalFunc[*snippet](nil, func(x, y *snippet) bool { return x == y })
+	p.filling = ui.NewSignal(false)
+	p.vars = ui.NewSignalFunc[[]string](nil, slices.Equal)
+	p.confirming = ui.NewSignal(false)
+}
+
+// resetDialogFields 清空弹窗自身的编辑和输入状态，但保留 confirming/confirmBody（可能刚点发送并关窗）。
+func (p *snippetPanel) resetDialogFields() {
+	p.init()
+	p.filter.Set("")
+	p.editing.Set(false)
+	p.id.Set("")
+	p.name.Set("")
+	p.body.Set("")
+	p.err.Set("")
+	p.filling.Set(false)
+	p.fillOnly = false
+	p.vars.Set(nil)
+	p.values = nil
+	p.pending = ""
+}
+
+func (p *snippetPanel) reset() {
+	p.resetDialogFields()
+	p.open.Set(false)
+	p.deleting.Set(nil)
+	p.confirming.Set(false)
+	p.confirmBody = ""
+}
+
+func (a *app) openSnippets() {
+	a.snippetPanel.resetDialogFields()
+	a.snippetPanel.open.Set(true)
+}
 
 func (a *app) startAddSnippet() {
 	p := &a.snippetPanel
-	p.editing, p.filling = true, false
-	p.id, p.name, p.body, p.err = "", "", "", ""
+	p.editing.Set(true)
+	p.filling.Set(false)
+	p.id.Set("")
+	p.name.Set("")
+	p.body.Set("")
+	p.err.Set("")
 }
 
 func (a *app) editSnippet(s snippet) {
 	p := &a.snippetPanel
-	p.editing, p.filling = true, false
-	p.id, p.name, p.body, p.err = s.ID, s.Name, s.Body, ""
+	p.editing.Set(true)
+	p.filling.Set(false)
+	p.id.Set(s.ID)
+	p.name.Set(s.Name)
+	p.body.Set(s.Body)
+	p.err.Set("")
 }
 
 func (a *app) closeSnippetEdit() {
 	p := &a.snippetPanel
-	p.editing, p.filling = false, false
-	p.id, p.name, p.body, p.err = "", "", "", ""
-	p.vars, p.values, p.pending, p.fillOnly = nil, nil, "", false
+	p.editing.Set(false)
+	p.filling.Set(false)
+	p.id.Set("")
+	p.name.Set("")
+	p.body.Set("")
+	p.err.Set("")
+	p.vars.Set(nil)
+	p.values = nil
+	p.pending = ""
+	p.fillOnly = false
 }
 
 func (a *app) sortedSnippets() []snippet {
@@ -184,31 +245,32 @@ func (a *app) snippetNameTaken(name, exceptID string) bool {
 // saveSnippet 校验并保存片段。正文里经常有口令或令牌，没法可靠区分，所以一律先要求保险库已加密。
 func (a *app) saveSnippet() {
 	p := &a.snippetPanel
-	name := strings.TrimSpace(p.name)
-	body := normalizeNewlines(p.body)
+	name := strings.TrimSpace(p.name.Peek())
+	body := normalizeNewlines(p.body.Peek())
 	if name == "" {
-		p.err = "请填写名称。"
+		p.err.Set("请填写名称。")
 		return
 	}
 	if strings.TrimSpace(body) == "" {
-		p.err = "请填写要发送的内容。"
+		p.err.Set("请填写要发送的内容。")
 		return
 	}
-	if a.snippetNameTaken(name, p.id) {
-		p.err = fmt.Sprintf("已经有一个叫 %s 的代码片段，请换一个名称。", name)
+	id := p.id.Peek()
+	if a.snippetNameTaken(name, id) {
+		p.err.Set(fmt.Sprintf("已经有一个叫 %s 的代码片段，请换一个名称。", name))
 		return
 	}
-	s := snippet{ID: p.id, Name: name, Body: body}
+	s := snippet{ID: id, Name: name, Body: body}
 	if s.ID == "" {
 		s.ID = vault.NewID()
-		p.id = s.ID // 设置主密码后重试时沿用同一个 ID
+		p.id.Set(s.ID) // 设置主密码后重试时沿用同一个 ID
 	}
 	if a.vault.State() == vault.Unprotected {
 		a.requireProtection(a.saveSnippet)
 		return
 	}
 	if err := a.apply(snippetChange(s)); err != nil {
-		p.err = err.Error()
+		p.err.Set(err.Error())
 		return
 	}
 	a.toast(ui.Toast{Title: "已保存片段 " + name})
@@ -217,10 +279,10 @@ func (a *app) saveSnippet() {
 
 func (a *app) deleteSnippet(s snippet) {
 	if err := a.apply(vault.Change{ID: s.ID, Delete: true}); err != nil {
-		a.snippetPanel.err = err.Error()
+		a.snippetPanel.err.Set(err.Error())
 		return
 	}
-	if a.snippetPanel.id == s.ID {
+	if a.snippetPanel.id.Peek() == s.ID {
 		a.closeSnippetEdit()
 	}
 	a.toast(ui.Toast{Title: "已删除片段 " + s.Name})
@@ -239,20 +301,18 @@ func (a *app) beginSend(body string) {
 		return
 	}
 	p := &a.snippetPanel
-	fillOnly := !p.open
-	p.open = true
-	if fillOnly {
-		p.fresh = true
-	}
-	p.filling = true
+	p.init()
+	fillOnly := !p.open.Peek()
 	p.fillOnly = fillOnly
-	p.vars = names
-	p.values = make([]string, len(names))
-	for i, name := range names {
-		p.values[i] = defaults[name]
-	}
 	p.pending = body
-	p.err = ""
+	p.err.Set("")
+	p.values = make([]*ui.Signal[string], len(names))
+	for i, name := range names {
+		p.values[i] = ui.NewSignal(defaults[name])
+	}
+	p.vars.Set(names)
+	p.filling.Set(true)
+	p.open.Set(true)
 }
 
 func (a *app) sendSnippet(s snippet) { a.beginSend(s.Body) }
@@ -260,29 +320,40 @@ func (a *app) sendSnippet(s snippet) { a.beginSend(s.Body) }
 func (a *app) cancelSnippetFill() {
 	p := &a.snippetPanel
 	fillOnly := p.fillOnly
-	p.filling, p.fillOnly = false, false
-	p.vars, p.values, p.pending, p.err = nil, nil, "", ""
+	p.filling.Set(false)
+	p.fillOnly = false
+	p.vars.Set(nil)
+	p.values = nil
+	p.pending = ""
+	p.err.Set("")
 	if fillOnly {
-		p.open = false
+		p.open.Set(false)
 	}
 }
 
 func (a *app) submitSnippetFill() {
 	p := &a.snippetPanel
-	values := make(map[string]string, len(p.vars))
-	for i, name := range p.vars {
-		values[name] = p.values[i]
+	vars := p.vars.Peek()
+	values := make(map[string]string, len(vars))
+	for i, name := range vars {
+		if i < len(p.values) && p.values[i] != nil {
+			values[name] = p.values[i].Peek()
+		}
 	}
 	body, err := expandSnippet(p.pending, values)
 	if err != nil {
-		p.err = err.Error()
+		p.err.Set(err.Error())
 		return
 	}
 	fillOnly := p.fillOnly
-	p.filling, p.fillOnly = false, false
-	p.vars, p.values, p.pending, p.err = nil, nil, "", ""
+	p.filling.Set(false)
+	p.fillOnly = false
+	p.vars.Set(nil)
+	p.values = nil
+	p.pending = ""
+	p.err.Set("")
 	if fillOnly {
-		p.open = false
+		p.open.Set(false)
 	}
 	a.confirmOrSend(body)
 }
@@ -290,8 +361,8 @@ func (a *app) submitSnippetFill() {
 // confirmOrSend 在多行时先确认。默认按钮是取消，避免回车就把一整段打进终端。
 func (a *app) confirmOrSend(body string) {
 	if snippetIsMultiline(body) {
-		a.snippetPanel.confirming = true
 		a.snippetPanel.confirmBody = body
+		a.snippetPanel.confirming.Set(true)
 		return
 	}
 	a.sendToFocused(body)
@@ -313,200 +384,247 @@ func (a *app) sendToFocused(body string) {
 	a.toast(ui.Toast{Title: "已发送到当前终端"})
 }
 
+const (
+	snippetPageList = iota
+	snippetPageEdit
+	snippetPageFill
+)
+
 // snippetsDialog 渲染片段面板、删除确认和多行确认。设置主密码时面板让位，正在编辑的内容保留。
-func (a *app) snippetsDialog(c *ui.Context, colors design.Colors) {
+func (a *app) snippetsDialog() {
 	p := &a.snippetPanel
-	if p.open && !a.setup.open {
-		sheet(c, colors, &p.open, &p.fresh, 520, 22, func() {
-			switch {
-			case p.filling:
-				a.snippetFillPage(c)
-			case p.editing:
-				a.snippetEditPage(c)
-			default:
-				a.snippetListPage(c, colors)
-			}
-		})
-		if !p.open {
-			// 关掉面板时丢掉正在编辑的正文。多行确认可能还开着，单独留下。
-			a.snippetPanel = snippetPanel{confirming: p.confirming, confirmBody: p.confirmBody}
+	pageFn := func() int {
+		switch {
+		case p.filling.Get():
+			return snippetPageFill
+		case p.editing.Get():
+			return snippetPageEdit
+		default:
+			return snippetPageList
 		}
 	}
-	a.snippetDeleteDialog(c)
-	a.snippetConfirmDialog(c)
+	a.sheet(p.open, 520, 22, p.resetDialogFields, func() {
+		ui.DynamicOn(pageFn, func(page int) {
+			switch page {
+			case snippetPageFill:
+				a.snippetFillPage()
+			case snippetPageEdit:
+				a.snippetEditPage()
+			default:
+				a.snippetListPage()
+			}
+		})
+	})
+	a.snippetDeleteDialog()
+	a.snippetConfirmDialog()
 }
 
-func (a *app) snippetListPage(c *ui.Context, colors design.Colors) {
-	t := c.Theme()
+func (a *app) snippetListPage() {
 	p := &a.snippetPanel
-	var filtered []snippet
-	var rowsFn func()
-	if len(a.snippets) > 0 {
-		q := strings.ToLower(strings.TrimSpace(p.filter))
+	filteredMemo := ui.NewMemoFunc(func() []snippet {
+		_ = a.snippetsSig.Get()
+		q := strings.ToLower(strings.TrimSpace(p.filter.Get()))
 		ordered := a.sortedSnippets()
-		filtered = ordered[:0]
+		if q == "" {
+			return ordered
+		}
+		filtered := make([]snippet, 0, len(ordered))
 		for _, s := range ordered {
-			if q == "" || strings.Contains(strings.ToLower(s.Name), q) || strings.Contains(strings.ToLower(s.Body), q) {
+			if strings.Contains(strings.ToLower(s.Name), q) || strings.Contains(strings.ToLower(s.Body), q) {
 				filtered = append(filtered, s)
 			}
 		}
-		if len(filtered) > 0 {
-			rowsFn = func() {
-				for _, s := range filtered {
-					a.snippetRow(c, colors, s)
-				}
-			}
-		}
-	}
-	listSheet(c, listSheetConfig{
+		return filtered
+	}, slices.Equal)
+
+	listSheet(listSheetConfig{
 		title:      "代码片段",
 		addKey:     "snippetAdd",
 		addLabel:   "新建片段",
 		onAdd:      a.startAddSnippet,
-		empty:      len(a.snippets) == 0,
+		empty:      func() bool { return len(a.snippetsSig.Get()) == 0 },
 		emptyTitle: "还没有代码片段",
 		emptyBody:  "把常用命令存下来，之后在命令面板里搜索，发到当前终端。",
 		topContent: func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				c.Key("snippetFilter")
-				ui.TextInput(c, &p.filter).Label(locales.SnippetSearchLabel()).Placeholder(locales.SnippetSearchPlaceholder()).Grow(1)
-				if p.filter != "" {
-					ui.Button(c.Key("snippetFilterClear"), locales.SnippetClearFilter()).Height(28).OnClick(func() { p.filter = "" })
-				}
+			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+				ui.TextInput(p.filter).Placeholder(locales.SnippetSearchPlaceholder()).
+					Key("snippetFilter").Label(locales.SnippetSearchLabel()).Style(style.Grow(1))
+				ui.Show(func() bool { return p.filter.Get() != "" }, func() {
+					ui.Button(locales.SnippetClearFilter()).Key("snippetFilterClear").Style(style.Height(28)).OnClick(func() {
+						p.filter.Set("")
+					})
+				})
 			})
-			if len(filtered) == 0 {
-				ui.Text(c, locales.SnippetNoMatches()).FontSize(design.TextSmall).TextColor(t.TextMuted).Padding(12, 4)
-			}
+			ui.Show(func() bool { return len(filteredMemo.Get()) == 0 }, func() {
+				ui.Text(locales.SnippetNoMatches()).Style(style.FontSize(design.TextSmall), style.TextColor(style.Palette.TextMuted), style.Padding(12, 4))
+			})
 		},
-		scrollKey:  "snippetsListScroll",
-		maxHCap:    340,
-		renderRows: rowsFn,
+		scrollKey: "snippetsListScroll",
+		maxHCap:   340,
+		renderRows: func() {
+			ui.For(filteredMemo, func(s snippet) string { return s.ID }, func(s snippet) {
+				a.snippetRow(s)
+			})
+		},
 		errText:    p.err,
 		closeKey:   "snippetClose",
 		closeLabel: "完成",
-		onClose:    func() { a.snippetPanel = snippetPanel{} },
+		onClose:    p.reset,
 	})
 }
 
-func (a *app) snippetRow(c *ui.Context, colors design.Colors, s snippet) {
-	t := c.Theme()
-	cur := a.current()
-	canSend := cur != nil && cur.focus != nil && cur.focus.term != nil && !cur.focus.ended
+func (a *app) snippetRow(s snippet) {
+	canSendFn := func() bool {
+		cur := a.activeTabMemo.Get()
+		if cur == nil {
+			return false
+		}
+		f := cur.focusSig.Get()
+		return f != nil && f.term != nil && !f.endedSig.Get()
+	}
 	menu := func(m *ui.Menu) {
-		if m.Item("编辑").Chosen() {
-			a.editSnippet(s)
-		}
-		if m.Item("发送到当前终端").Disabled(!canSend).Chosen() {
-			a.sendSnippet(s)
-		}
+		styleGlassMenu(m)
+		cur := a.current()
+		canSend := cur != nil && cur.focus != nil && cur.focus.term != nil && !cur.focus.ended
+		m.Item("编辑").OnClick(func() { a.editSnippet(s) })
+		m.Item("发送到当前终端").Disabled(!canSend).OnClick(func() { a.sendSnippet(s) })
 		m.Separator()
-		if m.Item("删除").Danger().Chosen() {
-			a.snippetPanel.deleting = &s
-		}
-	}
-	line := ui.Row(c.Key("snippetline:"+s.ID)).AlignItems(ui.Center).Gap(6).Padding(0, 4, 0, 0).Radius(design.RadiusRow).Transition(design.Hover)
-	if line.Hovered() {
-		line.Background(colors.Hover)
-	}
-	line.Children(func() {
-		row := ui.ButtonBase(c.Key("snippet:"+s.ID)).Label(s.Name).Grow(1).MinWidth(0).Padding(8, 10).Gap(10).
-			Justify(ui.Start).AlignItems(ui.Center)
-		row.Children(func() {
-			ui.Icon(c, design.Icon("code")).FontSize(16).TextColor(t.TextMuted).Shrink(0)
-			ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-				ui.Text(c, s.Name).FontWeight(500).SingleLine().Ellipsis("…")
-				if sub := snippetSubtitle(s.Body); sub != "" {
-					ui.Text(c, sub).FontSize(design.TextSmall).TextColor(t.TextMuted).SingleLine().Ellipsis("…")
-				}
-			})
-		}).OnClick(func() { a.editSnippet(s) })
-		row.PopoverMenu(menu, menuOptions(colors))
-		ui.Button(c.Key("snippetSendRow:"+s.ID), "执行").Label("发送片段 " + s.Name).
-			Tooltip("发送到当前终端").Disabled(!canSend).OnClick(func() { a.sendSnippet(s) })
-		more := ui.ButtonBase(c.Key("snippetMore:"+s.ID)).Label("片段更多 "+s.Name).Tooltip("更多操作").
-			Size(26, 26).Center().Radius(6).Shrink(0)
-		if more.Hovered() {
-			more.Background(colors.Hover)
-		}
-		more.Children(func() {
-			ui.Icon(c, design.Icon("ellipsis")).FontSize(14).TextColor(t.TextMuted)
-		}).PopoverMenuButton(menu, menuButtonOptions(colors))
-	})
-}
-
-func (a *app) snippetEditPage(c *ui.Context) {
-	t := c.Theme()
-	p := &a.snippetPanel
-	_, saved := a.snippetByID(p.id)
-	title := "新建片段"
-	if saved {
-		title = "编辑片段"
-	}
-	ui.Column(c).Gap(12).Children(func() {
-		ui.Text(c, title).FontSize(design.TextHeading).FontWeight(600)
-		ui.Field(c, "名称", func() {
-			c.Key("snippetName")
-			ui.TextInput(c, &p.name).Placeholder("例如 查看磁盘").AutoFocus().OnSubmit(a.saveSnippet)
+		m.Item("删除").Danger().OnClick(func() {
+			del := s
+			a.snippetPanel.deleting.Set(&del)
 		})
-		ui.Field(c, "内容", func() {
-			c.Key("snippetBody")
-			ui.TextArea(c, &p.body).Height(120).Font(design.FontTerminal).FontSize(design.TextSmall).
-				Placeholder("要发送的命令。变量可写成 {{name}} 或 {{name=默认值}}，发送时再确认。")
-		}).Description("变量名用英文字母、数字和下划线，支持 {{name=默认值}}。多行内容发送前会再确认一次。")
-		if p.err != "" {
-			ui.Text(c.Key("snippetError"), p.err).TextColor(t.Danger)
-		}
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			if saved {
-				ui.Button(c.Key("snippetDelete"), "删除片段").OnClick(func() {
-					s, ok := a.snippetByID(p.id)
-					if ok {
-						p.deleting = &s
+	}
+	ui.Row().Key("snippetline:"+s.ID).Style(
+		style.Align(style.Center), style.Gap(6), style.Padding(0, 4, 0, 0), style.Radius(design.RadiusRow),
+		design.Hover, style.Hover(style.Background(design.ColorHover)),
+	).Children(func() {
+		ui.ButtonBase().Key("snippet:"+s.ID).Label(s.Name).
+			Style(style.Grow(1), style.MinWidth(0), style.Padding(8, 10), style.Gap(10), style.Justify(style.Start), style.Align(style.Center)).
+			Children(func() {
+				ui.Icon(design.Icon("code")).Style(style.FontSize(16), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+					ui.Text(s.Name).Style(style.FontWeight(500), style.SingleLine(true), style.Ellipsis("…"))
+					if sub := snippetSubtitle(s.Body); sub != "" {
+						ui.Text(sub).Style(style.FontSize(design.TextSmall), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"))
 					}
 				})
-			}
-			ui.Spacer(c)
-			ui.Button(c.Key("snippetBack"), "返回").OnClick(a.closeSnippetEdit)
-			ui.Button(c.Key("snippetSend"), "发送到当前窗格").OnClick(func() { a.beginSend(p.body) })
-			ui.PrimaryButton(c.Key("snippetSave"), "保存片段").OnClick(a.saveSnippet)
+			}).OnClick(func() { a.editSnippet(s) }).PopoverMenu(menu)
+		ui.Button("执行").Key("snippetSendRow:" + s.ID).Label("发送片段 " + s.Name).
+			Tooltip("发送到当前终端").
+			Disabled(func() bool { return !canSendFn() }).
+			OnClick(func() { a.sendSnippet(s) })
+		ui.ButtonBase().Key("snippetMore:"+s.ID).Label("片段更多 "+s.Name).Tooltip("更多操作").
+			Size(26, 26).
+			Style(
+				style.Align(style.Center), style.Justify(style.Center), style.Radius(6), style.NoShrink(true),
+				design.Hover, style.Hover(style.Background(design.ColorHover)),
+			).
+			Children(func() {
+				ui.Icon(design.Icon("ellipsis")).Style(style.FontSize(14), style.TextColor(style.Palette.TextMuted))
+			}).PopoverMenuButton(menu, menuButtonOptions())
+	})
+}
+
+func (a *app) snippetEditPage() {
+	p := &a.snippetPanel
+	savedFn := func() bool {
+		id := p.id.Get()
+		_ = a.snippetsSig.Get()
+		_, saved := a.snippetByID(id)
+		return saved
+	}
+	titleFn := func() string {
+		if savedFn() {
+			return "编辑片段"
+		}
+		return "新建片段"
+	}
+	ui.Column().Style(style.Gap(12)).Children(func() {
+		ui.Text(titleFn).Style(style.FontSize(design.TextHeading), style.FontWeight(600))
+		ui.Field("名称", func() {
+			ui.TextInput(p.name).Placeholder("例如 查看磁盘").OnSubmit(a.saveSnippet).Key("snippetName").AutoFocus()
+		})
+		ui.Field("内容", func() {
+			ui.TextArea(p.body).
+				Placeholder("要发送的命令。变量可写成 {{name}} 或 {{name=默认值}}，发送时再确认。").
+				Key("snippetBody").
+				Style(style.Height(120), style.Font(design.FontTerminal), style.FontSize(design.TextSmall))
+		}).Description("变量名用英文字母、数字和下划线，支持 {{name=默认值}}。多行内容发送前会再确认一次。")
+		ui.Show(func() bool { return p.err.Get() != "" }, func() {
+			ui.Text(p.err).Key("snippetError").Style(style.TextColor(style.Palette.Danger))
+		})
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Show(savedFn, func() {
+				ui.Button("删除片段").Key("snippetDelete").OnClick(func() {
+					if s, ok := a.snippetByID(p.id.Peek()); ok {
+						p.deleting.Set(&s)
+					}
+				})
+			})
+			ui.Spacer()
+			ui.Button("返回").Key("snippetBack").OnClick(a.closeSnippetEdit)
+			ui.Button("发送到当前窗格").Key("snippetSend").OnClick(func() { a.beginSend(p.body.Peek()) })
+			ui.PrimaryButton("保存片段").Key("snippetSave").OnClick(a.saveSnippet)
 		})
 	})
 }
 
-func (a *app) snippetFillPage(c *ui.Context) {
-	t := c.Theme()
+type snippetVarItem struct {
+	name  string
+	index int
+	value *ui.Signal[string]
+}
+
+func (a *app) snippetFillPage() {
+	c := ui.Current()
 	p := &a.snippetPanel
-	_, windowHeight := c.Size()
-	maxBodyH := max(min(windowHeight-240, 380), 120)
-	ui.Column(c).Gap(12).Children(func() {
-		ui.Text(c, "填写变量").FontSize(design.TextHeading).FontWeight(600)
-		ui.Text(c, "填好后发到当前终端。这些值只用于这一次发送，不会保存。").
-			FontSize(design.TextSmall).TextColor(t.TextMuted)
-		ui.Scroll(c.Key("snippetFillScroll")).MaxHeight(maxBodyH).Children(func() {
-			ui.Column(c).Gap(10).Padding(0, 4, 0, 0).Children(func() {
-				for i := range p.vars {
-					ui.Field(c, p.vars[i], func() {
-						c.Key("snippetVar:" + p.vars[i])
-						input := ui.TextInput(c, &p.values[i]).OnSubmit(a.submitSnippetFill)
-						if i == 0 {
-							input.AutoFocus()
+	size := c.Size()
+	maxBodyH := func() float32 {
+		return max(min(size.Get().Height-240, 380), 120)
+	}
+	varItemsFn := func() []snippetVarItem {
+		vars := p.vars.Get()
+		items := make([]snippetVarItem, 0, len(vars))
+		for i, name := range vars {
+			var val *ui.Signal[string]
+			if i < len(p.values) {
+				val = p.values[i]
+			}
+			if val == nil {
+				val = ui.NewSignal("")
+			}
+			items = append(items, snippetVarItem{name: name, index: i, value: val})
+		}
+		return items
+	}
+	ui.Column().Style(style.Gap(12)).Children(func() {
+		ui.Text("填写变量").Style(style.FontSize(design.TextHeading), style.FontWeight(600))
+		ui.Text("填好后发到当前终端。这些值只用于这一次发送，不会保存。").
+			Style(style.FontSize(design.TextSmall), style.TextColor(style.Palette.TextMuted))
+		ui.ScrollView().Key("snippetFillScroll").Style(style.MaxHeight(maxBodyH)).Children(func() {
+			ui.Column().Style(style.Gap(10), style.Padding(0, 4, 0, 0)).Children(func() {
+				ui.For(varItemsFn, func(it snippetVarItem) string { return it.name }, func(it snippetVarItem) {
+					ui.Field(it.name, func() {
+						el := ui.TextInput(it.value).OnSubmit(a.submitSnippetFill).Key("snippetVar:" + it.name)
+						if it.index == 0 {
+							el.AutoFocus()
 						}
 					})
-				}
+				})
 			})
 		})
-		if p.err != "" {
-			ui.Text(c.Key("snippetError"), p.err).TextColor(t.Danger)
-		}
-		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-			ui.Button(c.Key("snippetFillBack"), "返回").OnClick(a.cancelSnippetFill)
-			ui.PrimaryButton(c.Key("snippetFillSubmit"), "填好并发送").OnClick(a.submitSnippetFill)
+		ui.Show(func() bool { return p.err.Get() != "" }, func() {
+			ui.Text(p.err).Key("snippetError").Style(style.TextColor(style.Palette.Danger))
+		})
+		ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
+			ui.Button("返回").Key("snippetFillBack").OnClick(a.cancelSnippetFill)
+			ui.PrimaryButton("填好并发送").Key("snippetFillSubmit").OnClick(a.submitSnippetFill)
 		})
 	})
 }
 
-func (a *app) snippetDeleteDialog(c *ui.Context) {
-	confirmDeleteDialog(c, &a.snippetPanel.deleting,
+func (a *app) snippetDeleteDialog() {
+	confirmDeleteDialog(a.snippetPanel.deleting,
 		func(s snippet) string { return "删除片段 " + s.Name + "？" },
 		func(snippet) string { return "删除后无法恢复。其他设备同步后也会删掉。" },
 		"删除", "取消",
@@ -514,22 +632,43 @@ func (a *app) snippetDeleteDialog(c *ui.Context) {
 	)
 }
 
-func (a *app) snippetConfirmDialog(c *ui.Context) {
+func (a *app) snippetConfirmDialog() {
 	p := &a.snippetPanel
-	if !p.confirming {
-		return
-	}
-	body := p.confirmBody
-	open := true
-	message := fmt.Sprintf("将把 %d 行输入到当前终端，就像亲手键入。\n\n%s",
-		snippetLineCount(body), snippetPreview(body, 400))
-	// 最后一个按钮是默认按钮，放“取消”，避免按回车就把多行命令打进终端。
-	choice := ui.AlertDialog(c, &open, "发送多行内容？", message, "发送", "取消")
-	if choice == -1 && open {
-		return
-	}
-	p.confirming, p.confirmBody = false, ""
-	if choice == 0 {
-		a.sendToFocused(body)
-	}
+	ui.DynamicOn(p.confirming.Get, func(show bool) {
+		if !show {
+			return
+		}
+		body := p.confirmBody
+		open := ui.NewSignal(true)
+		handled := false
+		dismiss := func() {
+			if handled {
+				return
+			}
+			handled = true
+			p.confirming.Set(false)
+			p.confirmBody = ""
+		}
+		ui.Watch(open.Get, func(cur, prev bool) {
+			if prev && !cur {
+				dismiss()
+			}
+		})
+		message := fmt.Sprintf("将把 %d 行输入到当前终端，就像亲手键入。\n\n%s",
+			snippetLineCount(body), snippetPreview(body, 400))
+		// 最后一个按钮是默认按钮，放“取消”，避免按回车就把多行命令打进终端。
+		ui.AlertDialog(open, "发送多行内容？", message,
+			ui.AlertButton{
+				Label: "发送",
+				OnClick: func() {
+					dismiss()
+					a.sendToFocused(body)
+				},
+			},
+			ui.AlertButton{
+				Label:   "取消",
+				OnClick: dismiss,
+			},
+		)
+	})
 }

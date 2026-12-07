@@ -18,6 +18,7 @@ import (
 	"serval/design"
 	"serval/locales"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -275,6 +276,7 @@ type zmodemTransfer struct {
 	lastTime   time.Time
 	cancel     context.CancelFunc
 	app        *app
+	pane       *pane
 	lastWake   atomic.Int64
 }
 
@@ -298,7 +300,13 @@ func (tr *zmodemTransfer) progress(info zmodem.FileInfo, done int64) {
 	}
 	tr.speedMu.Unlock()
 	tr.done.Store(done)
-	tr.app.wakeUI(&tr.lastWake, 100*time.Millisecond)
+	if tr.app != nil {
+		tr.app.wakeUI(&tr.lastWake, 100*time.Millisecond, func() {
+			if tr.pane != nil && tr.pane.zmodemRev != nil {
+				tr.pane.zmodemRev.Update(func(n int) int { return n + 1 })
+			}
+		})
+	}
 }
 
 // errZmodemDeclined 表示用户在选择框里取消了。
@@ -360,9 +368,9 @@ func (a *app) startZmodemUpload(t *tab, p *pane, z *zmodemConn, s *zmodemSession
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	tr := &zmodemTransfer{kind: zmodem.Upload, cancel: cancel, app: a}
+	tr := &zmodemTransfer{kind: zmodem.Upload, cancel: cancel, app: a, pane: p}
 	tr.filesTotal.Store(int64(len(files)))
-	p.zmodem = tr
+	p.setZmodem(tr)
 	z.setCancel(s, cancel)
 	var skipped []string
 	var skippedMu sync.Mutex
@@ -380,7 +388,7 @@ func (a *app) startZmodemUpload(t *tab, p *pane, z *zmodemConn, s *zmodemSession
 		z.finish(s, leftover)
 		a.post(func() {
 			if p.zmodem == tr {
-				p.zmodem = nil
+				p.setZmodem(nil)
 			}
 			if !slices.Contains(a.tabs, t) {
 				return // 标签已经关了，连接随之断开，不用再提示结果
@@ -394,8 +402,8 @@ func (a *app) startZmodemUpload(t *tab, p *pane, z *zmodemConn, s *zmodemSession
 
 func (a *app) startZmodemDownload(t *tab, p *pane, z *zmodemConn, s *zmodemSession) {
 	ctx, cancel := context.WithCancel(context.Background())
-	tr := &zmodemTransfer{kind: zmodem.Download, cancel: cancel, app: a}
-	p.zmodem = tr
+	tr := &zmodemTransfer{kind: zmodem.Download, cancel: cancel, app: a, pane: p}
+	p.setZmodem(tr)
 	z.setCancel(s, cancel)
 	var (
 		dir   string
@@ -429,7 +437,7 @@ func (a *app) startZmodemDownload(t *tab, p *pane, z *zmodemConn, s *zmodemSessi
 		z.finish(s, leftover)
 		a.post(func() {
 			if p.zmodem == tr {
-				p.zmodem = nil
+				p.setZmodem(nil)
 			}
 			if !slices.Contains(a.tabs, t) {
 				return // 标签已经关了，连接随之断开，不用再提示结果
@@ -567,65 +575,100 @@ func (s *localSink) Abort() {
 
 // zmodemBar 是窗格里 rz/sz 传输的进度条：传的是哪个文件、传了多少，可以取消。
 // 传输期间终端不接受键盘输入，这一行也说明了原因和 Ctrl+C 取消。
-func (a *app) zmodemBar(c *ui.Context, colors design.Colors, p *pane) {
-	tr := p.zmodem
-	theme := c.Theme()
-	verb, icon := locales.ZmUploading(), "arrow-up"
-	if tr.kind == zmodem.Download {
-		verb, icon = locales.ZmReceiving(), "arrow-down"
-	}
-	name := ""
-	if n := tr.name.Load(); n != nil {
-		name = *n
-	}
-	displayName := name
-	if displayName == "" {
-		if tr.kind == zmodem.Download {
-			displayName = "等待接收文件…"
-		} else {
-			displayName = "等待对端响应…"
+func (a *app) zmodemBar(p *pane) {
+	ui.DynamicOn(p.zmodemSig.Get, func(tr *zmodemTransfer) {
+		if tr == nil {
+			return
 		}
-	}
-	done, total := tr.done.Load(), tr.total.Load()
-	frac := float32(0)
-	if total > 0 {
-		frac = min(float32(done)/float32(total), 1)
-	}
-	ui.Column(c.Key("zmodemBar")).Shrink(0).BorderWidth(0, 0, 1, 0).BorderColor(colors.Hairline).Background(colors.Hover).Children(func() {
-		ui.Row(c).Height(32).Padding(0, 12).Gap(8).AlignItems(ui.Center).FontSize(design.TextSmall).Children(func() {
-			ui.Icon(c, design.Icon(icon)).FontSize(13).TextColor(theme.Accent)
-			ui.Text(c, verb).NoWrap().Shrink(0)
-			nameEl := ui.Text(c, displayName).FontWeight(600).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
-			if name != "" {
-				nameEl.Tooltip(name)
-			} else {
-				nameEl.TextColor(theme.TextMuted)
+		verb, icon := locales.ZmUploading(), "arrow-up"
+		if tr.kind == zmodem.Download {
+			verb, icon = locales.ZmReceiving(), "arrow-down"
+		}
+		readName := func() string {
+			_ = p.zmodemRev.Get()
+			if n := tr.name.Load(); n != nil {
+				return *n
 			}
+			return ""
+		}
+		displayName := func() string {
+			if n := readName(); n != "" {
+				return n
+			}
+			if tr.kind == zmodem.Download {
+				return "等待接收文件…"
+			}
+			return "等待对端响应…"
+		}
+		hasFiles := func() bool {
+			_ = p.zmodemRev.Get()
 			filesDone, filesTotal := tr.filesDone.Load(), tr.filesTotal.Load()
-			if filesDone > 0 && (filesTotal > 1 || (filesTotal == 0 && filesDone > 1)) {
-				countLabel := fmt.Sprintf("(#%d)", filesDone)
-				if filesTotal > 1 {
-					countLabel = fmt.Sprintf("(%d/%d)", filesDone, filesTotal)
-				}
-				ui.Text(c, countLabel).TextColor(colors.TextFaint).FontFeatures("tnum").NoWrap().Shrink(0)
+			return filesDone > 0 && (filesTotal > 1 || (filesTotal == 0 && filesDone > 1))
+		}
+		filesLabel := func() string {
+			_ = p.zmodemRev.Get()
+			filesDone, filesTotal := tr.filesDone.Load(), tr.filesTotal.Load()
+			if filesTotal > 1 {
+				return fmt.Sprintf("(%d/%d)", filesDone, filesTotal)
 			}
-			ui.Box(c).Grow(1)
+			return fmt.Sprintf("(#%d)", filesDone)
+		}
+		hasTotal := func() bool {
+			_ = p.zmodemRev.Get()
+			return tr.total.Load() > 0
+		}
+		progressText := func() string {
+			_ = p.zmodemRev.Get()
+			done, total := tr.done.Load(), tr.total.Load()
+			text := fmt.Sprintf("%s / %s", formatSize(done), formatSize(total))
+			if sp := tr.speed.Load(); sp > 0 {
+				text += " · " + formatSize(sp) + "/s"
+			}
+			return text
+		}
+		barWidth := func() style.Length {
+			_ = p.zmodemRev.Get()
+			done, total := tr.done.Load(), tr.total.Load()
+			var frac float32
 			if total > 0 {
-				progressText := fmt.Sprintf("%s / %s", formatSize(done), formatSize(total))
-				if sp := tr.speed.Load(); sp > 0 {
-					progressText += " · " + formatSize(sp) + "/s"
-				}
-				ui.Text(c, progressText).
-					TextColor(colors.TextFaint).FontFeatures("tnum").NoWrap().Shrink(0)
+				frac = min(float32(done)/float32(total), 1)
 			}
-			ui.Text(c, locales.ZmCancelHint()).TextColor(colors.TextFaint).FontSize(design.TextSmall - 1).
-				SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
-			ui.ButtonBase(c.Key("cancelZmodem")).Label(locales.ZmCancelTransfer()).Shrink(0).Tooltip(locales.ZmCancelHint()).Children(func() {
-				ui.Text(c, locales.Cancel()).TextColor(theme.Accent).FontWeight(600).NoWrap()
-			}).OnClick(tr.cancel)
-		})
-		ui.Box(c).Height(2).Draw(func(painter *ui.Painter, r ui.Rect) {
-			painter.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * frac, H: r.H}, theme.Accent, 0)
+			return style.Percent(frac * 100)
+		}
+
+		ui.Column().Key("zmodemBar").Style(
+			style.NoShrink(true),
+			style.BorderColor(design.ColorHairline),
+			style.Background(design.ColorHover),
+			style.BorderWidth(0, 0, 1, 0),
+		).Children(func() {
+			ui.Row().Style(style.Height(32), style.Padding(0, 12), style.Gap(8), style.Align(style.Center), style.FontSize(design.TextSmall)).Children(func() {
+				ui.Icon(design.Icon(icon)).Style(style.FontSize(13), style.TextColor(style.Palette.Accent))
+				ui.Text(verb).Style(style.NoWrap(true), style.NoShrink(true))
+				ui.Text(displayName).Tooltip(readName).Style(
+					style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0), style.Shrink(1),
+					style.TextColor(func() style.Color {
+						if readName() == "" {
+							return style.Palette.TextMuted
+						}
+						return style.Palette.Text
+					}),
+				)
+				ui.Show(hasFiles, func() {
+					ui.Text(filesLabel).Style(style.TextColor(design.ColorTextFaint), style.FontFeatures("tnum"), style.NoWrap(true), style.NoShrink(true))
+				})
+				ui.Box().Style(style.Grow(1))
+				ui.Show(hasTotal, func() {
+					ui.Text(progressText).Style(style.TextColor(design.ColorTextFaint), style.FontFeatures("tnum"), style.NoWrap(true), style.NoShrink(true))
+				})
+				ui.Text(locales.ZmCancelHint()).Style(style.TextColor(design.ColorTextFaint), style.FontSize(design.TextSmall-1), style.SingleLine(true), style.Ellipsis("…"), style.MinWidth(0), style.Shrink(1))
+				ui.ButtonBase().Key("cancelZmodem").Label(locales.ZmCancelTransfer()).Style(style.NoShrink(true)).Tooltip(locales.ZmCancelHint()).Children(func() {
+					ui.Text(locales.Cancel()).Style(style.TextColor(style.Palette.Accent), style.FontWeight(600), style.NoWrap(true))
+				}).OnClick(tr.cancel)
+			})
+			ui.Box().Style(style.Height(2)).Children(func() {
+				ui.Box().Style(style.Height(style.Fill), style.Width(barWidth), style.Background(style.Palette.Accent))
+			})
 		})
 	})
 }

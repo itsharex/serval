@@ -7,6 +7,7 @@ import (
 
 	"serval/design"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -30,34 +31,33 @@ func mygoEngineVersion() string {
 }
 
 // settingsAboutSection 在设置面板的“关于”标签页渲染署名、项目信息与更新检查。
-func (a *app) settingsAboutSection(c *ui.Context, colors design.Colors) {
-	t := c.Theme()
-	ui.Column(c).Gap(14).Children(func() {
+func (a *app) settingsAboutSection() {
+	c := ui.Current()
+	ui.Column().Style(s.Gap(14)).Children(func() {
 		// 品牌图标、版本号与简介
-		ui.Row(c).Gap(14).AlignItems(ui.Center).Children(func() {
-			design.BrandView(c, 48).Shadow(0, 8, 20, -6, colors.CardShadow)
-			ui.Column(c).Gap(4).Grow(1).MinWidth(0).Children(func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "Serval").FontSize(design.TextDisplay - 6).FontWeight(700)
-					ui.Box(c).Padding(2, 8).Radius(design.RadiusChip).Background(t.Accent.Alpha(0.14)).Children(func() {
-						ui.Text(c, "v"+appVersion).FontSize(design.TextSmall).FontWeight(600).TextColor(t.Accent)
+		ui.Row().Style(s.Gap(14), s.Align(s.Center)).Children(func() {
+			design.BrandView(48).Style(s.Shadow(s.BoxShadow{X: 0, Y: 8, Blur: 20, Spread: -6, Color: design.ColorCardShadow}))
+			ui.Column().Style(s.Gap(4), s.Grow(1), s.MinWidth(0)).Children(func() {
+				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Text("Serval").Style(s.FontSize(design.TextDisplay-6), s.FontWeight(700))
+					ui.Box().Style(s.Padding(2, 8), s.Radius(design.RadiusChip), s.Background(s.Palette.Accent.Alpha(0.14))).Children(func() {
+						ui.Text("v"+appVersion).Style(s.FontSize(design.TextSmall), s.FontWeight(600), s.TextColor(s.Palette.Accent))
 					})
 				})
-				ui.Text(c, "原生 GPU 渲染的轻量级跨平台 SSH 客户端，所有用户凭据均经端到端加密保护。").
-					FontSize(design.TextSmall).TextColor(t.TextMuted)
+				ui.Text("原生 GPU 渲染的轻量级跨平台 SSH 客户端，所有用户凭据均经端到端加密保护。").
+					Style(s.FontSize(design.TextSmall), s.TextColor(s.Palette.TextMuted))
 			})
 		})
 
 		// 署名与项目信息卡片
-		ui.Column(c).Radius(design.RadiusCard).Background(colors.Hover).Border(1, colors.CardBorder).Children(func() {
-			aboutInfoRow(c, colors, "作者", true, func() {
-				ui.Text(c, appAuthor).FontSize(design.TextBody).FontWeight(600).TextColor(t.Text)
+		ui.Column().Style(s.Radius(design.RadiusCard), s.Background(design.ColorHover), s.BorderWidth(1), s.BorderColor(design.ColorCardBorder)).Children(func() {
+			aboutInfoRow("作者", true, func() {
+				ui.Text(appAuthor).Style(s.FontSize(design.TextBody), s.FontWeight(600), s.TextColor(s.Palette.Text))
 			})
-			aboutInfoRow(c, colors, "GitHub 仓库", true, func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
-					ui.Text(c, appRepoURL).FontSize(design.TextSmall).TextColor(t.Accent).
-						SingleLine().Ellipsis("…").Grow(1).MinWidth(0).Tooltip(appRepoURL)
-					ui.Button(c.Key("aboutOpenGitHub"), "访问 GitHub").Height(26).Padding(0, 8).OnClick(func() {
+			aboutInfoRow("GitHub 仓库", true, func() {
+				ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+					ui.Text(appRepoURL).Style(s.FontSize(design.TextSmall), s.TextColor(s.Palette.Accent), s.SingleLine(true), s.Ellipsis("…"), s.Grow(1), s.MinWidth(0)).Tooltip(appRepoURL)
+					ui.Button("访问 GitHub").Key("aboutOpenGitHub").Style(s.Height(26), s.Padding(0, 8)).OnClick(func() {
 						if a.openURL == nil || a.openURL(appRepoURL) != nil {
 							c.WriteClipboard(appRepoURL)
 							a.toast(ui.Toast{Title: "无法打开浏览器，已复制仓库链接"})
@@ -65,74 +65,83 @@ func (a *app) settingsAboutSection(c *ui.Context, colors design.Colors) {
 					})
 				})
 			})
-			aboutInfoRow(c, colors, "开源协议", true, func() {
-				ui.Text(c, appLicense).FontSize(design.TextBody).TextColor(t.Text)
+			aboutInfoRow("开源协议", true, func() {
+				ui.Text(appLicense).Style(s.FontSize(design.TextBody), s.TextColor(s.Palette.Text))
 			})
-			aboutInfoRow(c, colors, "界面引擎", false, func() {
-				ui.Text(c, mygoEngineVersion()).FontSize(design.TextBody).TextColor(t.Text)
+			aboutInfoRow("界面引擎", false, func() {
+				ui.Text(mygoEngineVersion()).Style(s.FontSize(design.TextBody), s.TextColor(s.Palette.Text))
 			})
 		})
 
 		// 更新检查与自动检查设置
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			checkBtnText := "检查更新"
-			if a.update.checking {
-				checkBtnText = "正在检查…"
-			}
-			ui.Button(c.Key("settingsCheckUpdate"), checkBtnText).Disabled(a.update.checking || a.update.installing).OnClick(func() {
+		ui.Row().Style(s.Gap(10), s.Align(s.Center)).Children(func() {
+			ui.Button(func() string {
+				if a.update.checking.Get() {
+					return "正在检查…"
+				}
+				return "检查更新"
+			}).Key("settingsCheckUpdate").Disabled(func() bool {
+				return a.update.checking.Get() || a.update.installing.Get()
+			}).OnClick(func() {
 				a.checkForUpdates(true)
 			})
-			if a.update.installed {
-				ui.PrimaryButton(c.Key("settingsRestartUpdate"), "重启以应用更新").OnClick(func() {
-					a.update.sheetOpen = true
-					a.update.sheetFresh = true
-				})
-			} else if a.update.installing {
-				ui.Button(c.Key("settingsInstallingUpdate"), "正在下载更新…").OnClick(func() {
-					a.update.sheetOpen = true
-					a.update.sheetFresh = true
-				})
-			} else if a.update.state == updateAvailable && a.update.latest != nil {
-				ui.Button(c.Key("settingsViewUpdate"), fmt.Sprintf("发现新版本 v%s", strings.TrimPrefix(a.update.latest.Version, "v"))).
-					OnClick(func() {
-						a.update.sheetOpen = true
-						a.update.sheetFresh = true
+			ui.Dynamic(func() {
+				switch {
+				case a.update.installed.Get():
+					ui.PrimaryButton("重启以应用更新").Key("settingsRestartUpdate").OnClick(func() {
+						a.update.sheetOpen.Set(true)
 					})
-			}
+				case a.update.installing.Get():
+					ui.Button("正在下载更新…").Key("settingsInstallingUpdate").OnClick(func() {
+						a.update.sheetOpen.Set(true)
+					})
+				case a.update.state.Get() == updateAvailable && a.update.latest.Get() != nil:
+					ver := strings.TrimPrefix(a.update.latest.Peek().Version, "v")
+					ui.Button(fmt.Sprintf("发现新版本 v%s", ver)).Key("settingsViewUpdate").OnClick(func() {
+						a.update.sheetOpen.Set(true)
+					})
+				}
+			})
 		})
 
-		autoCheck := !a.local.DisableAutoCheckUpdate
-		c.Key("settingsAutoCheckUpdate")
-		ui.Checkbox(c, &autoCheck, "启动时自动检查更新").OnChange(func() {
+		autoCheck := ui.NewSignal(!a.localSig.Peek().DisableAutoCheckUpdate)
+		ui.Watch(func() bool { return !a.localSig.Get().DisableAutoCheckUpdate }, func(cur, _ bool) {
+			autoCheck.Set(cur)
+		})
+		ui.Checkbox(autoCheck, "启动时自动检查更新").Key("settingsAutoCheckUpdate").OnChange(func() {
+			want := autoCheck.Peek()
 			next := a.local
-			next.DisableAutoCheckUpdate = !autoCheck
+			next.DisableAutoCheckUpdate = !want
 			if err := a.saveLocal(next); err != nil {
-				a.settingsPanel.err = err.Error()
+				a.settingsPanel.err.Set(err.Error())
+				autoCheck.Set(!a.local.DisableAutoCheckUpdate)
 			}
 		})
 
-		if a.update.checking {
-			ui.Text(c, "正在连接 GitHub Releases 检查新版本…").FontSize(design.TextSmall).TextColor(t.TextMuted)
-		} else if a.update.state == updateLatest {
-			status := fmt.Sprintf("已是最新版本 (v%s)", appVersion)
-			if !a.update.lastChecked.IsZero() {
-				status += fmt.Sprintf(" · 上次检查于 %s", a.update.lastChecked.Format("15:04:05"))
+		ui.Dynamic(func() {
+			switch {
+			case a.update.checking.Get():
+				ui.Text("正在连接 GitHub Releases 检查新版本…").Style(s.FontSize(design.TextSmall), s.TextColor(s.Palette.TextMuted))
+			case a.update.state.Get() == updateLatest:
+				status := fmt.Sprintf("已是最新版本 (v%s)", appVersion)
+				if lc := a.update.lastChecked.Get(); !lc.IsZero() {
+					status += fmt.Sprintf(" · 上次检查于 %s", lc.Format("15:04:05"))
+				}
+				ui.Text(status).Style(s.FontSize(design.TextSmall), s.TextColor(s.Palette.Accent))
+			case a.update.state.Get() == updateError && a.update.err.Get() != "":
+				ui.Textf("检查更新失败：%s", a.update.err.Peek()).Style(s.FontSize(design.TextSmall), s.TextColor(design.ColorDanger))
 			}
-			ui.Text(c, status).FontSize(design.TextSmall).TextColor(t.Accent)
-		} else if a.update.state == updateError && a.update.err != "" {
-			ui.Text(c, fmt.Sprintf("检查更新失败：%s", a.update.err)).FontSize(design.TextSmall).TextColor(colors.Danger)
-		}
+		})
 	})
 }
 
-func aboutInfoRow(c *ui.Context, colors design.Colors, label string, divider bool, value func()) {
-	t := c.Theme()
-	row := ui.Row(c).Padding(10, 12).Gap(12).AlignItems(ui.Center)
+func aboutInfoRow(label string, divider bool, value func()) {
+	attrs := []s.Attr{s.Padding(10, 12), s.Gap(12), s.Align(s.Center)}
 	if divider {
-		row.BorderWidth(0, 0, 1, 0).BorderColor(colors.Hairline)
+		attrs = append(attrs, s.BorderWidth(0, 0, 1, 0), s.BorderColor(design.ColorHairline))
 	}
-	row.Children(func() {
-		ui.Text(c, label).Width(86).Shrink(0).FontSize(design.TextSmall).TextColor(t.TextMuted)
-		ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Center).Children(value)
+	ui.Row().Style(attrs...).Children(func() {
+		ui.Text(label).Style(s.Width(86), s.NoShrink(true), s.FontSize(design.TextSmall), s.TextColor(s.Palette.TextMuted))
+		ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center)).Children(value)
 	})
 }
