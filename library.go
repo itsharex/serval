@@ -104,25 +104,26 @@ func (a *app) syncAIVaultState() {
 // reload 从保险库重新读出主机、私钥、代码片段和随同步设置。保险库是唯一的数据来源，界面上的状态只是它的副本。
 func (a *app) reload() {
 	a.syncAIVaultState()
-	a.hosts, a.keys, a.proxies, a.snippets, a.forwards, a.aiChats, a.settings, a.hostsError = nil, nil, nil, nil, nil, nil, settings{}, ""
+	a.hosts, a.keys, a.proxies, a.snippets, a.forwards, a.aiChats, a.settings = nil, nil, nil, nil, nil, nil, settings{}
+	hostsErr := ""
 	if err := decodeAll(a.vault, kindHost, &a.hosts); err != nil {
-		a.hostsError = err.Error()
+		hostsErr = err.Error()
 	}
-	if err := decodeAll(a.vault, kindProxy, &a.proxies); err != nil && a.hostsError == "" {
-		a.hostsError = err.Error()
+	if err := decodeAll(a.vault, kindProxy, &a.proxies); err != nil && hostsErr == "" {
+		hostsErr = err.Error()
 	}
-	if err := decodeAll(a.vault, kindForward, &a.forwards); err != nil && a.hostsError == "" {
-		a.hostsError = err.Error()
+	if err := decodeAll(a.vault, kindForward, &a.forwards); err != nil && hostsErr == "" {
+		hostsErr = err.Error()
 	}
-	if err := decodeAll(a.vault, kindKey, &a.keys); err != nil && a.hostsError == "" {
-		a.hostsError = err.Error()
+	if err := decodeAll(a.vault, kindKey, &a.keys); err != nil && hostsErr == "" {
+		hostsErr = err.Error()
 	}
-	if err := decodeAll(a.vault, kindSnippet, &a.snippets); err != nil && a.hostsError == "" {
-		a.hostsError = err.Error()
+	if err := decodeAll(a.vault, kindSnippet, &a.snippets); err != nil && hostsErr == "" {
+		hostsErr = err.Error()
 	}
 	if a.aiVault != nil && a.aiVault.State() == vault.Unlocked {
-		if err := decodeAll(a.aiVault, kindAIChat, &a.aiChats); err != nil && a.hostsError == "" {
-			a.hostsError = err.Error()
+		if err := decodeAll(a.aiVault, kindAIChat, &a.aiChats); err != nil && hostsErr == "" {
+			hostsErr = err.Error()
 		}
 	}
 	slices.SortStableFunc(a.aiChats, func(x, y aiChatRecord) int {
@@ -134,13 +135,13 @@ func (a *app) reload() {
 		}
 		return cmp.Compare(x.ID, y.ID)
 	})
-	if err := decodeSettings(a.vault, &a.settings); err != nil && a.hostsError == "" {
-		a.hostsError = err.Error()
+	if err := decodeSettings(a.vault, &a.settings); err != nil && hostsErr == "" {
+		hostsErr = err.Error()
 	}
+	a.hostsError.Set(hostsErr)
 	a.customGroups = slices.Clone(a.settings.CustomGroups)
-	a.dataRev++
-	a.cachedKnownHostsRev = 0
 	a.vaultUnlocked.Store(a.vaultOpen())
+	a.emitVaultData()
 	a.dropStaleTunnels()
 	a.refreshTerminals()
 	a.hydrateAISessionsFromVault()
@@ -211,26 +212,27 @@ func (a *app) saveSettings(s settings) error {
 func (a *app) loadLocal() {
 	d, err := loadDeviceSettings(a.devicePath)
 	if err != nil {
-		if a.hostsError == "" {
-			a.hostsError = err.Error()
+		if a.hostsError.Peek() == "" {
+			a.hostsError.Set(err.Error())
 		}
 		return
 	}
 	a.local = d
+	a.emitLocalData()
 	a.autoLockMinutes.Store(int32(d.AutoLockMinutes))
 	a.disableAIRedact.Store(d.DisableAIRedact)
 	a.aiAuditFile.Store(d.AIAuditFile)
 	if d.SidebarWidth > 0 {
-		a.sidebarWidth = min(max(d.SidebarWidth, 200), 360)
+		a.sidebarWidth.Set(min(max(d.SidebarWidth, 200), 360))
 	}
 	if d.FilesWidth > 0 {
-		a.filesWidth = min(max(d.FilesWidth, 300), 1200)
+		a.filesWidth.Set(min(max(d.FilesWidth, 300), 1200))
 	}
 	if d.AIWidth > 0 {
-		a.aiWidth = min(max(d.AIWidth, 340), 1200)
+		a.aiWidth.Set(min(max(d.AIWidth, 340), 1200))
 	}
 	if d.AIMode <= uint8(aiModeObserver) {
-		a.ai.mode = aiPermissionMode(d.AIMode)
+		a.ai.mode.Set(aiPermissionMode(d.AIMode))
 	}
 	a.migrateAIKey()
 }
@@ -241,6 +243,7 @@ func (a *app) saveLocal(d deviceSettings) error {
 		return err
 	}
 	a.local = d
+	a.emitLocalData()
 	a.autoLockMinutes.Store(int32(d.AutoLockMinutes))
 	a.disableAIRedact.Store(d.DisableAIRedact)
 	a.aiAuditFile.Store(d.AIAuditFile)
@@ -321,7 +324,7 @@ func (a *app) apply(changes ...vault.Change) error {
 	for _, t := range a.tabs {
 		if i := slices.IndexFunc(a.hosts, func(h hosts.Host) bool { return h.ID == t.host.ID }); i >= 0 {
 			wasProd := t.host.Production
-			t.host = a.hosts[i]
+			t.setHost(a.hosts[i])
 			if !wasProd && t.host.Production && t.root != nil {
 				t.root.each(func(p *pane) {
 					a.removeBroadcast(p.id)
@@ -351,14 +354,41 @@ func (a *app) hostByID(id string) (hosts.Host, bool) {
 
 // setupSheet 是“设置主密码”面板。第一次保存密码或私钥时出现。
 type setupSheet struct {
-	open, fresh               bool
-	password, confirm         string
-	showPassword, showConfirm bool
-	remember                  bool
-	busy                      bool
-	err                       string
+	open                      *ui.Signal[bool]
+	password, confirm         *ui.Signal[string]
+	showPassword, showConfirm *ui.Signal[bool]
+	remember                  *ui.Signal[bool]
+	busy                      *ui.Signal[bool]
+	err                       *ui.Signal[string]
 	// then 是设置成功后继续执行的操作（保存表单、添加私钥、带着“记住密码”重新连接）。
 	then func()
+}
+
+func (s *setupSheet) init() {
+	if s.open != nil {
+		return
+	}
+	s.open = ui.NewSignal(false)
+	s.password = ui.NewSignal("")
+	s.confirm = ui.NewSignal("")
+	s.showPassword = ui.NewSignal(false)
+	s.showConfirm = ui.NewSignal(false)
+	s.remember = ui.NewSignal(false)
+	s.busy = ui.NewSignal(false)
+	s.err = ui.NewSignal("")
+}
+
+func (s *setupSheet) reset() {
+	s.init()
+	s.open.Set(false)
+	s.password.Set("")
+	s.confirm.Set("")
+	s.showPassword.Set(false)
+	s.showConfirm.Set(false)
+	s.remember.Set(false)
+	s.busy.Set(false)
+	s.err.Set("")
+	s.then = nil
 }
 
 // deviceAvailable 报告系统安全存储当前是否可用（部分无 Secret Service 的 Linux 桌面会返回 ErrUnsupported）。
@@ -390,36 +420,41 @@ func (a *app) requireProtection(then func()) {
 		then()
 		return
 	}
-	a.setup = setupSheet{open: true, fresh: true, remember: a.deviceAvailable(), then: then}
+	a.setup.reset()
+	a.setup.remember.Set(a.deviceAvailable())
+	a.setup.then = then
+	a.setup.open.Set(true)
 }
 
 // submitSetup 在后台派生主密码并加密保险库，避免 Argon2id 阻塞主线程。
 func (a *app) submitSetup() {
 	s := &a.setup
-	if s.busy {
+	s.init()
+	if s.busy.Peek() {
 		return
 	}
-	if s.password != s.confirm {
-		s.err = locales.LibMasterPasswordMismatch()
+	password := s.password.Peek()
+	if password != s.confirm.Peek() {
+		s.err.Set(locales.LibMasterPasswordMismatch())
 		return
 	}
-	password := s.password
-	s.busy, s.err = true, ""
+	s.busy.Set(true)
+	s.err.Set("")
 	go func() {
 		err := a.vault.Protect(password)
 		a.post(func() {
 			s := &a.setup
-			s.busy = false
-			if !s.open {
+			s.busy.Set(false)
+			if !s.open.Peek() {
 				return
 			}
 			if err != nil {
-				s.err = err.Error()
+				s.err.Set(err.Error())
 				return
 			}
-			a.rememberOnDevice(s.remember)
+			a.rememberOnDevice(s.remember.Peek())
 			then := s.then
-			a.setup = setupSheet{}
+			a.setup.reset()
 			a.syncAIVaultState()
 			a.migrateAIKey()
 			a.noteVaultChanged()
@@ -517,38 +552,60 @@ func (a *app) unlockWithRemembered() bool {
 
 // unlockState 是锁定页面的输入。
 type unlockState struct {
-	password     string
-	showPassword bool
-	remember     bool
-	busy         bool
-	err          string
+	password     *ui.Signal[string]
+	showPassword *ui.Signal[bool]
+	remember     *ui.Signal[bool]
+	busy         *ui.Signal[bool]
+	err          *ui.Signal[string]
+}
+
+func (u *unlockState) init() {
+	if u.password != nil {
+		return
+	}
+	u.password = ui.NewSignal("")
+	u.showPassword = ui.NewSignal(false)
+	u.remember = ui.NewSignal(false)
+	u.busy = ui.NewSignal(false)
+	u.err = ui.NewSignal("")
+}
+
+func (u *unlockState) reset(remember bool) {
+	u.init()
+	u.password.Set("")
+	u.showPassword.Set(false)
+	u.remember.Set(remember)
+	u.busy.Set(false)
+	u.err.Set("")
 }
 
 // submitUnlock 在后台派生主密码并解锁保险库，避免 Argon2id 阻塞主线程。
 func (a *app) submitUnlock() {
 	u := &a.unlock
-	if u.busy {
+	u.init()
+	if u.busy.Peek() {
 		return
 	}
-	password := u.password
-	u.password = ""
-	u.showPassword = false
-	u.busy, u.err = true, ""
+	password := u.password.Peek()
+	u.password.Set("")
+	u.showPassword.Set(false)
+	u.busy.Set(true)
+	u.err.Set("")
 	go func() {
 		err := a.vault.Unlock(password)
 		a.post(func() {
 			u := &a.unlock
-			u.busy = false
+			u.busy.Set(false)
 			if errors.Is(err, vault.ErrWrongPassword) {
-				u.err = locales.LibMasterPasswordWrong()
+				u.err.Set(locales.LibMasterPasswordWrong())
 				return
 			}
 			if err != nil {
-				u.err = err.Error()
+				u.err.Set(err.Error())
 				return
 			}
-			a.rememberOnDevice(u.remember)
-			a.unlock = unlockState{}
+			a.rememberOnDevice(u.remember.Peek())
+			a.unlock.reset(false)
 			a.reload()
 			a.migrateAIKey()
 			a.restoreSession()

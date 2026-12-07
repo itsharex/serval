@@ -62,7 +62,7 @@ func main() {
 		a.reload() // 未加密时直接读出；锁定时 reload 什么都读不到，界面显示解锁页面
 	}
 	a.loadLocal()
-	a.unlock.remember = a.deviceAvailable()
+	a.unlock.remember.Set(a.deviceAvailable())
 	installSystemDialogs(a)
 	a.updater = mygoAppUpdater{}
 	if u, err := user.Current(); err == nil {

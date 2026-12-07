@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -11,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"path"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,42 +36,57 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// app 是窗口显示的全部状态。所有字段只在主线程读写，后台 goroutine 必须通过 post 回到主线程。
+// knownHostsResult 缓存已信任主机记录解析结果，供 knownHostsMemo 使用。
+type knownHostsResult struct {
+	items []knownHost
+	err   error
+}
+
+// app 是窗口显示的全部状态。所有字段与 Signal 只在主线程读写，后台 goroutine 必须通过 post 回到主线程。
 type app struct {
-	post func(func())
+	post          func(func())
+	uiCtx         *ui.Context
+	pendingToasts []ui.Toast
 
 	// vault 是全部用户数据（主机、私钥、密码、代码片段、同步设置）的唯一来源，
-	// hosts、keys、snippets、settings 是它解密后的副本。
+	// hosts、keys、snippets、settings 是它解密后的副本，并通过单点 emit 通知界面。
 	vault       *vault.Vault
 	aiVault     *vault.Vault // 独立加密分片（aichat.vault.json），与主 vault 共享 VK，按需同步
 	vaultCtx    context.Context
 	vaultCancel context.CancelFunc
-	dataRev     uint64
 
-	// 派生视图缓存（按 dataRev / 查询串惰性失效，避免 60fps 每帧重算）。
-	cachedTagsRev       uint64
-	cachedTags          []string
-	cachedGroupsRev     uint64
-	cachedGroups        []string
-	cachedFilterRev     uint64
-	cachedFilterText    string
-	cachedFilterTag     string
-	cachedFilterGroups  map[string][]hosts.Host
-	cachedKnownHostsRev uint64
-	cachedKnownHosts    []knownHost
-	cachedAIProfilesRev uint64
-	cachedAIProfiles    []aiProfile
-	autoLockMinutes     atomic.Int32
-	vaultUnlocked       atomic.Bool
-	disableAIRedact     atomic.Bool
-	aiAuditFile         atomic.Bool
-	hosts               []hosts.Host
-	keys                []keys.Key
-	proxies             []hosts.Proxy
-	snippets            []snippet
-	forwards            []hosts.Forward
-	settings            settings
-	hostsError          string
+	// 响应式数据与派生视图（由 MyGo 1.0 Memo 自动按依赖精确重算）。
+	vaultLocked     *ui.Signal[bool]
+	hostsSig        *ui.Signal[[]hosts.Host]
+	keysSig         *ui.Signal[[]keys.Key]
+	proxiesSig      *ui.Signal[[]hosts.Proxy]
+	snippetsSig     *ui.Signal[[]snippet]
+	forwardsSig     *ui.Signal[[]hosts.Forward]
+	settingsSig     *ui.Signal[settings]
+	localSig        *ui.Signal[deviceSettings]
+	customGroupsSig *ui.Signal[[]string]
+	aiChatsSig      *ui.Signal[[]aiChatRecord]
+	knownHostsRev   *ui.Signal[int]
+	appearanceSig   *ui.Signal[string]
+	collapsedGroups *ui.Set[string]
+
+	allTagsMemo       *ui.Memo[[]string]
+	groupsMemo        *ui.Memo[[]string]
+	filteredHostsMemo *ui.Memo[map[string][]hosts.Host]
+	knownHostsMemo    *ui.Memo[knownHostsResult]
+	aiProfilesMemo    *ui.Memo[[]aiProfile]
+
+	autoLockMinutes atomic.Int32
+	vaultUnlocked   atomic.Bool
+	disableAIRedact atomic.Bool
+	aiAuditFile     atomic.Bool
+	hosts           []hosts.Host
+	keys            []keys.Key
+	proxies         []hosts.Proxy
+	snippets        []snippet
+	forwards        []hosts.Forward
+	settings        settings
+	hostsError      *ui.Signal[string]
 	// local 是只属于本机的设置（device.json），不进保险库、不参与同步。
 	local      deviceSettings
 	devicePath string
@@ -88,16 +105,18 @@ type app struct {
 	localUser string
 
 	// activeTag 是侧栏选中的标签过滤条件，空表示不过滤。
-	activeTag string
+	activeTag *ui.Signal[string]
 	// health 记录各主机最近的异步连通性探测状态；probeCancel 取消尚未完成的批量探测。
 	health      map[string]hostHealth
+	healthSigs  map[string]*ui.Signal[hostHealth]
+	healthRev   *ui.Signal[int]
 	probeCancel context.CancelFunc
 	// 文件抽屉当前是否处于行内路径编辑模式，以及“仅打开 SFTP”连接完成后待展开的主机 ID。
-	editingRemotePath  bool
-	remotePathDraft    string
+	editingRemotePath  *ui.Signal[bool]
+	remotePathDraft    *ui.Signal[string]
 	remotePathFocused  bool
-	editingLocalPath   bool
-	localPathDraft     string
+	editingLocalPath   *ui.Signal[bool]
+	localPathDraft     *ui.Signal[string]
 	localPathFocused   bool
 	localQuickCacheKey string
 	localQuickCached   []localQuickDir
@@ -105,21 +124,24 @@ type app struct {
 
 	// syncDelay、syncEvery 用于测试缩短去抖和周期，零值使用 3 秒和 5 分钟。
 	// syncTimer、syncLoopStop、syncing 只在主线程读写；同步本身在后台做。
-	syncDelay          time.Duration
-	syncEvery          time.Duration
-	syncTimer          *time.Timer
-	syncLoopStop       context.CancelFunc
-	syncing            bool
-	syncAgain          bool
-	syncManual         bool
-	syncErr            string
-	syncDifferentVault bool
-	syncOverwriteAsk   bool
-	lastSync           time.Time
+	syncDelay           time.Duration
+	syncEvery           time.Duration
+	syncTimer           *time.Timer
+	syncLoopStop        context.CancelFunc
+	syncing             bool
+	syncAgain           bool
+	syncManual          bool
+	syncErr             string
+	syncDifferentVault  bool
+	syncOverwriteAsk    bool
+	syncOverwriteAskSig *ui.Signal[bool]
+	lastSync            time.Time
+	syncRev             *ui.Signal[int]
 	// syncDirEvery 用于测试缩短同步文件夹的轮询间隔，零值是 5 秒。
 	syncDirEvery     time.Duration
 	syncDirStop      context.CancelFunc
 	askConflicts     bool
+	askConflictsSig  *ui.Signal[bool]
 	pendingConflicts []syncConflict
 	ignoredConflicts map[string]string
 
@@ -130,62 +152,62 @@ type app struct {
 	reconnectBaseDelay time.Duration
 	openShellTimeout   time.Duration
 
-	sidebarOpen bool
+	sidebarOpen *ui.Signal[bool]
 	// sidebarWidth 是左侧主机列表宽度（DIP），默认 240，范围 200~360。
-	sidebarWidth     float32
-	sidebarResizing  bool
-	filesOpen        bool
+	sidebarWidth     *ui.Signal[float32]
+	sidebarResizing  *ui.Signal[bool]
+	filesOpen        *ui.Signal[bool]
 	filesActiveTabID int
 	// filesWidth 是文件抽屉的宽度（DIP），filesSplit 是抽屉内本地栏所占百分比。
-	filesWidth    float32
-	filesSplit    float32
-	filesResizing bool
+	filesWidth    *ui.Signal[float32]
+	filesSplit    *ui.Signal[float32]
+	filesResizing *ui.Signal[bool]
 	// aiWidth 是右侧 AI Agent 侧栏的宽度（DIP）。
-	aiWidth    float32
-	aiResizing bool
+	aiWidth    *ui.Signal[float32]
+	aiResizing *ui.Signal[bool]
 	// lastDrawer 记录当前标签最近一次主动打开的右侧抽屉（"files" 或 "ai"），窄窗口两者放不下时保留它。
-	lastDrawer string
+	lastDrawer *ui.Signal[string]
 	// hostFilter 是侧栏过滤框的内容，只留在内存里，重启后清空。
-	hostFilter string
+	hostFilter *ui.Signal[string]
 
-	tabs   []*tab
-	active int
-	nextID int
-	// arrived 记录刚出现的窗格，它们的卡片下一帧从起始姿态弹入（见 design.Arrival）。
-	arrived map[int]bool
+	tabs          []*tab
+	active        int
+	tabsSig       *ui.Signal[[]*tab]
+	activeSig     *ui.Signal[int]
+	activeTabMemo *ui.Memo[*tab]
+	nextID        int
 
 	// connecting 记录正在进行的连接和取消函数（键为连接标识，同一台主机已有会话后可并行发起多个新标签）。
 	connecting          map[string]context.CancelFunc
 	connectingPhase     map[string]string
 	connectingHost      map[string]hosts.Host
+	connectingKeys      *ui.Signal[[]string]
+	connectingPhaseRev  *ui.Signal[int]
 	nextConnSeq         int
 	clickOpenedHostID   string
 	clickOpenedAt       time.Time
 	skipNextClickHostID string
 	skipNextClickAt     time.Time
 	lastScrolledTabID   int
-	sidebarScroll       ui.ScrollState
+	sidebarScroll       *ui.ScrollState
 	customGroups        []string
 	groupSheet          groupDialogState
 	// notice 显示最近一次连接失败的原因。
-	notice string
+	notice *ui.Signal[string]
 
-	// toasts 是等待显示的提示。事件发生在主线程的各个地方，而显示提示需要视图的
-	// Context，所以先排队，下一次构建视图时统一交给 MyGo。
-	toasts []ui.Toast
-
-	prompts []*hostKeyPrompt
-	asking  bool
+	prompts        []*hostKeyPrompt
+	promptsHead    *ui.Signal[*hostKeyPrompt]
+	filesPromptRev *ui.Signal[int]
 
 	fileOp     fileOpState
-	fileDelete *fileDeleteState
+	fileDelete *ui.Signal[*fileDeleteState]
 	// editor 是正在编辑的远端文本。锁定保险库时清空，避免内存里留下文件内容。
 	editor editorState
 
 	auth authSheet
 	form hostForm
 	// deleting 是等待确认删除的主机。
-	deleting     *hosts.Host
+	deleting     *ui.Signal[*hosts.Host]
 	keyPanel     keyPanel
 	proxyPanel   proxyPanel
 	snippetPanel snippetPanel
@@ -193,6 +215,8 @@ type app struct {
 	// tunnels 是正在监听的转发，键是规则 ID。forwardErr 是最近一次启动失败的说明。
 	tunnels        map[string]*liveTunnel
 	forwardErr     map[string]string
+	forwardRev     *ui.Signal[int]
+	dragReadyRev   *ui.Signal[int]
 	settingsPanel  settingsPanel
 	aiFetchSeq     uint64
 	aiFetchTimer   *time.Timer
@@ -205,6 +229,7 @@ type app struct {
 	aiTabRedirects map[int]int      // 空状态(0)迁移到首个标签页后的映射，保证运行中的后台回调能找到目标会话
 	aiActiveTabID  int              // 当前绑定到 a.ai 的标签页 id（0 表示未连接终端标签页）
 	aiChats        []aiChatRecord   // 保险库中持久化保存的 AI 历史会话
+	aiActivityRev  *ui.Signal[int]
 	updateURL      string
 	httpClient     *http.Client
 	updater        appUpdater
@@ -218,13 +243,13 @@ type app struct {
 	setup            setupSheet
 	unlock           unlockState
 	pal              palette
-	askingLock       bool
+	askingLock       *ui.Signal[bool]
 	// broadcastOn 为真时，当前焦点窗格的键盘输入会同时发到 broadcast 里的其他窗格。
-	broadcastOn bool
+	broadcastOn *ui.Signal[bool]
 	// broadcast 是参与广播的窗格 id，只在主线程读写。
-	broadcast map[int]bool
+	broadcast *ui.Set[int]
 	// broadcastAsk 是等待确认加入的生产环境窗格。
-	broadcastAsk *broadcastAsk
+	broadcastAsk *ui.Signal[*broadcastAsk]
 	// broadcastSource 是正在接收键盘的窗格 id。主线程写，终端输入 goroutine 只读。
 	// 0 表示不镜像。被 Send 进去的窗格 id 不同，所以不会再转发出去。
 	broadcastSource atomic.Int64
@@ -250,8 +275,6 @@ type app struct {
 	chooseAIImage func() (string, error)
 	// openURL 打开外部链接。正式运行时由 installSystemDialogs 设置为 mygo.Shell.OpenExternal，测试里替换掉。
 	openURL func(url string) error
-	// testTitleBar 仅用于测试覆盖窗口标题栏安全区（例如模拟 Windows 右上角原生控制按钮宽度）。
-	testTitleBar *ui.TitleBar
 	// sessionLogNoted 避免每个输出包都弹出同一次写入失败。
 	sessionLogNoted bool
 	// sessionLogPicking 表示文件夹选择框还开着，忽略重复点击。
@@ -262,23 +285,31 @@ type app struct {
 	dragCopies map[dragKey]*dragCopy
 	// localDir 是文件抽屉左侧列出的本机目录。localGen 用来丢掉过期的列举结果。
 	localDir        string
+	localDirSig     *ui.Signal[string]
 	localFailedDir  string
 	localEntries    []localEntry
+	localEntriesSig *ui.Signal[[]localEntry]
 	localErr        string
+	localErrSig     *ui.Signal[string]
 	localGen        int
-	localFilter     string
-	localSortBy     int
-	localSortDesc   bool
-	localHideHidden bool
+	localFilter     *ui.Signal[string]
+	localSortBy     *ui.Signal[int]
+	localSortDesc   *ui.Signal[bool]
+	localHideHidden *ui.Signal[bool]
+	localQuickRev   *ui.Signal[int]
 	// pendingUploads 是等待确认替换远端同名文件的上传，一次拖进多个文件时逐个询问。
-	pendingUploads []*pendingUpload
+	pendingUploads     []*pendingUpload
+	pendingUploadsHead *ui.Signal[*pendingUpload]
 	// pendingDownloads 是拖放下载到本地已有同名普通文件时等待确认替换的队列。
-	pendingDownloads []*pendingDownload
+	pendingDownloads     []*pendingDownload
+	pendingDownloadsHead *ui.Signal[*pendingDownload]
 	// pendingFolders 是等用户决定如何处理同名文件的文件夹上传。
-	pendingFolders []*folderPlan
+	pendingFolders     []*folderPlan
+	pendingFoldersHead *ui.Signal[*folderPlan]
 	// challenges 是等待用户回答的多步验证（keyboard-interactive）询问，依次显示。
 	// 经跳板机连接时，跳板机和目标主机可能先后都要求验证码。
-	challenges []*challengeSheet
+	challenges     []*challengeSheet
+	challengesHead *ui.Signal[*challengeSheet]
 	// transferHideDelay 为传输全部完成后的浮层自动收起延迟（测试可覆盖；<=0 时使用默认值）。
 	transferHideDelay time.Duration
 	// resolveUserHome 已被替换为 resolveUserInfo：查询远程指定用户的主目录与 UID/GID（测试可覆盖；为 nil 时走 resolveRemoteUserInfo）。
@@ -307,7 +338,7 @@ type credential struct {
 // 经跳板机连接时，链路上每台机器的密码可能都不同，所以要记住是在为哪一跳询问（hop），
 // 以及前面几跳已经输入过的内容（creds），重试时不必让用户再输一遍。
 type authSheet struct {
-	open bool
+	open *ui.Signal[bool]
 	// target 是要连接的主机，host 是这次询问的对象（目标主机本身，或者途中的跳板机）。
 	target hosts.Host
 	host   hosts.Host
@@ -315,30 +346,73 @@ type authSheet struct {
 	hop    int
 	via    bool
 	creds  map[int]credential
-	secret string
+	secret *ui.Signal[string]
 	// showSecret 控制当前是否明文显示输入的密码或口令。
-	showSecret bool
+	showSecret *ui.Signal[bool]
 	// passphrase 为 true 时询问的是私钥口令，否则是登录密码。
 	// 两者不能混用：把私钥口令当密码发给服务器会造成泄露。
 	passphrase bool
 	message    string
 	// remember 对应“记住密码”勾选框，默认勾选。
-	remember bool
-	// fresh 表示面板刚打开，这一帧从起始姿态弹出。
-	fresh bool
+	remember *ui.Signal[bool]
+}
+
+func (s *authSheet) init() {
+	if s.open != nil {
+		return
+	}
+	s.open = ui.NewSignal(false)
+	s.secret = ui.NewSignal("")
+	s.showSecret = ui.NewSignal(false)
+	s.remember = ui.NewSignal(true)
+}
+
+func (s *authSheet) reset() {
+	s.init()
+	s.open.Set(false)
+	s.target = hosts.Host{}
+	s.host = hosts.Host{}
+	s.hop = 0
+	s.via = false
+	s.creds = nil
+	s.secret.Set("")
+	s.showSecret.Set(false)
+	s.passphrase = false
+	s.message = ""
+	s.remember.Set(true)
 }
 
 // challengeSheet 是服务器要求多步验证时的弹窗状态。
 type challengeSheet struct {
-	open        bool
-	fresh       bool
 	host        hosts.Host
 	name        string
 	instruction string
 	questions   []sshconn.Question
 	answers     []string
 	showAnswers []bool
+	answerSigs  []*ui.Signal[string]
+	showSigs    []*ui.Signal[bool]
 	answerChan  chan challengeResult
+}
+
+func (c *challengeSheet) ensureSignals() {
+	if len(c.answerSigs) == len(c.questions) && len(c.showSigs) == len(c.questions) {
+		return
+	}
+	c.answerSigs = make([]*ui.Signal[string], len(c.questions))
+	c.showSigs = make([]*ui.Signal[bool], len(c.questions))
+	for i := range c.questions {
+		initVal := ""
+		if i < len(c.answers) {
+			initVal = c.answers[i]
+		}
+		showVal := false
+		if i < len(c.showAnswers) {
+			showVal = c.showAnswers[i]
+		}
+		c.answerSigs[i] = ui.NewSignal(initVal)
+		c.showSigs[i] = ui.NewSignal(showVal)
+	}
 }
 
 type challengeResult struct {
@@ -366,7 +440,7 @@ type tab struct {
 	// restoreSlot 是恢复会话时这个标签在上次会话里的位置（从 1 开始），普通标签为 0。
 	restoreSlot int
 
-	filesOpen  bool
+	filesOpen  *ui.Signal[bool]
 	lastDrawer string
 
 	reconnecting     bool
@@ -386,26 +460,122 @@ type tab struct {
 	followed        string
 	// listGen 用来丢弃过期的目录结果：用户连续切换目录时，只有最后一次请求生效。
 	listGen         int
-	filesFilter     string
-	filesSortBy     int
-	filesSortDesc   bool
-	filesHideHidden bool
-	filesPinned     bool
+	filesFilter     *ui.Signal[string]
+	filesSortBy     *ui.Signal[int]
+	filesSortDesc   *ui.Signal[bool]
+	filesHideHidden *ui.Signal[bool]
+	filesPinned     *ui.Signal[bool]
 
 	transfers         []*fileTransfer
 	remoteHome        string
 	userInfos         map[string]remoteUserInfo
-	floatingQueue     bool
+	floatingQueue     *ui.Signal[bool]
 	transferHideTimer *time.Timer
 	transferHideGen   int
 
-	monitorOpen        bool
-	monitorPopoverOpen bool
+	monitorOpen        *ui.Signal[bool]
+	monitorPopoverOpen *ui.Signal[bool]
 	monitorStop        chan struct{}
 	stats              ServerStats
 
 	// conn 是非 SSH（如 Telnet、串口）连接的底层资源，关闭标签时释放。
 	conn io.Closer
+
+	// 响应式 Signal（由 initSignals 初始化，ui 绑定只读这些 Signal）。
+	hostSig             *ui.Signal[hosts.Host]
+	rootSig             *ui.Signal[*pane]
+	focusSig            *ui.Signal[*pane]
+	splittingSig        *ui.Signal[bool]
+	latencySig          *ui.Signal[time.Duration]
+	stalledSig          *ui.Signal[bool]
+	reconnectingSig     *ui.Signal[bool]
+	reconnectAttemptSig *ui.Signal[int]
+	filesBusySig        *ui.Signal[bool]
+	filesErrorSig       *ui.Signal[string]
+	filesFailedDirSig   *ui.Signal[string]
+	scanningFoldersSig  *ui.Signal[int]
+	dirSig              *ui.Signal[string]
+	entriesSig          *ui.Signal[[]sshconn.Entry]
+	transfersSig        *ui.Signal[[]*fileTransfer]
+	transferRev         *ui.Signal[int]
+	statsSig            *ui.Signal[ServerStats]
+}
+
+func (t *tab) initSignals() {
+	if t == nil || t.hostSig != nil {
+		return
+	}
+	t.filesOpen = ui.NewSignal(false)
+	t.filesFilter = ui.NewSignal("")
+	t.filesSortBy = ui.NewSignal(0)
+	t.filesSortDesc = ui.NewSignal(false)
+	t.filesHideHidden = ui.NewSignal(false)
+	t.filesPinned = ui.NewSignal(false)
+	t.floatingQueue = ui.NewSignal(false)
+	t.monitorOpen = ui.NewSignal(false)
+	t.monitorPopoverOpen = ui.NewSignal(false)
+
+	t.hostSig = ui.NewSignalFunc(t.host, nil)
+	t.rootSig = ui.NewSignalFunc[*pane](t.root, nil)
+	t.focusSig = ui.NewSignalFunc(t.focus, func(a, b *pane) bool { return a == b })
+	t.splittingSig = ui.NewSignal(t.splitting)
+	t.latencySig = ui.NewSignal(t.latency)
+	t.stalledSig = ui.NewSignal(t.stalled)
+	t.reconnectingSig = ui.NewSignal(t.reconnecting)
+	t.reconnectAttemptSig = ui.NewSignal(t.reconnectAttempt)
+	t.filesBusySig = ui.NewSignal(t.filesBusy)
+	t.filesErrorSig = ui.NewSignal(t.filesError)
+	t.filesFailedDirSig = ui.NewSignal(t.filesFailedDir)
+	t.scanningFoldersSig = ui.NewSignal(t.scanningFolders)
+	t.dirSig = ui.NewSignal(t.dir)
+	t.entriesSig = ui.NewSignalFunc(slices.Clone(t.entries), nil)
+	t.transfersSig = ui.NewSignalFunc(slices.Clone(t.transfers), nil)
+	t.transferRev = ui.NewSignal(0)
+	t.statsSig = ui.NewSignalFunc(t.stats, nil)
+}
+
+func (t *tab) emitTree() {
+	t.initSignals()
+	t.rootSig.Set(t.root)
+}
+
+func (t *tab) setFocus(p *pane) {
+	t.initSignals()
+	t.focus = p
+	t.focusSig.Set(p)
+}
+
+func (t *tab) setHost(h hosts.Host) {
+	t.initSignals()
+	t.host = h
+	t.hostSig.Set(h)
+}
+
+func (t *tab) emitReconnect() {
+	t.initSignals()
+	t.reconnectingSig.Set(t.reconnecting)
+	t.reconnectAttemptSig.Set(t.reconnectAttempt)
+}
+
+func (t *tab) emitFilesState() {
+	t.initSignals()
+	t.filesBusySig.Set(t.filesBusy)
+	t.filesErrorSig.Set(t.filesError)
+	t.filesFailedDirSig.Set(t.filesFailedDir)
+	t.scanningFoldersSig.Set(t.scanningFolders)
+	t.dirSig.Set(t.dir)
+	t.entriesSig.Set(slices.Clone(t.entries))
+}
+
+func (t *tab) emitTransfers() {
+	t.initSignals()
+	t.transfersSig.Set(slices.Clone(t.transfers))
+	t.transferRev.Update(func(n int) int { return n + 1 })
+}
+
+func (t *tab) emitStats() {
+	t.initSignals()
+	t.statsSig.Set(t.stats)
 }
 
 // pane 是窗格树的节点：叶子节点持有一个终端，内部节点持有两个子窗格。
@@ -423,16 +593,22 @@ type pane struct {
 	// log 记录这个窗格的远程输出。本地窗格没有字节流，文件保持关闭。
 	log *sessionLog
 
-	monitorPopoverOpen bool
+	monitorPopoverOpen *ui.Signal[bool]
 
-	searchOpen  bool
-	searchQuery string
-	// searchHandle、termHandle 跨帧持有持久身份，打开查找或关闭查找/取消重连时请求焦点，
-	// 即使控件下一帧才出现也会自动落焦（且 searchHandle.SelectAll 会全选已有查询词）。
-	searchHandle, termHandle ui.Handle
-	searchStatus             terminal.SearchStatus
-	// fileDrag 表示上一帧有文件从别的程序拖到这个窗格上方，这时铺一层接收拖放的透明层。
-	fileDrag bool
+	searchOpen  *ui.Signal[bool]
+	searchQuery *ui.Signal[string]
+	// searchInput / termEl 持有已挂载元素引用，打开查找或关闭查找/取消重连时请求焦点并全选。
+	searchInput  *ui.TextInputElement
+	termEl       ui.Element
+	searchStatus *ui.Signal[terminal.SearchStatus]
+	// fileDrag 表示有文件从其他程序拖到这个窗格上方。
+	fileDrag *ui.Signal[bool]
+
+	endedSig      *ui.Signal[bool]
+	zmodemSig     *ui.Signal[*zmodemTransfer]
+	zmodemRev     *ui.Signal[int]
+	promptUserSig *ui.Signal[string]
+	promptDirSig  *ui.Signal[string]
 
 	lastCols, lastRows int
 	sizeChangedAt      time.Time
@@ -445,7 +621,45 @@ type pane struct {
 
 	first, second *pane
 	vertical      bool
-	percent       float32
+	percent       *ui.Signal[float32]
+}
+
+func (p *pane) initSignals() {
+	if p == nil || p.endedSig != nil {
+		return
+	}
+	p.monitorPopoverOpen = ui.NewSignal(false)
+	p.searchOpen = ui.NewSignal(false)
+	p.searchQuery = ui.NewSignal("")
+	p.searchStatus = ui.NewSignal(terminal.SearchStatus{})
+	p.fileDrag = ui.NewSignal(false)
+	p.endedSig = ui.NewSignal(p.ended)
+	p.zmodemSig = ui.NewSignalFunc(p.zmodem, func(a, b *zmodemTransfer) bool { return a == b })
+	p.zmodemRev = ui.NewSignal(0)
+	p.promptUserSig = ui.NewSignal(p.promptUser)
+	p.promptDirSig = ui.NewSignal(p.promptDir)
+	p.percent = ui.NewSignal[float32](50)
+}
+
+func (p *pane) setEnded(v bool) {
+	p.initSignals()
+	p.ended = v
+	p.endedSig.Set(v)
+}
+
+func (p *pane) setZmodem(tr *zmodemTransfer) {
+	p.initSignals()
+	p.zmodem = tr
+	p.zmodemSig.Set(tr)
+	p.zmodemRev.Update(func(n int) int { return n + 1 })
+}
+
+func (p *pane) setPrompt(user, dir string) {
+	p.initSignals()
+	p.promptUser = user
+	p.promptDir = dir
+	p.promptUserSig.Set(user)
+	p.promptDirSig.Set(dir)
 }
 
 func newApp() *app {
@@ -453,20 +667,294 @@ func newApp() *app {
 	a := &app{
 		vaultCtx:        vctx,
 		vaultCancel:     vcancel,
-		sidebarOpen:     true,
-		filesWidth:      560,
-		filesSplit:      50,
 		deviceSupported: true,
 		health:          map[string]hostHealth{},
+		healthSigs:      map[string]*ui.Signal[hostHealth]{},
 		connecting:      map[string]context.CancelFunc{},
 		connectingPhase: map[string]string{},
 		connectingHost:  map[string]hosts.Host{},
-		arrived:         map[int]bool{},
 		tunnels:         map[string]*liveTunnel{},
 		forwardErr:      map[string]string{},
 		updateURL:       defaultUpdateURL,
+
+		vaultLocked:          ui.NewSignal(false),
+		hostsSig:             ui.NewSignalFunc[[]hosts.Host](nil, nil),
+		keysSig:              ui.NewSignalFunc[[]keys.Key](nil, nil),
+		proxiesSig:           ui.NewSignalFunc[[]hosts.Proxy](nil, nil),
+		snippetsSig:          ui.NewSignalFunc[[]snippet](nil, nil),
+		forwardsSig:          ui.NewSignalFunc[[]hosts.Forward](nil, nil),
+		settingsSig:          ui.NewSignalFunc(settings{}, nil),
+		localSig:             ui.NewSignalFunc(deviceSettings{}, nil),
+		customGroupsSig:      ui.NewSignalFunc[[]string](nil, slices.Equal),
+		aiChatsSig:           ui.NewSignalFunc[[]aiChatRecord](nil, nil),
+		knownHostsRev:        ui.NewSignal(0),
+		appearanceSig:        ui.NewSignal(""),
+		collapsedGroups:      ui.NewSet[string](),
+		hostsError:           ui.NewSignal(""),
+		activeTag:            ui.NewSignal(""),
+		healthRev:            ui.NewSignal(0),
+		editingRemotePath:    ui.NewSignal(false),
+		remotePathDraft:      ui.NewSignal(""),
+		editingLocalPath:     ui.NewSignal(false),
+		localPathDraft:       ui.NewSignal(""),
+		syncOverwriteAskSig:  ui.NewSignal(false),
+		syncRev:              ui.NewSignal(0),
+		askConflictsSig:      ui.NewSignal(false),
+		sidebarOpen:          ui.NewSignal(true),
+		sidebarWidth:         ui.NewSignal[float32](240),
+		sidebarResizing:      ui.NewSignal(false),
+		filesOpen:            ui.NewSignal(false),
+		filesWidth:           ui.NewSignal[float32](560),
+		filesSplit:           ui.NewSignal[float32](50),
+		filesResizing:        ui.NewSignal(false),
+		aiWidth:              ui.NewSignal[float32](460),
+		aiResizing:           ui.NewSignal(false),
+		lastDrawer:           ui.NewSignal(""),
+		hostFilter:           ui.NewSignal(""),
+		tabsSig:              ui.NewSignalFunc[[]*tab](nil, slices.Equal),
+		activeSig:            ui.NewSignal(0),
+		connectingKeys:       ui.NewSignalFunc[[]string](nil, slices.Equal),
+		connectingPhaseRev:   ui.NewSignal(0),
+		sidebarScroll:        ui.NewScrollState(),
+		notice:               ui.NewSignal(""),
+		promptsHead:          ui.NewSignalFunc[*hostKeyPrompt](nil, func(x, y *hostKeyPrompt) bool { return x == y }),
+		filesPromptRev:       ui.NewSignal(0),
+		fileDelete:           ui.NewSignalFunc[*fileDeleteState](nil, func(x, y *fileDeleteState) bool { return x == y }),
+		deleting:             ui.NewSignalFunc[*hosts.Host](nil, func(x, y *hosts.Host) bool { return x == y }),
+		forwardRev:           ui.NewSignal(0),
+		dragReadyRev:         ui.NewSignal(0),
+		aiActivityRev:        ui.NewSignal(0),
+		askingLock:           ui.NewSignal(false),
+		broadcastOn:          ui.NewSignal(false),
+		broadcast:            ui.NewSet[int](),
+		broadcastAsk:         ui.NewSignalFunc[*broadcastAsk](nil, func(x, y *broadcastAsk) bool { return x == y }),
+		localDirSig:          ui.NewSignal(""),
+		localEntriesSig:      ui.NewSignalFunc[[]localEntry](nil, nil),
+		localErrSig:          ui.NewSignal(""),
+		localFilter:          ui.NewSignal(""),
+		localSortBy:          ui.NewSignal(0),
+		localSortDesc:        ui.NewSignal(false),
+		localHideHidden:      ui.NewSignal(false),
+		localQuickRev:        ui.NewSignal(0),
+		pendingUploadsHead:   ui.NewSignalFunc[*pendingUpload](nil, func(x, y *pendingUpload) bool { return x == y }),
+		pendingDownloadsHead: ui.NewSignalFunc[*pendingDownload](nil, func(x, y *pendingDownload) bool { return x == y }),
+		pendingFoldersHead:   ui.NewSignalFunc[*folderPlan](nil, func(x, y *folderPlan) bool { return x == y }),
+		challengesHead:       ui.NewSignalFunc[*challengeSheet](nil, func(x, y *challengeSheet) bool { return x == y }),
 	}
+	a.allTagsMemo = ui.NewMemoFunc(func() []string {
+		return computeAllTags(a.hostsSig.Get())
+	}, slices.Equal)
+	a.groupsMemo = ui.NewMemoFunc(func() []string {
+		return computeGroups(a.hostsSig.Get(), a.customGroupsSig.Get())
+	}, slices.Equal)
+	a.filteredHostsMemo = ui.NewMemoFunc(func() map[string][]hosts.Host {
+		return computeFilteredHosts(a.hostsSig.Get(), a.hostFilter.Get(), a.activeTag.Get())
+	}, nil)
+	a.knownHostsMemo = ui.NewMemoFunc(func() knownHostsResult {
+		_ = a.knownHostsRev.Get()
+		list, err := a.loadKnownHosts()
+		return knownHostsResult{items: list, err: err}
+	}, nil)
+	a.aiProfilesMemo = ui.NewMemoFunc(func() []aiProfile {
+		return computeConfiguredAIProfiles(a.settingsSig.Get())
+	}, nil)
+	a.activeTabMemo = ui.NewMemoFunc(func() *tab {
+		tabs := a.tabsSig.Get()
+		idx := a.activeSig.Get()
+		if idx < 0 || idx >= len(tabs) {
+			return nil
+		}
+		return tabs[idx]
+	}, func(x, y *tab) bool { return x == y })
+	a.initPanels()
 	return a
+}
+
+func (a *app) initPanels() {
+	a.auth.init()
+	a.setup.init()
+	a.unlock.init()
+	a.groupSheet.init()
+	a.fileOp.init()
+	a.editor.init()
+	a.form.init()
+	a.keyPanel.init()
+	a.proxyPanel.init()
+	a.snippetPanel.init()
+	a.forwardPanel.init()
+	a.settingsPanel.init()
+	a.restore.init()
+	a.pal.init()
+	a.update.init()
+	a.ai.init()
+	a.aiInline.init()
+}
+
+func (a *app) now() time.Time {
+	if a.uiCtx != nil {
+		return a.uiCtx.Now()
+	}
+	return time.Now()
+}
+
+func (a *app) currentTab() *tab {
+	return a.activeTabMemo.Get()
+}
+
+func (a *app) emitVaultData() {
+	a.vaultLocked.Set(a.vault != nil && a.vault.State() == vault.Locked)
+	a.hostsSig.Set(slices.Clone(a.hosts))
+	a.keysSig.Set(slices.Clone(a.keys))
+	a.proxiesSig.Set(slices.Clone(a.proxies))
+	a.snippetsSig.Set(slices.Clone(a.snippets))
+	a.forwardsSig.Set(slices.Clone(a.forwards))
+	a.settingsSig.Set(a.settings)
+	a.customGroupsSig.Set(slices.Clone(a.customGroups))
+	a.aiChatsSig.Set(slices.Clone(a.aiChats))
+	a.appearanceSig.Set(a.settings.Appearance)
+	a.knownHostsRev.Update(func(n int) int { return n + 1 })
+}
+
+func (a *app) emitLocalData() {
+	a.localSig.Set(a.local)
+	a.collapsedGroups.Replace(a.local.CollapsedGroups...)
+}
+
+func (a *app) emitCustomGroups() {
+	a.customGroupsSig.Set(slices.Clone(a.customGroups))
+}
+
+func (a *app) emitAIChats() {
+	a.aiChatsSig.Set(slices.Clone(a.aiChats))
+}
+
+func (a *app) emitKnownHosts() {
+	a.knownHostsRev.Update(func(n int) int { return n + 1 })
+}
+
+func (a *app) emitTabs() {
+	a.tabsSig.Set(slices.Clone(a.tabs))
+	a.activeSig.Set(a.active)
+	a.syncTabDrawers()
+	a.syncBroadcastSource()
+}
+
+func (a *app) setTabs(tabs []*tab, active int) {
+	a.tabs = tabs
+	if len(a.tabs) == 0 {
+		a.active = 0
+	} else {
+		a.active = min(max(active, 0), len(a.tabs)-1)
+	}
+	a.emitTabs()
+}
+
+func (a *app) setActiveTab(idx int) {
+	if len(a.tabs) == 0 {
+		a.active = 0
+	} else {
+		a.active = min(max(idx, 0), len(a.tabs)-1)
+	}
+	a.activeSig.Set(a.active)
+	a.syncTabDrawers()
+	a.syncBroadcastSource()
+}
+
+func (a *app) emitPrompts() {
+	var head *hostKeyPrompt
+	if len(a.prompts) > 0 {
+		head = a.prompts[0]
+	}
+	a.promptsHead.Set(head)
+}
+
+func (a *app) emitChallenges() {
+	var head *challengeSheet
+	if len(a.challenges) > 0 {
+		head = a.challenges[0]
+		head.ensureSignals()
+	}
+	a.challengesHead.Set(head)
+}
+
+func (a *app) emitPendingUploads() {
+	var head *pendingUpload
+	if len(a.pendingUploads) > 0 {
+		head = a.pendingUploads[0]
+	}
+	a.pendingUploadsHead.Set(head)
+}
+
+func (a *app) emitPendingDownloads() {
+	var head *pendingDownload
+	if len(a.pendingDownloads) > 0 {
+		head = a.pendingDownloads[0]
+	}
+	a.pendingDownloadsHead.Set(head)
+}
+
+func (a *app) emitPendingFolders() {
+	var head *folderPlan
+	if len(a.pendingFolders) > 0 {
+		head = a.pendingFolders[0]
+	}
+	a.pendingFoldersHead.Set(head)
+}
+
+func (a *app) emitConnecting() {
+	keys := slices.Sorted(maps.Keys(a.connecting))
+	a.connectingKeys.Set(keys)
+	a.connectingPhaseRev.Update(func(n int) int { return n + 1 })
+}
+
+func (a *app) emitSync() {
+	a.syncOverwriteAskSig.Set(a.syncOverwriteAsk)
+	a.askConflictsSig.Set(a.askConflicts)
+	a.syncRev.Update(func(n int) int { return n + 1 })
+}
+
+func (a *app) emitForward() {
+	a.forwardRev.Update(func(n int) int { return n + 1 })
+}
+
+func (a *app) emitDragReady() {
+	a.dragReadyRev.Update(func(n int) int { return n + 1 })
+}
+
+func (a *app) emitAIActivity() {
+	a.aiActivityRev.Update(func(n int) int { return n + 1 })
+}
+
+func (a *app) emitLocalFiles() {
+	a.localDirSig.Set(a.localDir)
+	a.localEntriesSig.Set(slices.Clone(a.localEntries))
+	a.localErrSig.Set(a.localErr)
+}
+
+func (a *app) healthSig(id string) *ui.Signal[hostHealth] {
+	if sig, ok := a.healthSigs[id]; ok {
+		return sig
+	}
+	sig := ui.NewSignal(a.health[id])
+	a.healthSigs[id] = sig
+	return sig
+}
+
+func (a *app) setHostHealth(id string, h hostHealth) {
+	if a.health == nil {
+		a.health = map[string]hostHealth{}
+	}
+	a.health[id] = h
+	a.healthSig(id).Set(h)
+	a.healthRev.Update(func(n int) int { return n + 1 })
+}
+
+func (a *app) clearHealth() {
+	a.health = map[string]hostHealth{}
+	for _, sig := range a.healthSigs {
+		sig.Set(hostHealth{})
+	}
+	a.healthRev.Update(func(n int) int { return n + 1 })
 }
 
 func (a *app) vaultContext() context.Context {
@@ -498,7 +986,7 @@ func (a *app) askLockVault() {
 		return
 	}
 	if len(a.tabs) > 0 {
-		a.askingLock = true
+		a.askingLock.Set(true)
 		return
 	}
 	a.lockVault()
@@ -518,10 +1006,10 @@ func (a *app) lockVault() {
 	a.syncErr = ""
 	a.syncDifferentVault = false
 	a.syncOverwriteAsk = false
+	a.askConflicts = false
 	a.ignoredConflicts = nil
 	a.stopAllAISessions()
 	a.stopAIMCPServer()
-	clearMarkdownCache()
 	if a.aiFetchTimer != nil {
 		a.aiFetchTimer.Stop()
 		a.aiFetchTimer = nil
@@ -530,10 +1018,10 @@ func (a *app) lockVault() {
 		a.update.installCancel()
 		a.update.installCancel = nil
 	}
-	a.update.sheetOpen = false
-	a.filesOpen = false
+	a.update.resetSheet()
+	a.filesOpen.Set(false)
 	a.filesActiveTabID = 0
-	a.lastDrawer = ""
+	a.lastDrawer.Set("")
 	a.lastCopiedText = ""
 	a.lastCopiedAt = time.Time{}
 	a.lastCopiedTabID = 0
@@ -553,69 +1041,81 @@ func (a *app) lockVault() {
 	a.hosts = nil
 	a.keys = nil
 	a.knownHosts = nil
-	a.cachedKnownHostsRev = 0
-	a.dataRev++
 	a.stopAllTunnels()
 	a.proxies = nil
 	a.snippets = nil
 	a.forwards = nil
 	a.aiChats = nil
-	a.proxyPanel = proxyPanel{}
-	a.snippetPanel = snippetPanel{}
-	a.forwardPanel = forwardPanel{}
+	a.proxyPanel.reset()
+	a.snippetPanel.reset()
+	a.forwardPanel.reset()
 	a.forwardErr = map[string]string{}
+	a.emitForward()
 	a.settings = settings{}
-	a.hostsError = ""
-	a.notice = ""
-	a.hostFilter = ""
-	a.activeTag = ""
-	a.health = map[string]hostHealth{}
-	a.editingRemotePath, a.remotePathDraft = false, ""
-	a.editingLocalPath, a.localPathDraft = false, ""
+	a.hostsError.Set("")
+	a.notice.Set("")
+	a.hostFilter.Set("")
+	a.activeTag.Set("")
+	a.clearHealth()
+	a.editingRemotePath.Set(false)
+	a.remotePathDraft.Set("")
+	a.editingLocalPath.Set(false)
+	a.localPathDraft.Set("")
 	a.openFilesOnHostID = ""
-	a.auth = authSheet{}
+	a.auth.reset()
 	if a.form.testCancel != nil {
 		a.form.testCancel()
 	}
-	a.form = hostForm{}
-	a.deleting = nil
-	a.prompts, a.asking = nil, false
+	a.form.reset()
+	a.deleting.Set(nil)
+	a.prompts = nil
+	a.emitPrompts()
 	// 验证码对话框里可能有用户输了一半的答案；逐个取消，让等待的连接 goroutine 立即结束。
 	for _, ch := range a.challenges {
 		ch.answerChan <- challengeResult{err: errChallengeCancelled} // channel 有 1 个缓冲，每个询问只发送一次
 	}
 	a.challenges = nil
-	a.keyPanel = keyPanel{}
-	a.setup = setupSheet{}
+	a.emitChallenges()
+	a.keyPanel.reset()
+	a.setup.reset()
 	a.clearBackupState()
-	a.settingsPanel = settingsPanel{}
-	a.restore = restorePanel{}
-	a.pal = palette{}
-	a.groupSheet = groupDialogState{}
+	a.settingsPanel.reset()
+	a.restore.reset()
+	a.pal.reset()
+	a.groupSheet.reset()
 	a.customGroups = nil
 	a.connecting = map[string]context.CancelFunc{}
 	a.connectingPhase = map[string]string{}
 	a.connectingHost = map[string]hosts.Host{}
+	a.emitConnecting()
 	a.clickOpenedHostID = ""
 	a.clickOpenedAt = time.Time{}
 	a.skipNextClickHostID = ""
 	a.skipNextClickAt = time.Time{}
 	a.lastScrolledTabID = 0
 	a.clearBroadcast()
-	a.unlock = unlockState{remember: remembered}
-	a.askingLock = false
-	a.editor = editorState{}
-	a.fileOp = fileOpState{}
-	a.fileDelete = nil
+	a.unlock.reset(remembered)
+	a.askingLock.Set(false)
+	a.editor.reset()
+	a.fileOp.reset()
+	a.fileDelete.Set(nil)
 	a.pendingUploads = nil
+	a.emitPendingUploads()
 	a.pendingDownloads = nil
+	a.emitPendingDownloads()
 	a.pendingFolders = nil
+	a.emitPendingFolders()
 	a.localDir = ""
 	a.localEntries = nil
-	a.localFilter = ""
-	a.lastDrawer = ""
-	a.sidebarResizing = false
-	a.toasts = nil
+	a.localErr = ""
+	a.emitLocalFiles()
+	a.localFilter.Set("")
+	a.sidebarResizing.Set(false)
+	a.filesResizing.Set(false)
+	a.aiResizing.Set(false)
+	a.emitSync()
+	a.emitVaultData()
+	a.pendingToasts = nil
 	a.toast(ui.Toast{Title: locales.AppVaultLocked()})
 }
 
@@ -693,6 +1193,7 @@ func (a *app) beginConnect(h hosts.Host, ctx context.Context, cancel context.Can
 	a.connecting[connKey] = cancel
 	a.connectingHost[connKey] = h
 	a.connectingPhase[connKey] = phase
+	a.emitConnecting()
 	return connKey
 }
 
@@ -700,6 +1201,7 @@ func (a *app) endConnect(connKey string) {
 	delete(a.connecting, connKey)
 	delete(a.connectingPhase, connKey)
 	delete(a.connectingHost, connKey)
+	a.emitConnecting()
 }
 
 // open 打开主机：已有会话时切换过去，否则新建连接。
@@ -713,7 +1215,7 @@ func (a *app) open(h hosts.Host) {
 	}
 	for i, t := range a.tabs {
 		if t.host.ID == h.ID {
-			a.active = i
+			a.setActiveTab(i)
 			if _, ok := a.hostByID(h.ID); ok {
 				a.recordRecentHost(h.ID)
 			}
@@ -727,7 +1229,8 @@ func (a *app) open(h hosts.Host) {
 // clickHost 处理侧栏主机行的单击：未打开时发起连接，已打开时切换到对应标签；
 // 并配合 doubleClickHost，避免首次双击的第一下与第二下重复打开两个标签。
 func (a *app) clickHost(h hosts.Host) {
-	if a.skipNextClickHostID == h.ID && time.Since(a.skipNextClickAt) < 500*time.Millisecond {
+	now := a.now()
+	if a.skipNextClickHostID == h.ID && now.Sub(a.skipNextClickAt) < 500*time.Millisecond {
 		a.skipNextClickHostID = ""
 		return
 	}
@@ -736,7 +1239,7 @@ func (a *app) clickHost(h hosts.Host) {
 	a.open(h)
 	if !hadTabOrConnecting && a.isHostConnecting(h.ID) {
 		a.clickOpenedHostID = h.ID
-		a.clickOpenedAt = time.Now()
+		a.clickOpenedAt = now
 	} else {
 		a.clickOpenedHostID = ""
 	}
@@ -744,9 +1247,10 @@ func (a *app) clickHost(h hosts.Host) {
 
 // doubleClickHost 处理侧栏主机行的双击：若主机已打开（或正在后续连接），每次双击都新建一个标签。
 func (a *app) doubleClickHost(h hosts.Host) {
+	now := a.now()
 	a.skipNextClickHostID = h.ID
-	a.skipNextClickAt = time.Now()
-	if a.clickOpenedHostID == h.ID && time.Since(a.clickOpenedAt) < 600*time.Millisecond {
+	a.skipNextClickAt = now
+	if a.clickOpenedHostID == h.ID && now.Sub(a.clickOpenedAt) < 600*time.Millisecond {
 		// 首次双击的第一下点击刚刚发起了首个连接，第二下不重复打开第二个标签。
 		a.clickOpenedHostID = ""
 		return
@@ -776,12 +1280,12 @@ func (a *app) connectWithLayout(h hosts.Host, creds map[int]credential, layout *
 		return
 	}
 
-	a.notice = ""
+	a.notice.Set("")
 	ctx, cancel := context.WithCancel(context.Background())
 	cfg, route, used, chain, err := a.prepareDialConfig(ctx, h, creds)
 	if err != nil {
 		cancel()
-		a.notice = err.Error()
+		a.notice.Set(err.Error())
 		return
 	}
 	connKey := a.beginConnect(h, ctx, cancel, "正在建立连接与验证身份…")
@@ -808,6 +1312,7 @@ func (a *app) connectWithLayout(h hosts.Host, creds map[int]credential, layout *
 				}
 				if _, ok := a.connecting[connKey]; ok {
 					a.connectingPhase[connKey] = "正在打开远程终端…"
+					a.emitConnecting()
 				}
 			})
 			shells = make([]*sshconn.Shell, leafCount)
@@ -882,7 +1387,9 @@ func (a *app) probeDistroAsync(h hosts.Host, client *sshconn.Client) {
 			_ = a.apply(hostChange(cur))
 			for _, tb := range a.tabs {
 				if tb.host.ID == cur.ID {
-					tb.host.Distro = distro
+					upd := tb.host
+					upd.Distro = distro
+					tb.setHost(upd)
 				}
 			}
 		})
@@ -1072,9 +1579,9 @@ func (a *app) connectFailed(ctx context.Context, h hosts.Host, route []hosts.Hos
 	switch {
 	case errors.As(err, &changed):
 		// 最需要讲清楚的安全事件：说明风险，并给出确实需要时的处理办法。
-		a.notice = locales.AppHostKeyMismatch(who.Name, changed.Host)
+		a.notice.Set(locales.AppHostKeyMismatch(who.Name, changed.Host))
 	case errors.Is(err, sshconn.ErrHostKeyRejected):
-		a.notice = locales.AppHostKeyNotTrusted(who.Name)
+		a.notice.Set(locales.AppHostKeyNotTrusted(who.Name))
 	case errors.Is(err, sshconn.ErrKeyEncrypted):
 		a.askSecret(h, who, hop, creds, true, locales.AppKeyEncryptedContinue())
 		return
@@ -1086,14 +1593,14 @@ func (a *app) connectFailed(ctx context.Context, h hosts.Host, route []hosts.Hos
 		a.askSecret(h, who, hop, creds, true, message)
 		return
 	case errors.Is(err, errChallengeCancelled):
-		a.notice = locales.AppChallengeIncomplete(who.Name)
+		a.notice.Set(locales.AppChallengeIncomplete(who.Name))
 	case errors.Is(err, sshconn.ErrNoAuthMethod):
 		a.askSecret(h, who, hop, creds, false, "")
 		return
 	case errors.Is(err, sshconn.ErrAgentUnavailable):
-		a.notice = fmt.Sprintf("没有连接 %s：这台主机开启了转发 ssh-agent，但本机没有可用的 ssh-agent。先启动 ssh-agent，或编辑这台主机关掉转发。", who.Name)
+		a.notice.Set(fmt.Sprintf("没有连接 %s：这台主机开启了转发 ssh-agent，但本机没有可用的 ssh-agent。先启动 ssh-agent，或编辑这台主机关掉转发。", who.Name))
 	case errors.Is(err, sshconn.ErrAgentForwardDenied):
-		a.notice = fmt.Sprintf("%s 拒绝转发 ssh-agent。请在主机设置里关掉“转发 ssh-agent”，或换一台允许转发的服务器。", who.Name)
+		a.notice.Set(fmt.Sprintf("%s 拒绝转发 ssh-agent。请在主机设置里关掉“转发 ssh-agent”，或换一台允许转发的服务器。", who.Name))
 	case errors.Is(err, sshconn.ErrAuthFailed):
 		// 这次带了密码还失败，说明是密码本身不对；否则只是还没输入过。
 		message := ""
@@ -1106,7 +1613,7 @@ func (a *app) connectFailed(ctx context.Context, h hosts.Host, route []hosts.Hos
 		a.askSecret(h, who, hop, creds, false, message)
 		return
 	default:
-		a.notice = friendlySSHConnectError(who.Name, err)
+		a.notice.Set(friendlySSHConnectError(who.Name, err))
 	}
 	if a.openFilesOnHostID == h.ID {
 		a.openFilesOnHostID = ""
@@ -1124,14 +1631,23 @@ func (a *app) askSecret(target, who hosts.Host, hop int, creds map[int]credentia
 		c.password, c.storedPassword = "", false
 	}
 	kept[hop] = c
-	a.auth = authSheet{open: true, fresh: true, target: target, host: who, hop: hop, via: who.ID != target.ID,
-		creds: kept, passphrase: passphrase, message: message, remember: true}
+	a.auth.reset()
+	a.auth.target = target
+	a.auth.host = who
+	a.auth.hop = hop
+	a.auth.via = who.ID != target.ID
+	a.auth.creds = kept
+	a.auth.passphrase = passphrase
+	a.auth.message = message
+	a.auth.remember.Set(true)
+	a.auth.open.Set(true)
 }
 
 // submitSecret 用输入的密码或口令重新连接，然后立刻清空面板。勾选了“记住”而保险库还没有
 // 主密码时，先设置主密码：秘密不能写进未加密的保险库。
 func (a *app) submitSecret() {
-	if _, saved := a.hostByID(a.auth.host.ID); a.auth.remember && saved && a.vault.State() == vault.Unprotected {
+	remember := a.auth.remember.Peek()
+	if _, saved := a.hostByID(a.auth.host.ID); remember && saved && a.vault.State() == vault.Unprotected {
 		a.requireProtection(a.submitSecret)
 		return
 	}
@@ -1139,15 +1655,16 @@ func (a *app) submitSecret() {
 	if creds == nil {
 		creds = map[int]credential{}
 	}
+	secret := a.auth.secret.Peek()
 	c := creds[a.auth.hop]
 	if a.auth.passphrase {
-		c.passphrase, c.savePassphrase = a.auth.secret, a.auth.remember
+		c.passphrase, c.savePassphrase = secret, remember
 	} else {
-		c.password, c.savePassword = a.auth.secret, a.auth.remember
+		c.password, c.savePassword = secret, remember
 	}
 	creds[a.auth.hop] = c
 	target := a.auth.target
-	a.auth = authSheet{}
+	a.auth.reset()
 	a.connect(target, creds)
 }
 
@@ -1155,6 +1672,7 @@ func (a *app) addTab(h hosts.Host, client *sshconn.Client, shell *sshconn.Shell)
 	a.nextID++
 	ctx, stop := context.WithCancel(context.Background())
 	t := &tab{id: a.nextID, host: h, client: client, stop: stop}
+	t.initSignals()
 	leaf, err := a.newPane(t, shell)
 	if err != nil {
 		stop()
@@ -1162,30 +1680,30 @@ func (a *app) addTab(h hosts.Host, client *sshconn.Client, shell *sshconn.Shell)
 			shell.Close()
 			client.Close()
 		}()
-		a.notice = locales.AppTerminalStartFailed(friendlyTerminalError(err))
+		a.notice.Set(locales.AppTerminalStartFailed(friendlyTerminalError(err)))
 		return
 	}
-	t.root, t.focus = leaf, leaf
-	a.arrived[leaf.id] = true
-	a.tabs = append(a.tabs, t)
-	a.active = len(a.tabs) - 1
+	t.root = leaf
+	t.setFocus(leaf)
+	t.emitTree()
+	a.setTabs(append(slices.Clone(a.tabs), t), len(a.tabs))
 	if _, ok := a.hostByID(h.ID); ok {
 		a.recordRecentHost(h.ID)
 	}
 	go a.watchLatency(ctx, t, t.client, a.pingInterval)
 	if a.openFilesOnHostID != "" && a.openFilesOnHostID == h.ID {
 		a.openFilesOnHostID = ""
-		t.filesOpen = true
+		t.filesOpen.Set(true)
 		t.lastDrawer = "files"
 	}
-	if t.filesOpen {
+	if t.filesOpen.Peek() {
 		a.ensureFiles(t)
 	}
 	a.syncTabDrawers()
 	a.saveSessionLayout()
 	a.syncHostForwards(h.ID)
 	if a.shouldAutoMonitor(h.ID) {
-		t.monitorOpen = true
+		t.monitorOpen.Set(true)
 		a.startTabMonitor(t)
 	}
 }
@@ -1194,19 +1712,20 @@ func (a *app) addTabWithConn(h hosts.Host, conn shellConn, closer io.Closer) {
 	a.nextID++
 	_, stop := context.WithCancel(context.Background())
 	t := &tab{id: a.nextID, host: h, conn: closer, stop: stop}
+	t.initSignals()
 	leaf, err := a.newPaneWithConn(t, nil, conn)
 	if err != nil {
 		stop()
 		if closer != nil {
 			_ = closer.Close()
 		}
-		a.notice = locales.AppTerminalStartFailed(friendlyTerminalError(err))
+		a.notice.Set(locales.AppTerminalStartFailed(friendlyTerminalError(err)))
 		return
 	}
-	t.root, t.focus = leaf, leaf
-	a.arrived[leaf.id] = true
-	a.tabs = append(a.tabs, t)
-	a.active = len(a.tabs) - 1
+	t.root = leaf
+	t.setFocus(leaf)
+	t.emitTree()
+	a.setTabs(append(slices.Clone(a.tabs), t), len(a.tabs))
 	if _, ok := a.hostByID(h.ID); ok {
 		a.recordRecentHost(h.ID)
 	}
@@ -1217,7 +1736,7 @@ func (a *app) connectTelnet(h hosts.Host) {
 	if !a.hasTabForHost(h.ID) && a.isHostConnecting(h.ID) {
 		return
 	}
-	a.notice = ""
+	a.notice.Set("")
 	ctx, cancel := context.WithCancel(context.Background())
 	connKey := a.beginConnect(h, ctx, cancel, "正在连接 Telnet…")
 
@@ -1236,7 +1755,7 @@ func (a *app) connectTelnet(h hosts.Host) {
 				if ctx.Err() != nil {
 					return
 				}
-				a.notice = friendlyTelnetError(err)
+				a.notice.Set(friendlyTelnetError(err))
 				return
 			}
 			if ctx.Err() != nil {
@@ -1252,7 +1771,7 @@ func (a *app) connectSerial(h hosts.Host) {
 	if a.isHostConnecting(h.ID) {
 		return
 	}
-	a.notice = ""
+	a.notice.Set("")
 	ctx, cancel := context.WithCancel(context.Background())
 	connKey := a.beginConnect(h, ctx, cancel, "正在打开串口…")
 
@@ -1277,7 +1796,7 @@ func (a *app) connectSerial(h hosts.Host) {
 				if ctx.Err() != nil {
 					return
 				}
-				a.notice = friendlySerialError(err, h.Address)
+				a.notice.Set(friendlySerialError(err, h.Address))
 				return
 			}
 			if ctx.Err() != nil {
@@ -1294,16 +1813,21 @@ func (a *app) openSearch(t *tab) {
 		return
 	}
 	p := t.focus
-	p.searchOpen = true
-	p.searchHandle.SelectAll()
-	if p.searchQuery != "" {
-		p.term.Search(p.searchQuery)
+	p.initSignals()
+	p.searchOpen.Set(true)
+	if p.searchInput != nil && p.searchInput.Valid() {
+		p.searchInput.Focus()
+		p.searchInput.SetTextSelection(0, len([]rune(p.searchQuery.Peek())))
+	}
+	if q := p.searchQuery.Peek(); q != "" {
+		p.term.Search(q)
 	}
 }
 
 func (a *app) closeSearch(p *pane) {
-	p.searchOpen = false
-	p.termHandle.Focus()
+	p.initSignals()
+	p.searchOpen.Set(false)
+	p.termEl.Focus()
 	p.term.EndSearch()
 }
 
@@ -1356,6 +1880,7 @@ func (a *app) addTabWithLayout(h hosts.Host, client *sshconn.Client, shells []*s
 	a.nextID++
 	ctx, stop := context.WithCancel(context.Background())
 	t := &tab{id: a.nextID, host: h, client: client, stop: stop, restoreSlot: slot}
+	t.initSignals()
 	idx := 0
 	root, err := a.restorePaneNode(t, shells, &idx, layout)
 	if err != nil {
@@ -1366,14 +1891,12 @@ func (a *app) addTabWithLayout(h hosts.Host, client *sshconn.Client, shells []*s
 			}
 			client.Close()
 		}()
-		a.notice = locales.AppTerminalStartFailed(friendlyTerminalError(err))
+		a.notice.Set(locales.AppTerminalStartFailed(friendlyTerminalError(err)))
 		return
 	}
 	t.root = root
-	t.focus = firstLeaf(root)
-	root.each(func(p *pane) {
-		a.arrived[p.id] = true
-	})
+	t.setFocus(firstLeaf(root))
+	t.emitTree()
 	a.insertRestoredTab(t)
 	if _, ok := a.hostByID(h.ID); ok {
 		a.recordRecentHost(h.ID)
@@ -1381,17 +1904,17 @@ func (a *app) addTabWithLayout(h hosts.Host, client *sshconn.Client, shells []*s
 	go a.watchLatency(ctx, t, t.client, a.pingInterval)
 	if a.openFilesOnHostID != "" && a.openFilesOnHostID == h.ID {
 		a.openFilesOnHostID = ""
-		t.filesOpen = true
+		t.filesOpen.Set(true)
 		t.lastDrawer = "files"
 	}
-	if t.filesOpen {
+	if t.filesOpen.Peek() {
 		a.ensureFiles(t)
 	}
 	a.syncTabDrawers()
 	a.saveSessionLayout()
 	a.syncHostForwards(h.ID)
 	if a.shouldAutoMonitor(h.ID) {
-		t.monitorOpen = true
+		t.monitorOpen.Set(true)
 		a.startTabMonitor(t)
 	}
 }
@@ -1400,9 +1923,9 @@ func (a *app) addTabWithLayout(h hosts.Host, client *sshconn.Client, shells []*s
 // 按上次会话里的位置插入，只有上次激活的那个标签连上时才切换过去，
 // 免得恢复过程中用户刚切换的标签被抢走。普通连接（slot 为 0）照常放到最后并切换过去。
 func (a *app) insertRestoredTab(t *tab) {
+	t.initSignals()
 	if t.restoreSlot == 0 {
-		a.tabs = append(a.tabs, t)
-		a.active = len(a.tabs) - 1
+		a.setTabs(append(slices.Clone(a.tabs), t), len(a.tabs))
 		return
 	}
 	at := 0
@@ -1412,13 +1935,15 @@ func (a *app) insertRestoredTab(t *tab) {
 		}
 	}
 	current := a.current()
-	a.tabs = slices.Insert(a.tabs, at, t)
+	nextTabs := slices.Insert(slices.Clone(a.tabs), at, t)
+	var nextActive int
 	switch {
 	case t.restoreSlot == a.restoreActive || current == nil:
-		a.active = at
+		nextActive = at
 	default:
-		a.active = slices.Index(a.tabs, current)
+		nextActive = slices.Index(nextTabs, current)
 	}
+	a.setTabs(nextTabs, nextActive)
 }
 
 func (a *app) restorePaneNode(t *tab, shells []*sshconn.Shell, idx *int, layout *savedPane) (*pane, error) {
@@ -1444,13 +1969,15 @@ func (a *app) restorePaneNode(t *tab, shells []*sshconn.Shell, idx *int, layout 
 		pct = 50
 	}
 	a.nextID++
-	return &pane{
+	sp := &pane{
 		id:       a.nextID,
 		first:    first,
 		second:   second,
 		vertical: layout.Vertical,
-		percent:  pct,
-	}, nil
+	}
+	sp.initSignals()
+	sp.percent.Set(pct)
+	return sp, nil
 }
 
 // openLocalTerminal 打开本机终端标签。
@@ -1465,20 +1992,21 @@ func (a *app) openLocalTerminal() {
 			Name: "本机",
 		},
 	}
-	pane, err := a.newPane(t, nil)
+	t.initSignals()
+	leaf, err := a.newPane(t, nil)
 	if err != nil {
-		a.notice = locales.AppLocalTerminalStartFailed(friendlyTerminalError(err))
+		a.notice.Set(locales.AppLocalTerminalStartFailed(friendlyTerminalError(err)))
 		return
 	}
-	t.root = pane
-	t.focus = pane
-	a.tabs = append(a.tabs, t)
-	a.active = len(a.tabs) - 1
-	a.arrived[pane.id] = true
+	t.root = leaf
+	t.setFocus(leaf)
+	t.emitTree()
+	a.setTabs(append(slices.Clone(a.tabs), t), len(a.tabs))
 }
 
 // createTerminal 创建终端控件。conn 为 nil 时是本地终端：插件在伪终端里运行本机 shell。
 func (a *app) createTerminal(t *tab, p *pane, conn shellConn, shell *sshconn.Shell) (*terminal.Terminal, error) {
+	p.initSignals()
 	opts := terminal.Options{
 		Font:             a.terminalFont(),
 		Theme:            a.terminalTheme(false),
@@ -1490,6 +2018,9 @@ func (a *app) createTerminal(t *tab, p *pane, conn shellConn, shell *sshconn.She
 		Padding:          terminal.Padding{X: 10, Y: 8},
 		ShellIntegration: true, // 支持 OSC 133 提示符标记：本地 zsh 自动注入，远端发送标记时在改宽前先清旧提示符避免重影
 		NoExitMessage:    true, // Serval 已在顶栏和断开横幅显示会话结束并支持回车重连
+		OnTitle: func(string) {
+			a.post(func() { a.syncPanePrompt(t, p) })
+		},
 		OnExit: func(int) {
 			a.post(func() { a.paneEnded(t, p, shell) })
 		},
@@ -1505,10 +2036,26 @@ func (a *app) createTerminal(t *tab, p *pane, conn shellConn, shell *sshconn.She
 			})
 		},
 		OnSearch: func(s terminal.SearchStatus) {
-			a.post(func() { p.searchStatus = s })
+			a.post(func() {
+				p.initSignals()
+				p.searchStatus.Set(s)
+			})
+		},
+		OnDrop: func(paths []string) bool {
+			if len(paths) == 0 || t.local || t.client == nil || p.ended {
+				return false
+			}
+			a.uploadDropped(t, p, paths)
+			p.fileDrag.Set(false)
+			return true
 		},
 	}
 	opts.OnKey = func(mods ui.Modifiers, key ui.Key) bool {
+		// Linux / Windows 下 chromeShortcut() 是 Ctrl+Shift：终端视图在视图外层 Shortcut 运行前会截走非复制粘贴键，
+		// 因此在 OnKey 里优先放行应用工作区快捷键（KeyC/KeyV 不在此列，仍交给终端复制粘贴）。
+		if runtime.GOOS != "darwin" && a.handleChromeShortcut(mods, key) {
+			return true
+		}
 		// 会话已结束且不在自动重连中时，在终端按 Enter 直接触发重连。
 		if mods == 0 && key == ui.KeyEnter && p.ended && !t.reconnecting && slices.Contains(a.tabs, t) {
 			a.reconnect(t)
@@ -1563,8 +2110,13 @@ func (a *app) createTerminal(t *tab, p *pane, conn shellConn, shell *sshconn.She
 			if p.prompt != nil {
 				if u, d, changed := p.prompt.feed(b); changed {
 					a.post(func() {
-						p.promptUser, p.promptDir = u, d
+						p.setPrompt(u, d)
+						if t.filesOpen != nil && t.filesOpen.Peek() && t.focus == p {
+							a.followCwd(t)
+						}
 					})
+				} else if bytes.Contains(b, []byte("\x1b]7;")) {
+					a.post(func() { a.syncPanePrompt(t, p) })
 				}
 			}
 			if p.log == nil {
@@ -1599,6 +2151,7 @@ func (a *app) newPane(t *tab, shell *sshconn.Shell) (*pane, error) {
 func (a *app) newPaneWithConn(t *tab, shell *sshconn.Shell, conn shellConn) (*pane, error) {
 	a.nextID++
 	p := &pane{id: a.nextID, log: &sessionLog{}, shell: shell, conn: conn}
+	p.initSignals()
 	term, err := a.createTerminal(t, p, conn, shell)
 	if err != nil {
 		return nil, err
@@ -1677,9 +2230,12 @@ func (a *app) watchLatency(ctx context.Context, t *tab, client *sshconn.Client, 
 				if ctx.Err() != nil {
 					return // 这路保活已被取消（会话关闭或重连换了新连接），结果作废
 				}
+				t.initSignals()
 				t.stalled = stalled
+				t.stalledSig.Set(stalled)
 				if !stalled {
 					t.latency = rtt
+					t.latencySig.Set(rtt)
 				}
 				if stalled && !t.reconnecting {
 					a.startAutoReconnect(t)
@@ -1722,10 +2278,12 @@ func (a *app) split(t *tab, vertical bool) {
 	if t == nil || (!t.local && (t.client == nil || t.reconnecting)) || t.splitting {
 		return
 	}
+	t.initSignals()
 	client := t.client
 	isLocal := t.local
 	shellTimeout := a.shellTimeout()
 	t.splitting = true
+	t.splittingSig.Set(true)
 	go func() {
 		var shell *sshconn.Shell
 		var err error
@@ -1736,8 +2294,9 @@ func (a *app) split(t *tab, vertical bool) {
 		}
 		a.post(func() {
 			t.splitting = false
+			t.splittingSig.Set(false)
 			if err != nil {
-				a.notice = "拆分窗格失败：" + strings.TrimPrefix(friendlySSHConnectError("", err), "连接失败：")
+				a.notice.Set("拆分窗格失败：" + strings.TrimPrefix(friendlySSHConnectError("", err), "连接失败："))
 				return
 			}
 			if !slices.Contains(a.tabs, t) || (!isLocal && t.client != client) {
@@ -1751,15 +2310,17 @@ func (a *app) split(t *tab, vertical bool) {
 				if shell != nil {
 					go shell.Close()
 				}
-				a.notice = locales.AppTerminalStartFailed(friendlyTerminalError(err))
+				a.notice.Set(locales.AppTerminalStartFailed(friendlyTerminalError(err)))
 				return
 			}
 			// 叶子节点的指针必须保持不变：它的退出回调捕获了这个指针。
 			a.nextID++
 			target := t.focus
-			t.replace(target, &pane{id: a.nextID, first: target, second: leaf, vertical: vertical, percent: 50})
-			t.focus = leaf
-			a.arrived[leaf.id] = true
+			sp := &pane{id: a.nextID, first: target, second: leaf, vertical: vertical}
+			sp.initSignals()
+			sp.percent.Set(50)
+			t.replace(target, sp)
+			t.setFocus(leaf)
 			// 新窗格还没加入广播。焦点已经移走，不能再把原来那个窗格的写入镜像出去。
 			a.syncBroadcastSource()
 			a.saveSessionLayout()
@@ -1771,6 +2332,7 @@ func (a *app) split(t *tab, vertical bool) {
 func (t *tab) replace(old, replacement *pane) {
 	if t.root == old {
 		t.root = replacement
+		t.emitTree()
 		return
 	}
 	var walk func(*pane)
@@ -1789,6 +2351,7 @@ func (t *tab) replace(old, replacement *pane) {
 		}
 	}
 	walk(t.root)
+	t.emitTree()
 }
 
 // closeFocused 关闭当前窗格；最后一个窗格关闭时关闭整个标签。
@@ -1833,12 +2396,13 @@ func (a *app) closePane(t *tab, closing *pane) {
 	t.replace(parent, sibling)
 	if t.focus == closing || t.focus == nil {
 		// 焦点若在已关闭窗格上，落到兄弟分支的第一个叶子。
-		t.focus = nil
+		var nextFocus *pane
 		sibling.each(func(p *pane) {
-			if t.focus == nil {
-				t.focus = p
+			if nextFocus == nil {
+				nextFocus = p
 			}
 		})
+		t.setFocus(nextFocus)
 	}
 	// removeBroadcast 时焦点可能还在要关掉的窗格上，这里按新焦点再算一次镜像源。
 	a.syncBroadcastSource()
@@ -1876,8 +2440,8 @@ func (a *app) focusPaneStep(t *tab, delta int) {
 		cur = 0
 	}
 	next := leaves[(cur+delta%len(leaves)+len(leaves))%len(leaves)]
-	t.focus = next
-	next.termHandle.Focus()
+	t.setFocus(next)
+	next.termEl.Focus()
 	a.syncBroadcastSource()
 	a.saveSessionLayout()
 }
@@ -1933,11 +2497,11 @@ func (a *app) closeTab(t *tab) {
 	}
 	// 这个标签下还开着有未保存修改的文件时，先确认放弃修改，确认后再关标签；
 	// 直接关会把编辑器里没保存的内容悄悄丢掉。确认框开着期间不再重复触发。
-	if a.editor.open && a.editor.tab == t && a.editor.dirty {
-		if a.editor.askDiscard {
+	if a.editor.open.Peek() && a.editor.tab == t && a.editor.dirty.Peek() {
+		if a.editor.askDiscard.Peek() {
 			return
 		}
-		a.editor.askDiscard = true
+		a.editor.askDiscard.Set(true)
 		a.editor.closeAfterDiscard = t
 		return
 	}
@@ -1947,15 +2511,17 @@ func (a *app) closeTab(t *tab) {
 	a.clearTabDragOut(t.id)
 	a.cancelFloatingQueueTimer(t)
 	if t.id == a.filesActiveTabID {
-		a.filesOpen = false
-		a.lastDrawer = ""
+		a.filesOpen.Set(false)
+		a.lastDrawer.Set("")
 		a.filesActiveTabID = 0
 	}
 	hostID := t.host.ID
-	a.tabs = slices.Delete(a.tabs, i, i+1)
-	if a.active >= len(a.tabs) {
-		a.active = max(0, len(a.tabs)-1)
+	nextTabs := slices.Delete(slices.Clone(a.tabs), i, i+1)
+	nextActive := a.active
+	if nextActive >= len(nextTabs) {
+		nextActive = max(0, len(nextTabs)-1)
 	}
+	a.setTabs(nextTabs, nextActive)
 	a.saveSessionLayout()
 	// 先关掉这条连接上的转发，再关连接本身；还有同主机会话时，等端口释放后再改挂过去。
 	a.stopTunnelsForTab(t.id, func() {
@@ -2007,9 +2573,9 @@ func (a *app) closeAll() {
 	}
 	a.stopAllAISessions()
 	a.stopAIMCPServer()
-	a.filesOpen = false
+	a.filesOpen.Set(false)
 	a.filesActiveTabID = 0
-	a.lastDrawer = ""
+	a.lastDrawer.Set("")
 	a.saveSessionLayout()
 	byTab := map[int][]*liveTunnel{}
 	tabIDs := map[int]bool{}
@@ -2038,7 +2604,7 @@ func (a *app) closeAll() {
 			t.close()
 		}()
 	}
-	a.tabs = nil
+	a.setTabs(nil, 0)
 	a.clearBroadcast()
 }
 
@@ -2085,11 +2651,12 @@ func (a *app) cancelReconnect(t *tab) {
 	}
 	t.reconnecting = false
 	t.reconnectAttempt = 0
+	t.emitReconnect()
 	t.root.each(func(p *pane) {
-		p.ended = true
+		p.setEnded(true)
 	})
 	if t.focus != nil {
-		t.focus.termHandle.Focus()
+		t.focus.termEl.Focus()
 	}
 }
 
@@ -2099,6 +2666,7 @@ func (a *app) startAutoReconnect(t *tab) {
 	}
 	t.reconnecting = true
 	t.reconnectAttempt = 1
+	t.emitReconnect()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.reconnectCancel = cancel
 	a.retryReconnect(ctx, t, 1)
@@ -2127,10 +2695,10 @@ func (a *app) stopReconnect(t *tab, err error) {
 	a.cancelReconnect(t)
 	var changed *sshconn.HostKeyChangedError
 	if errors.As(err, &changed) {
-		a.notice = locales.AppHostKeyMismatchReconnect(t.host.Name)
+		a.notice.Set(locales.AppHostKeyMismatchReconnect(t.host.Name))
 		return
 	}
-	a.notice = locales.AppReconnectStopped(t.host.Name, strings.TrimPrefix(friendlySSHConnectError("", err), "连接失败："))
+	a.notice.Set(locales.AppReconnectStopped(t.host.Name, strings.TrimPrefix(friendlySSHConnectError("", err), "连接失败：")))
 }
 
 func (a *app) shellTimeout() time.Duration {
@@ -2151,6 +2719,7 @@ func (a *app) retryReconnect(ctx context.Context, t *tab, attempt int) {
 		return
 	}
 	t.reconnectAttempt = attempt
+	t.emitReconnect()
 	cfg, _, _, _, err := a.prepareDialConfig(ctx, t.host, nil)
 	if err != nil {
 		// 主机配置本身有问题（私钥被删、跳板机写错），重试不会好转。
@@ -2226,6 +2795,7 @@ func (a *app) retryReconnect(ctx context.Context, t *tab, attempt int) {
 }
 
 func (a *app) finishReconnect(t *tab, client *sshconn.Client, shells map[*pane]*sshconn.Shell) {
+	t.initSignals()
 	if t.reconnectTimer != nil {
 		t.reconnectTimer.Stop()
 		t.reconnectTimer = nil
@@ -2233,6 +2803,8 @@ func (a *app) finishReconnect(t *tab, client *sshconn.Client, shells map[*pane]*
 	t.reconnecting = false
 	t.reconnectAttempt = 0
 	t.stalled = false
+	t.stalledSig.Set(false)
+	t.emitReconnect()
 	if t.reconnectCancel != nil {
 		t.reconnectCancel()
 		t.reconnectCancel = nil
@@ -2255,14 +2827,14 @@ func (a *app) finishReconnect(t *tab, client *sshconn.Client, shells map[*pane]*
 	}
 	t.remoteHome = ""
 	t.userInfos = nil
-	if t.filesOpen && a.current() == t {
+	if t.filesOpen.Peek() && a.current() == t {
 		a.ensureFiles(t)
 	}
 	t.stop()
 	ctx, stop := context.WithCancel(context.Background())
 	t.stop = stop
 	go a.watchLatency(ctx, t, t.client, a.pingInterval)
-	if t.monitorOpen {
+	if t.monitorOpen.Peek() {
 		a.stopTabMonitor(t)
 		a.startTabMonitor(t)
 	}
@@ -2271,14 +2843,14 @@ func (a *app) finishReconnect(t *tab, client *sshconn.Client, shells map[*pane]*
 		shell := shells[p]
 		delete(shells, p)
 		if shell == nil {
-			p.ended = true
+			p.setEnded(true)
 			return
 		}
 		oldTerm := p.term
 		term, err := a.createTerminal(t, p, shell, shell)
 		if err != nil {
 			go shell.Close()
-			p.ended = true
+			p.setEnded(true)
 			return
 		}
 		if oldTerm != nil {
@@ -2287,11 +2859,13 @@ func (a *app) finishReconnect(t *tab, client *sshconn.Client, shells map[*pane]*
 		p.term = term
 		p.shell = shell
 		p.conn = shell
-		p.zmodem = nil
-		p.ended = false
-		p.promptUser, p.promptDir, p.lastTermDir, p.lastTermTitle = "", "", "", ""
+		p.setZmodem(nil)
+		p.setEnded(false)
+		p.lastTermDir, p.lastTermTitle = "", ""
+		p.setPrompt("", "")
 		a.ensureSessionLog(t, p)
 	})
+	t.emitTree()
 	if len(shells) > 0 {
 		go func() {
 			for _, sh := range shells {
@@ -2309,9 +2883,13 @@ func savePane(p *pane) *savedPane {
 	if p.term != nil {
 		return &savedPane{}
 	}
+	pct := float32(50)
+	if p.percent != nil {
+		pct = p.percent.Peek()
+	}
 	return &savedPane{
 		Vertical: p.vertical,
-		Percent:  p.percent,
+		Percent:  pct,
 		First:    savePane(p.first),
 		Second:   savePane(p.second),
 	}
@@ -2371,13 +2949,17 @@ func firstLeaf(p *pane) *pane {
 func (a *app) confirmHostKey(ctx context.Context, info sshconn.HostKeyInfo) bool {
 	answer := make(chan bool, 1)
 	prompt := &hostKeyPrompt{info: info, answer: answer}
-	a.post(func() { a.prompts = append(a.prompts, prompt) })
+	a.post(func() {
+		a.prompts = append(a.prompts, prompt)
+		a.emitPrompts()
+	})
 	select {
 	case v := <-answer:
 		return v
 	case <-ctx.Done():
 		a.post(func() {
 			a.prompts = slices.DeleteFunc(a.prompts, func(p *hostKeyPrompt) bool { return p == prompt })
+			a.emitPrompts()
 		})
 		return false
 	}
@@ -2395,8 +2977,6 @@ func (a *app) askChallenge(ctx context.Context, host hosts.Host, name, instructi
 	}
 	ch := make(chan challengeResult, 1)
 	prompt := &challengeSheet{
-		open:        true,
-		fresh:       true,
 		host:        host,
 		name:        name,
 		instruction: instruction,
@@ -2404,7 +2984,10 @@ func (a *app) askChallenge(ctx context.Context, host hosts.Host, name, instructi
 		answers:     make([]string, len(questions)),
 		answerChan:  ch,
 	}
-	a.post(func() { a.challenges = append(a.challenges, prompt) })
+	a.post(func() {
+		a.challenges = append(a.challenges, prompt)
+		a.emitChallenges()
+	})
 	select {
 	case res := <-ch:
 		return res.answers, res.err
@@ -2464,6 +3047,7 @@ func (a *app) currentChallenge() *challengeSheet {
 
 func (a *app) removeChallenge(c *challengeSheet) {
 	a.challenges = slices.DeleteFunc(a.challenges, func(x *challengeSheet) bool { return x == c })
+	a.emitChallenges()
 }
 
 // submitChallenge 交出当前询问的回答。答案只经 channel 交给连接 goroutine，不留在界面状态里。
@@ -2472,8 +3056,17 @@ func (a *app) submitChallenge() {
 	if ch == nil {
 		return
 	}
+	answers := make([]string, len(ch.questions))
+	for i := range ch.questions {
+		if i < len(ch.answerSigs) && ch.answerSigs[i] != nil {
+			answers[i] = ch.answerSigs[i].Peek()
+		} else if i < len(ch.answers) {
+			answers[i] = ch.answers[i]
+		}
+	}
+	ch.answers = answers
 	a.removeChallenge(ch)
-	ch.answerChan <- challengeResult{answers: ch.answers}
+	ch.answerChan <- challengeResult{answers: answers}
 }
 
 func (a *app) cancelChallenge() {
@@ -2495,23 +3088,24 @@ func (a *app) floatingQueueHideDelay() time.Duration {
 // setFilesOpen 切换标签页的文件抽屉开关，并在收起时仅在仍有活跃传输时交接给右下角浮层。
 func (a *app) setFilesOpen(t *tab, open bool) {
 	if t == nil {
-		a.filesOpen = false
+		a.filesOpen.Set(false)
 		return
 	}
-	t.filesOpen = open
+	t.initSignals()
+	t.filesOpen.Set(open)
 	if a.current() == t {
-		a.filesOpen = open
+		a.filesOpen.Set(open)
 	}
 	if open {
-		t.floatingQueue = false
+		t.floatingQueue.Set(false)
 		a.cancelFloatingQueueTimer(t)
 		return
 	}
 	if hasActiveTransfer(t) {
-		t.floatingQueue = true
+		t.floatingQueue.Set(true)
 		return
 	}
-	t.floatingQueue = false
+	t.floatingQueue.Set(false)
 	a.cancelFloatingQueueTimer(t)
 }
 
@@ -2520,17 +3114,19 @@ func (a *app) toggleFiles() {
 	a.syncTabDrawers()
 	t := a.current()
 	if t == nil || t.local || t.client == nil {
-		a.filesOpen = false
+		a.filesOpen.Set(false)
 		if t != nil {
-			t.filesOpen = false
+			t.initSignals()
+			t.filesOpen.Set(false)
 		}
 		return
 	}
-	open := !t.filesOpen
+	t.initSignals()
+	open := !t.filesOpen.Peek()
 	a.setFilesOpen(t, open)
 	if open {
 		t.lastDrawer = "files"
-		a.lastDrawer = "files"
+		a.lastDrawer.Set("files")
 		a.ensureFiles(t)
 	}
 }
@@ -2540,21 +3136,24 @@ func (a *app) syncFilesTab() {
 	curID := a.currentAITabID()
 	if curID == a.filesActiveTabID {
 		if cur := a.current(); cur != nil && cur.id > 0 {
-			cur.filesOpen = a.filesOpen
-			cur.lastDrawer = a.lastDrawer
+			cur.initSignals()
+			cur.filesOpen.Set(a.filesOpen.Peek())
+			cur.lastDrawer = a.lastDrawer.Peek()
 		}
 		return
 	}
 	if prev := a.tabByID(a.filesActiveTabID); prev != nil {
-		prev.filesOpen = a.filesOpen
-		prev.lastDrawer = a.lastDrawer
+		prev.initSignals()
+		prev.filesOpen.Set(a.filesOpen.Peek())
+		prev.lastDrawer = a.lastDrawer.Peek()
 	}
 	if cur := a.current(); cur != nil && cur.id > 0 {
-		a.filesOpen = cur.filesOpen
-		a.lastDrawer = cur.lastDrawer
+		cur.initSignals()
+		a.filesOpen.Set(cur.filesOpen.Peek())
+		a.lastDrawer.Set(cur.lastDrawer)
 	} else {
-		a.filesOpen = false
-		a.lastDrawer = ""
+		a.filesOpen.Set(false)
+		a.lastDrawer.Set("")
 	}
 	a.filesActiveTabID = curID
 }
@@ -2565,24 +3164,32 @@ func (a *app) syncTabDrawers() {
 	a.syncFilesTab()
 }
 
-// wakeUI 在后台传输进度更新时按最小间隔节流唤醒主线程重绘。
-func (a *app) wakeUI(lastNano *atomic.Int64, interval time.Duration) {
+// wakeUI 在后台传输进度更新时按最小间隔节流唤醒主线程刷新绑定。
+func (a *app) wakeUI(lastNano *atomic.Int64, interval time.Duration, onWake ...func()) {
 	if a == nil || a.post == nil || lastNano == nil {
 		return
 	}
 	now := time.Now().UnixNano()
 	prev := lastNano.Load()
 	if now-prev >= int64(interval) && lastNano.CompareAndSwap(prev, now) {
-		a.post(func() {})
+		a.post(func() {
+			for _, fn := range onWake {
+				if fn != nil {
+					fn()
+				}
+			}
+		})
 	}
 }
 
 func (a *app) ensureFiles(t *tab) {
+	t.initSignals()
 	if t.local || t.client == nil || t.files != nil || t.filesBusy || t.filesError != "" {
 		return
 	}
 	client := t.client
 	t.filesBusy = true
+	t.emitFilesState()
 	go func() {
 		files, err := client.OpenFiles()
 		home := ""
@@ -2600,17 +3207,20 @@ func (a *app) ensureFiles(t *tab) {
 			if err != nil {
 				reason := transferReason(err)
 				t.filesError = locales.AppTransferChannelFailed(reason)
+				t.emitFilesState()
 				if len(waiting) > 0 {
 					a.toast(ui.Toast{Title: locales.AppUploadFailed(), Description: t.filesError, Type: "error"})
 				}
 				return
 			}
 			if !slices.Contains(a.tabs, t) || t.client != client {
+				t.emitFilesState()
 				go files.Close()
 				return
 			}
 			t.files = files
 			t.remoteHome = home
+			t.emitFilesState()
 			if loginUser := strings.TrimSpace(t.host.User); loginUser != "" && home != "" {
 				if t.userInfos == nil {
 					t.userInfos = map[string]remoteUserInfo{}
@@ -2632,6 +3242,7 @@ func (a *app) openDir(t *tab, dir string) {
 	if t.files == nil {
 		return
 	}
+	t.initSignals()
 	t.listGen++
 	gen := t.listGen
 	files := t.files
@@ -2644,19 +3255,22 @@ func (a *app) openDir(t *tab, dir string) {
 			if err != nil {
 				t.filesFailedDir = dir
 				t.filesError = transferReason(err)
+				t.emitFilesState()
 				return
 			}
 			if t.dir != "" && dir != t.dir {
-				t.filesFilter = ""
+				t.filesFilter.Set("")
 			}
 			t.dir, t.entries, t.filesError, t.filesFailedDir = dir, entries, "", ""
+			t.emitFilesState()
 		})
 	}()
 }
 
 // followCwd 让文件抽屉跟随终端的工作目录（远端 shell 通过 OSC 7 上报）。
 func (a *app) followCwd(t *tab) {
-	if t.filesPinned || t.files == nil || t.focus == nil || t.focus.term == nil {
+	t.initSignals()
+	if t.filesPinned.Peek() || t.files == nil || t.focus == nil || t.focus.term == nil {
 		return
 	}
 	cwd := t.focus.term.Dir()
@@ -2668,19 +3282,38 @@ func (a *app) followCwd(t *tab) {
 }
 
 // groups 按主机出现的顺序返回分组（包含新建的空分组）。按 dataRev 缓存。
-func (a *app) groups() []string {
-	if a.dataRev > 0 && a.cachedGroupsRev == a.dataRev && a.cachedGroups != nil {
-		return a.cachedGroups
+func computeAllTags(hostList []hosts.Host) []string {
+	var tags []string
+	seen := make(map[string]struct{})
+	for _, h := range hostList {
+		for _, tag := range h.Tags {
+			if tag != "" {
+				if _, ok := seen[tag]; !ok {
+					seen[tag] = struct{}{}
+					tags = append(tags, tag)
+				}
+			}
+		}
 	}
+	slices.SortFunc(tags, func(x, y string) int {
+		if c := strings.Compare(strings.ToLower(x), strings.ToLower(y)); c != 0 {
+			return c
+		}
+		return strings.Compare(x, y)
+	})
+	return tags
+}
+
+func computeGroups(hostList []hosts.Host, customGroups []string) []string {
 	var names []string
-	seen := make(map[string]struct{}, len(a.hosts)+len(a.customGroups))
-	for _, h := range a.hosts {
+	seen := make(map[string]struct{}, len(hostList)+len(customGroups))
+	for _, h := range hostList {
 		if _, ok := seen[h.Group]; !ok {
 			seen[h.Group] = struct{}{}
 			names = append(names, h.Group)
 		}
 	}
-	for _, g := range a.customGroups {
+	for _, g := range customGroups {
 		if g != "" {
 			if _, ok := seen[g]; !ok {
 				seen[g] = struct{}{}
@@ -2688,14 +3321,17 @@ func (a *app) groups() []string {
 			}
 		}
 	}
-	a.cachedGroupsRev = a.dataRev
-	a.cachedGroups = names
 	return names
+}
+
+// groups 按主机出现的顺序返回分组（包含新建的空分组），由 groupsMemo 按依赖自动维护。
+func (a *app) groups() []string {
+	return a.groupsMemo.Get()
 }
 
 // groupCollapsed 报告这个分组在本机侧栏里是否折叠。正在过滤时不折叠，否则匹配的主机会被藏起来。
 func (a *app) groupCollapsed(name string) bool {
-	return strings.TrimSpace(a.hostFilter) == "" && a.activeTag == "" && slices.Contains(a.local.CollapsedGroups, name)
+	return strings.TrimSpace(a.hostFilter.Get()) == "" && a.activeTag.Get() == "" && a.collapsedGroups.Has(name)
 }
 
 // toggleGroup 折叠或展开一个分组，并把结果写入本机设置。
@@ -2707,7 +3343,7 @@ func (a *app) toggleGroup(name string) {
 		next.CollapsedGroups = append(slices.Clone(a.local.CollapsedGroups), name)
 	}
 	if err := a.saveLocal(next); err != nil {
-		a.notice = "保存分组折叠状态失败：" + err.Error()
+		a.notice.Set("保存分组折叠状态失败：" + err.Error())
 	}
 }
 
@@ -2730,30 +3366,28 @@ func hostVisible(h hosts.Host, query string) bool {
 	return false
 }
 
-// hostsInGroup 返回这个分组里通过过滤的主机（按 dataRev + 过滤条件缓存）。
+func computeFilteredHosts(hostList []hosts.Host, filter, activeTag string) map[string][]hosts.Host {
+	grouped := make(map[string][]hosts.Host)
+	for _, h := range hostList {
+		if !hostVisible(h, filter) {
+			continue
+		}
+		if activeTag != "" && !slices.Contains(h.Tags, activeTag) {
+			continue
+		}
+		grouped[h.Group] = append(grouped[h.Group], h)
+	}
+	for g, list := range grouped {
+		sortHosts(list)
+		grouped[g] = list
+	}
+	return grouped
+}
+
+// hostsInGroup 返回这个分组里通过过滤的主机（由 filteredHostsMemo 自动按依赖重算）。
 // 优先按 SortOrder 升序；未排序（0）排在后面；相同权重按名称不区分大小写排序。
 func (a *app) hostsInGroup(group string) []hosts.Host {
-	if a.dataRev == 0 || a.cachedFilterRev != a.dataRev || a.cachedFilterText != a.hostFilter || a.cachedFilterTag != a.activeTag || a.cachedFilterGroups == nil {
-		grouped := make(map[string][]hosts.Host)
-		for _, h := range a.hosts {
-			if !hostVisible(h, a.hostFilter) {
-				continue
-			}
-			if a.activeTag != "" && !slices.Contains(h.Tags, a.activeTag) {
-				continue
-			}
-			grouped[h.Group] = append(grouped[h.Group], h)
-		}
-		for g, list := range grouped {
-			sortHosts(list)
-			grouped[g] = list
-		}
-		a.cachedFilterRev = a.dataRev
-		a.cachedFilterText = a.hostFilter
-		a.cachedFilterTag = a.activeTag
-		a.cachedFilterGroups = grouped
-	}
-	return a.cachedFilterGroups[group]
+	return a.filteredHostsMemo.Get()[group]
 }
 
 func (t *tab) title() string { return t.host.Name }
@@ -2790,17 +3424,17 @@ func formatSize(n int64) string {
 	return fmt.Sprintf("%.1f %cB", value, suffix[i])
 }
 
-// toast 排队一条提示，下一次构建视图时显示。
+// toast 立即通过窗口 Context 显示提示；视图尚未挂载时先暂存，首帧挂载时一次性发出。
 func (a *app) toast(t ui.Toast) {
-	a.toasts = append(a.toasts, t)
-}
-
-// flushToasts 把排队的提示交给 MyGo 显示。
-func (a *app) flushToasts(c *ui.Context) {
-	for _, t := range a.toasts {
-		c.AddToast(t)
+	if a.uiCtx != nil {
+		a.uiCtx.AddToast(t)
+		return
 	}
-	a.toasts = nil
+	if c := ui.Current(); c != nil {
+		c.AddToast(t)
+		return
+	}
+	a.pendingToasts = append(a.pendingToasts, t)
 }
 
 // copied 在终端复制内容后给出提示。远端程序写剪贴板（OSC 52）要单独说明：
@@ -2824,7 +3458,7 @@ func (a *app) paneEnded(t *tab, p *pane, shell *sshconn.Shell) {
 	if !slices.Contains(a.tabs, t) || !t.root.contains(p) || p.shell != shell {
 		return
 	}
-	p.ended = true
+	p.setEnded(true)
 	// 会话已经结束，再往里送命令没有意义。重连成功后不会自动加回广播。
 	a.removeBroadcast(p.id)
 	if t.reconnecting {
@@ -2884,7 +3518,11 @@ func (a *app) getAIKey() string {
 }
 
 func (a *app) activeAIConfig() aiProfile {
-	profiles, activeID := dedupAIProfiles(a.settings.AIProfiles, a.settings.ActiveAIProfile)
+	return activeAIConfigFrom(a.settings)
+}
+
+func activeAIConfigFrom(s settings) aiProfile {
+	profiles, activeID := dedupAIProfiles(s.AIProfiles, s.ActiveAIProfile)
 	if len(profiles) > 0 {
 		if activeID != "" {
 			for _, prof := range profiles {
@@ -2908,9 +3546,9 @@ func (a *app) activeAIConfig() aiProfile {
 		}
 		return aiProfile{}
 	}
-	baseURL := strings.TrimSpace(a.settings.AIBaseURL)
-	model := strings.TrimSpace(a.settings.AIModel)
-	key := strings.TrimSpace(a.settings.AIKey)
+	baseURL := strings.TrimSpace(s.AIBaseURL)
+	model := strings.TrimSpace(s.AIModel)
+	key := strings.TrimSpace(s.AIKey)
 	if baseURL == "" && model == "" && key == "" {
 		return aiProfile{}
 	}
@@ -3011,8 +3649,8 @@ func (a *app) modelsForProfile(_ string, cachedModels []string, currentModel str
 	return list
 }
 
-func (a *app) configuredAIProfiles() []aiProfile {
-	profiles, _ := dedupAIProfiles(a.settings.AIProfiles, a.settings.ActiveAIProfile)
+func computeConfiguredAIProfiles(s settings) []aiProfile {
+	profiles, _ := dedupAIProfiles(s.AIProfiles, s.ActiveAIProfile)
 	if len(profiles) > 0 {
 		var out []aiProfile
 		for _, prof := range profiles {
@@ -3023,16 +3661,20 @@ func (a *app) configuredAIProfiles() []aiProfile {
 		}
 		return out
 	}
-	if cfg := a.activeAIConfig(); cfg.BaseURL != "" || cfg.Model != "" || cfg.APIKey != "" {
+	if cfg := activeAIConfigFrom(s); cfg.BaseURL != "" || cfg.Model != "" || cfg.APIKey != "" {
 		return []aiProfile{cfg}
 	}
 	return nil
 }
 
+func (a *app) configuredAIProfiles() []aiProfile {
+	return a.aiProfilesMemo.Peek()
+}
+
 func (a *app) openAISettings() {
 	a.openSettings()
-	a.settingsPanel.tab = settingsTabAI
-	if a.settingsPanel.editingProfileID != "" && len(a.settingsPanel.aiModels) == 0 {
+	a.settingsPanel.tab.Set(settingsTabAI)
+	if a.settingsPanel.editingProfileID != "" && len(a.settingsPanel.aiModels.Peek()) == 0 {
 		a.fetchAIModels(false)
 	}
 }
@@ -3059,11 +3701,11 @@ func (a *app) setAIKey(k string) {
 		next.AIProfiles = profiles
 	}
 	if err := a.saveSettings(next); err != nil {
-		a.notice = "保存 AI 密钥失败：" + err.Error()
+		a.notice.Set("保存 AI 密钥失败：" + err.Error())
 		return
 	}
-	if a.settingsPanel.open {
-		a.settingsPanel.aiKey = k
+	if a.settingsPanel.open.Peek() {
+		a.settingsPanel.aiKey.Set(k)
 	}
 }
 
@@ -3105,26 +3747,87 @@ func (a *app) shouldAutoMonitor(hostID string) bool {
 	return !a.local.DisableDefaultMonitor
 }
 
-// paneUserAndDir 返回窗格当前登录用户和工作目录。
-// 优先采用终端上报或提示符解析的实时状态，未识别到用户时回退到会话初始登录用户。
-func paneUserAndDir(t *tab, p *pane) (user, dir string) {
-	if p != nil && p.term != nil {
-		if termDir := p.term.Dir(); termDir != p.lastTermDir {
-			p.lastTermDir = termDir
-			if termDir != "" {
-				p.promptDir = termDir
+// syncPaneTermMeta 从终端同步工作目录和提示符标题到窗格信号（仅在非绑定上下文调用）。
+func syncPaneTermMeta(t *tab, p *pane) bool {
+	if p == nil || p.term == nil {
+		return false
+	}
+	p.initSignals()
+	changed := false
+	user, dir := p.promptUser, p.promptDir
+	if termDir := p.term.Dir(); termDir != p.lastTermDir {
+		p.lastTermDir = termDir
+		if termDir != "" && dir != termDir {
+			dir = termDir
+			changed = true
+		}
+	}
+	if termTitle := p.term.Title(); termTitle != p.lastTermTitle {
+		p.lastTermTitle = termTitle
+		if u, d, ok := parsePromptTitle(termTitle); ok {
+			userChanged := u != user
+			if userChanged {
+				user = u
+				changed = true
+			}
+			if d != "" && (p.lastTermDir == "" || userChanged) && d != dir {
+				dir = d
+				changed = true
 			}
 		}
-		if termTitle := p.term.Title(); termTitle != p.lastTermTitle {
-			p.lastTermTitle = termTitle
-			if u, d, ok := parsePromptTitle(termTitle); ok {
-				userChanged := u != p.promptUser
-				p.promptUser = u
-				if d != "" && (p.lastTermDir == "" || userChanged) {
-					p.promptDir = d
+	}
+	if changed || p.promptUserSig.Peek() != user || p.promptDirSig.Peek() != dir {
+		p.setPrompt(user, dir)
+	}
+	return changed
+}
+
+// syncPanePrompt 在主线程同步终端提示符状态，并在文件抽屉已展开时跟随最新目录。
+func (a *app) syncPanePrompt(t *tab, p *pane) {
+	if syncPaneTermMeta(t, p) && t != nil && t.filesOpen != nil && t.filesOpen.Peek() && t.focus == p {
+		a.followCwd(t)
+	}
+}
+
+// panePromptDisplay 为界面绑定只读返回窗格用户与目录（不写任何信号）。
+func panePromptDisplay(t *tab, p *pane) (user, dir string) {
+	if p != nil {
+		p.initSignals()
+		user = p.promptUserSig.Get()
+		dir = p.promptDirSig.Get()
+		if p.term != nil {
+			if termDir := p.term.Dir(); termDir != "" && termDir != p.lastTermDir {
+				dir = termDir
+			}
+			if termTitle := p.term.Title(); termTitle != "" && termTitle != p.lastTermTitle {
+				if u, d, ok := parsePromptTitle(termTitle); ok {
+					if u != "" {
+						user = u
+					}
+					if d != "" && dir == "" {
+						dir = d
+					}
 				}
 			}
 		}
+	}
+	if user == "" && t != nil {
+		t.initSignals()
+		h := t.hostSig.Get()
+		if t.local {
+			user = localUsername()
+		} else {
+			user = h.User
+		}
+	}
+	return user, dir
+}
+
+// paneUserAndDir 返回窗格当前登录用户和工作目录。
+// 优先采用终端上报或提示符解析的实时状态，未识别到用户时回退到会话初始登录用户。
+func paneUserAndDir(t *tab, p *pane) (user, dir string) {
+	if p != nil {
+		syncPaneTermMeta(t, p)
 		user, dir = p.promptUser, p.promptDir
 	}
 	if user == "" && t != nil {
@@ -3261,6 +3964,7 @@ func friendlyTerminalError(err error) string {
 }
 
 func (a *app) isProbingHosts() bool {
+	_ = a.healthRev.Get()
 	for _, h := range a.health {
 		if h.state == probeChecking {
 			return true
