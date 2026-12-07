@@ -22,14 +22,14 @@ Serval 是用 Go 和 [MyGo](https://github.com/egoist/mygo) 原生 UI（GPU 绘�
 所有命令在仓库根目录执行。需要 Go 1.27.3+。
 
 ```bash
-go tool mygo dev                                                     # 开发运行
-go test -race -count=1 ./core/... ./design/...                       # 核心包全量竞态测试（约 1 分钟）
-go test -count=1 .                                                   # 根包全部界面测试（约 2.5 分钟）
-go test -race -count=1 ./core/... ./design/... && go test -count=1 . # 合并/发版前完整验证（约 3~4 分钟）
-go test -race -run 'Key|Vault' ./...                                 # 开发中只跑相关测试与竞态，几十秒
-go vet ./... && gofmt -l .                                           # 静态检查和格式，gofmt 不应输出任何文件
-go tool mygo build                                                   # 打包到 build/<平台>/（macOS 出 .app 和 .dmg）
-go run ./cmd/genicon                                                 # 重新生成应用图标
+go tool mygo dev                                                                      # 开发运行
+go test -race -count=1 ./core/... ./design/...                                        # 核心包全量竞态测试（约 1 分钟）
+go test -count=1 .                                                                    # 根包全部界面测试（约 45 秒）
+go test -race -count=1 ./core/... ./design/... && go test -count=1 .                  # 合并/发版前完整验证（约 2 分钟）
+go test -race -run 'Key|Vault' ./...                                                  # 开发中只跑相关测试与竞态，几十秒
+go vet ./... && go tool mygo vet . && gofmt -l .                                      # 静态检查、MyGo 响应式检查和格式，gofmt 不应输出任何文件
+go tool mygo build                                                                    # 打包到 build/<平台>/（macOS 出 .app 和 .dmg）
+go run ./cmd/genicon                                                                  # 重新生成应用图标
 ```
 
 真机验收（需要 macOS 桌面会话，见 [tools/e2e](tools/e2e)）：
@@ -81,7 +81,7 @@ python3 tools/e2e/serval_e2e.py /tmp/serval-e2e smoke   # 终端 2：冒烟流�
 12. 浮层用 `sheet(...)`（玻璃面板）；需要先完成另一个浮层时（例如设置主密码），原浮层在渲染函数开头判断 `a.setup.open` 让位，不要叠两层模态。安全确认（主机指纹、删除）用 `ui.AlertDialog`，默认按钮放“取消”。
 
 **设计与文案**
-13. 视觉风格是冷调玻璃、科技感。**不要使用大地色、暖黄、橙褐等暖色**（项目所有者明确不喜欢）。颜色只从 `design.Of(dark)` 取，不在业务代码里写颜色值；强调色只有靛蓝一种，红色只用于生产环境和危险操作。
+13. 视觉风格是冷调玻璃、科技感。**不要使用大地色、暖黄、橙褐等暖色**（项目所有者明确不喜欢）。颜色优先使用自适应亮暗令牌（`design.Color*`、`style.Palette.*` 与 `style.LightDark`），仅在终端配色、应用图标生成等需要具体 RGBA 数值时调用 `design.Of(dark)`，不在业务代码里硬编码颜色值；强调色只有靛蓝一种，红色只用于生产环境和危险操作。
 14. 界面文案、代码注释、错误信息用简体中文。错误提示要说清楚发生了什么、用户该怎么做，不要直接显示底层错误（如 `handshake failed`）。按钮文字写动作本身（“添加私钥”，不写“确定”）。
 15. 同一个界面里，可点击元素的文字不要重复（测试按文字点击，重复会点错）；必须重复时给元素设 `Key`。
 
@@ -113,10 +113,10 @@ python3 tools/e2e/serval_e2e.py /tmp/serval-e2e smoke   # 终端 2：冒烟流�
 | 时机 | 跑什么 |
 |---|---|
 | 开发中 | 只跑相关测试：`go test -race -run '<相关测试>' ./<相关包>`，几十秒 |
-| 合并进 main / 发版前 | `go test -race -count=1 ./core/... ./design/... && go test -count=1 .`（约 3~4 分钟）；若改了 `app.go` 后台并发或新增异步流程，补跑 `go test -race -run '<相关UI用例>' .` |
+| 合并进 main / 发版前 | `go tool mygo vet . && go test -race -count=1 ./core/... ./design/... && go test -count=1 .`（约 2 分钟）；若改了 `app.go` 后台并发或新增异步流程，补跑 `go test -race -run '<相关UI用例>' .` |
 | 只改文档、注释或打包配置 | 不跑测试；改了 `mygo.json` 这类配置要打包验证 |
 
-  连续做的一组改动，最后合并前跑一次就够，不必每个提交都跑。全量根包 `go test -p 1 -race -count=1 -timeout 35m .` 仅在大改全局并发调度等极少数场景下按需执行。偶发失败要查清原因，不能靠重跑掩盖。
+  连续做的一组改动，最后合并前跑一次就够，不必每个提交都跑。全量根包 `go test -p 1 -race -count=1 -timeout 35m .` 仅在大改全局并发调度等极少数场景下按需执行。偶发失败要查清原因，不能靠重跑掩盖。`newBareHarness` 会在 `t.Cleanup` 自动断言 MyGo 1.0 响应式诊断计数器（`Untracked`、`StaticEffects`、`OwnedWrites`、`StoreWrites`）全部为 0。
 
 ## 工作流程
 
@@ -138,7 +138,7 @@ python3 tools/e2e/serval_e2e.py /tmp/serval-e2e smoke   # 终端 2：冒烟流�
 
 **缺少下面任何一项，验收方不看代码、直接退回**（第一批 14 个分支里有 4 个因此带着严重缺陷交付，见 [docs/reviews](docs/reviews)）：
 
-- 合并前验证命令全部通过：`go test -race -count=1 ./core/... ./design/...` 与 `go test -count=1 .`（涉及应用层异步并发改动时附带相关 `go test -race -run ... .` 结果）。
+- 合并前验证命令全部通过：`go tool mygo vet .`、`go test -race -count=1 ./core/... ./design/...` 与 `go test -count=1 .`（涉及应用层异步并发改动时附带相关 `go test -race -run ... .` 结果）。
 - `tools/e2e` 冒烟流程的输出（`smoke 通过`），以及新功能的真机截图。界面上能点的新入口，都要在真机上点一遍：只在测试里注入的函数（如 `chooseKeyFile`、`chooseFolder`）在正式运行时可能根本没有设置。
 - 任务验收标准逐条对应的测试名或截图。
 
@@ -159,5 +159,7 @@ python3 tools/e2e/serval_e2e.py /tmp/serval-e2e smoke   # 终端 2：冒烟流�
 - **主密码派生**：Argon2id 很慢，`vault` 在锁外派生（`keySnapshot`）。新增需要派生的方法时照此处理，否则派生期间所有线程调用 `State()` 都会等锁。
 - **rz/sz 的互通测试需要 lrzsz**：`brew install lrzsz`（或 `apt install lrzsz`）。没有安装时 `core/zmodem` 和根目录的相关测试会跳过，交付说明里要写明是否跑过。lrzsz 只在测试时作为外部程序运行，不能链接或复制它的代码。
 - **终端的 Conn 不要在持锁时写终端**：终端读输出时会把应答（比如光标位置）写回 Conn。`zmodemConn` 用单独的 `wmu` 保证写终端的顺序，`mu` 持有期间不做阻塞的写，否则两边互相等待。
-- **长文字截断用 `SingleLine()`**：MyGo 的 `Ellipsis` 只在 `SingleLine`/`MaxLines` 截断时生效，`NoWrap().Ellipsis("…")` 不会截断，文字会画出布局框、压住旁边的元素，而布局矩形看起来完全正常。测试布局时要看像素（参考 `TestHostRowLongTextIsCutWithEllipsis`）。
+- **长文字截断用 `style.SingleLine(true)` + `style.Ellipsis("…")`**：MyGo 的 `Ellipsis` 只在 `SingleLine`/`MaxLines` 截断时生效，`style.NoWrap(true)` 单独使用不会截断，文字会画出布局框、压住旁边的元素，而布局矩形看起来完全正常。测试布局时要看像素（参考 `TestHostRowLongTextIsCutWithEllipsis`）。
+- **`Element.Size()` 在作用域顶部提升**：`el.Size()` 每次调用都会注册新的布局监听与 `Signal`；必须在组件函数顶部先 `sz := el.Size()` 提升为局部变量，禁止在响应式样式闭包或 `Children` 回调内部反复调用。
+- **`Signal.Set` 同步刷新依赖**：`Signal.Set` 会在处理器外同步通知观察器并触发 `ui.Show`/`ui.DynamicOn` 挂载切换；像 `lastDrawer` 这类辅助状态信号须在 `ai.open` / `filesOpen` 之前设置，窗格焦点 `setFocus` 须在 `replace` 前完成，且禁止销毁重挂正在运行的 `terminal.View`。
 - **只在测试里注入的函数字段**：`app` 上的 `chooseKeyFile`、`chooseSavePath` 这类字段，测试里会替换，正式运行时由 `main.go` 设置。新增这类字段时同时在 `main.go` 接线，并在真机上触发一次。

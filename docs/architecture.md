@@ -1,6 +1,6 @@
 # 架构
 
-本文描述 Serval 现在的代码结构（对应提交 `b22fb39` 之后的 main）。加功能前先找到它属于哪一层、走哪条数据流，再看“扩展点”一节有没有现成的做法。
+本文描述 Serval 基于 MyGo 1.0 保留式响应式 UI 架构的当前代码结构。加功能前先找到它属于哪一层、走哪条数据流，再看“扩展点”一节有没有现成的做法。
 
 ## 总览
 
@@ -106,17 +106,17 @@ flowchart TB
 ### core/engine/ 与 core/ai/ 安全/流式核心
 
 - **`core/engine/`**：无 `mygo` 依赖的后台引擎层，包含远程监控指标解析（`monitor.go`）、缓冲节流会话日志（`sessionlog.go`）与基于保险库的主机信任存储（`trust.go`），便于未来移动端（gomobile）复用与独立竞态测试。
-- **`core/ai/`**：`safety.go` 基于 `mvdan.cc/sh/v3/syntax`（BSD-3）提供完整 Bash/POSIX AST 安全分析（支撑 `IsDangerousCommand` / `IsDangerousExecCommand` / `IsReadOnlyProbeCommand` 穿透函数、heredoc、`[[ ... ]]`、`if`/`for`/`while`/子 shell/重定向/ANSI-C 引号）；`markdown.go` 基于 `github.com/yuin/goldmark`（MIT）解析 CommonMark + GFM 表格；`diff.go` 基于 `github.com/hexops/gotextdiff`（BSD-3）生成 Myers Unified Diff；`sse.go` 统一 OpenAI Chat/Responses 与 Anthropic SSE 流扫描与 30ms 节流。
+- **`core/ai/`**：`safety.go` 基于 `mvdan.cc/sh/v3/syntax`（BSD-3）提供完整 Bash/POSIX AST 安全分析（支撑 `IsDangerousCommand` / `IsDangerousExecCommand` / `IsReadOnlyProbeCommand` 穿透函数、heredoc、`[[ ... ]]`、`if`/`for`/`while`/子 shell/重定向/ANSI-C 引号）；`markdown.go` 基于 `github.com/yuin/goldmark`（MIT）保留在纯 Go 核心层且不依赖 UI（应用层 `aipanel.go` 使用 MyGo 1.0 原生 `ui/markdown` 进行增量流式渲染与代码块复制交互）；`diff.go` 基于 `github.com/hexops/gotextdiff`（BSD-3）生成 Myers Unified Diff；`sse.go` 统一 OpenAI Chat/Responses 与 Anthropic SSE 流扫描与 30ms 节流。
 - **`core/serial/`**：基于 `go.bug.st/serial`（BSD-3，纯 Go 无 CGO）提供跨平台串口通信与端口枚举。
 - **质量护城河**：`core/ai`、`core/telnet`、`core/zmodem` 与 `core/vault` 均配有 Go Fuzzing 目标与 CRDT 三方收敛属性测试；`core/vault`、`core/zmodem`、`core/sshconn` 与根包配有吞吐与帧渲染基准测试（`go test -bench=... -benchmem`）。
 
 ### design/
 
-`tokens.go`（`design.Of(dark)` 返回整套颜色，`Theme`、`Terminal` 主题，字体，图标加载）、`motion.go`（`Hover`、`Glide`、`Pop`、`SlideIn`、`Arrival`、`Breathe` 等动效参数）、`coat.go`（由主机 ID 生成的斑纹图案，生产环境固定红色）。`tokens_test.go` 用测试保证文字对比度和终端 16 色达到 WCAG AA。
+`tokens.go` 定义自适应亮暗颜色令牌（`design.Color*`、`style.Palette` 与 `style.LightDark`，业务视图通过声明式 `style` 直接绑定，无需每帧重建颜色表），同时保留 `design.Of(dark)` 供终端 16 色主题、应用图标生成等需要具体 RGBA 数值的场景使用；另有 `Theme`、`Terminal` 主题、字体与图标加载、`motion.go`（`Hover`、`Glide`、`Pop`、`SlideIn`、`Arrival`、`Breathe` 等声明式动画/过渡）及 `coat.go`（由主机 ID 生成的斑纹图案，生产环境固定红色）。`tokens_test.go` 用测试保证文字对比度和终端 16 色达到 WCAG AA。
 
 ## 线程模型
 
-MyGo 的视图函数和事件回调都在主线程上运行。规则只有一条：**`app` 的字段只在主线程读写**。
+MyGo 1.0 采用保留式响应式 UI：根视图树只在挂载时构建一次，界面状态通过 `*ui.Signal[T]`、`ui.NewMemo`、`ui.Watch`、`ui.Show`、`ui.For` 与 `ui.DynamicOn` 局部细粒度驱动更新，稳态帧渲染零树重建、零堆分配。视图函数和事件回调均在主线程运行，规则依然只有一条：**`app` 的字段及响应式 `Signal` 只在主线程读写**。
 
 ```mermaid
 sequenceDiagram
@@ -130,10 +130,10 @@ sequenceDiagram
 ```
 
 - `a.post` 在正式运行时是 `win.Update`，在测试里是一个队列，由 `harness.pump` 在测试线程执行。
-- 后台 goroutine 可以直接调用并发安全的对象（`vault.Vault`、`sshconn.Client`），但不能碰 `a.hosts`、`a.tabs` 这类界面状态。`vaultTrust` 就是这样：它在连接 goroutine 里读写保险库，不碰界面。
+- 后台 goroutine 可以直接调用并发安全的对象（`vault.Vault`、`sshconn.Client`），但不能碰 `a.hosts`、`a.tabs` 或任何 `*ui.Signal`。`vaultTrust` 就是这样：它在连接 goroutine 里读写保险库，不碰界面。
 - 需要阻塞的系统调用（文件选择框 `mygo.Dialog.Open`）也放在后台，结果用 `a.post` 送回来（见 `pickKeyFile`）。
 - 取消：每个连接有一个 `context`。`cancel` 只能在回到主线程之后调用，否则 `connectFailed` 会把真正的失败误判成用户取消。所有绑定保险库会话的后台任务派生自 `a.vaultCtx`，锁定保险库时统一调用 `a.vaultCancel()` 级联中止。
-- 派生缓存：侧栏分组列表、标签聚合、已知主机列表与命令面板条目等视图派生数据按 `a.dataRev` 缓存，仅在保险库数据变更时失效重算，避免 60fps 渲染循环重复分配。
+- 派生缓存：侧栏分组列表、标签聚合、已知主机列表与命令面板条目等视图派生数据结合 `a.dataRev`（`*ui.Signal[int]`）与 `ui.NewMemo` / `ui.For` 缓存，仅在保险库数据或查询信号变更时重算，消除无效分配。
 
 ## 关键数据流
 
@@ -165,19 +165,20 @@ sequenceDiagram
 ```
 view()
 ├── backdrop                       窗口底色渐变
-├── lockScreen                     保险库锁定时只渲染它
+├── lockScreen                     保险库锁定时只渲染它（ui.Show）
 └── Row
     ├── sidebar                    可调整宽度、过滤主机/标签、可折叠分组、新建菜单、密钥/代理/转发/片段/AI/设置
     └── Column
-        ├── tabBar                 可横向滚动标签、+ 新建本机终端、连接中状态胶囊、AI 运行/待批状态点
-        └── workspace              broadcastBar + 窗格卡片树（paneView，含终端行内 AI 悬浮条 `⌘⇧I`）+ 自适应文件抽屉 / AI Agent 抽屉（窄窗互斥），没有标签时是 emptyState
-浮层（按渲染顺序，后面的盖在上面）：
+        ├── tabBar                 可横向滚动标签、+ 新建本机终端、连接中胶囊、AI 运行/待批状态点
+        └── workspace              ui.For(a.tabsSig) + .Hidden 保持标签挂载；paneView 扁平挂载叶子与拆分分隔线 + 自适应文件抽屉 / AI Agent 抽屉（窄窗互斥），无标签时挂载 emptyState
+浮层（按 ui.Show 条件挂载顺序，后面的盖在上面）：
 hostKeyDialog → authDialog → challengeDialog → hostDialog → proxiesDialog → forwardsDialog → keysDialog → snippetsDialog → settingsDialog → setupDialog → deleteDialog → uploadConfirmDialog → folderConflictDialog → lockConfirmDialog → fileOpDialog → fileDeleteDialog → editorDialog → toasts → paletteDialog → broadcastDialog
 ```
 
-- 浮层的状态都在 `app` 上（`a.form`、`a.keyPanel`、`a.auth`、`a.setup` …），`open` 为假时渲染函数直接返回。
-- `fresh` 标记让浮层在打开的第一帧从 `Pop` 姿态弹出。
-- 关闭浮层或锁定时清空其输入状态和密码明文显隐开关，不把输入过的秘密或显隐偏好留在内存里。
+- 浮层的可见状态由 `app` 上的 `*ui.Signal[bool]`（如 `a.form.open`、`a.keyPanel.open`、`a.auth.open`、`a.setup.open`）通过 `ui.Show` 控制按需挂载与卸载（关闭即运行 `OnCleanup`，不再逐帧重跑构建函数）。
+- 工作区使用 `ui.For(a.tabsSig)` + `.Hidden(...)` 保持已打开标签挂载，并在 `paneView` 中用 `ui.For(leafList)` + `ui.For(splitList)` + `p.termSig` 扁平定位窗格与拆分分隔线，使标签切换、分屏与关闭窗格均不销毁重挂正在运行的 `terminal.View`。
+- 入场动画由 `design.Pop` / `design.SheetMotion` 等声明式入离场 `Transition` 与 `ui.AnimateTo` 驱动，不再手写 `fresh` 标记。
+- 关闭浮层或锁定时清空其输入信号与密码明文显隐开关，不把输入过的秘密或显隐偏好留在内存里。
 
 ### AI Agent 安全、并发与 MCP 架构
 
@@ -193,14 +194,14 @@ hostKeyDialog → authDialog → challengeDialog → hostDialog → proxiesDialo
 | 层次 | 做法 | 例子 |
 |---|---|---|
 | core 单元测试 | 直接调用，连接测试起真实的 `devsshd` 和 `devproxy` | `core/sshconn/route_test.go`、`core/vault/sync_test.go` |
-| 界面流程测试 | `ui.NewTester` 无窗口渲染，`harness` 提供真实 SSH 服务器、临时保险库、内存版系统安全存储，`pump` 执行后台结果 | `main_test.go`、`hostform_test.go`、`keyspanel_test.go` |
+| 界面流程测试 | `ui.NewTester` 无窗口渲染，`harness` 提供真实 SSH 服务器、临时保险库、内存版系统安全存储，`pump` 执行后台结果；`newBareHarness` 在 `t.Cleanup` 中断言 MyGo 1.0 响应式诊断计数器（`Untracked`、`StaticEffects`、`OwnedWrites`、`StoreWrites`）全为 0，并配合 `go tool mygo vet .` 做静态检查 | `main_test.go`、`hostform_test.go`、`keyspanel_test.go` |
 | 真机验收 | e2e 构建开启自动化 socket，Python 驱动按 Key 或文字操作、截图 | `tools/e2e/` |
 
 ## 扩展点
 
 **新增一种保险库记录**（例如代码片段）：定义结构体（带 `json` 标签）→ 在 `library.go` 加 `kind` 常量和 `xxxChange`（用 `mustJSONChange`）→ `reload` 里 `decodeAll` 到 `a.xxx` → 如果含秘密，保存前 `requireProtection` → 在 [storage.md](storage.md) 的记录类型表里登记。不用改 `core/vault`。
 
-**新增一个浮层面板**：状态结构放 `app` 上（含 `open`、`fresh`）→ 渲染函数开头判断 `!open || a.setup.open` → 用 `sheet(...)` → 在 `view()` 的浮层列表里按层级插入 → 关闭时清空状态。
+**新增一个浮层面板**：状态结构放 `app` 上（`open *ui.Signal[bool]`，输入字段同样用 `*ui.Signal[T]`）→ 在 `view()` 中用 `ui.Show(state.open, ...)` 挂载 `sheet(...)`（需要向另一前置浮层让位时在组合布尔条件中排除，如 `func() bool { return a.form.open.Get() && !a.setup.open.Get() }`）→ 关闭时清空信号与敏感字段。
 
 **新增一种连接行为**（认证方式、协议选项）：能力放 `core/sshconn` 的 `Config` 里并写单元测试；应用层只负责从主机记录映射到 `Config`（`hopConfig`）和处理新的错误类型（`connectFailed`）。
 
@@ -210,10 +211,10 @@ hostKeyDialog → authDialog → challengeDialog → hostDialog → proxiesDialo
 
 | 依赖 | 用途 | 协议 |
 |---|---|---|
-| `github.com/egoist/mygo` v0.11.1 | 原生 UI、窗口、终端插件（libghostty-vt）、玻璃插件、系统安全存储、自动化插件 | MIT |
+| `github.com/egoist/mygo` v1.0.0-beta.2 | 保留式响应式原生 UI（`Signal`/`Memo`/`Watch`/`Show`/`For`/`DynamicOn`）、声明式 `style`、`ui/markdown`、窗口、终端插件（libghostty-vt）、玻璃插件、系统安全存储、自动化插件 | MIT |
 | `golang.org/x/crypto` | SSH、Argon2id、XChaCha20-Poly1305、knownhosts、agent | BSD-3 |
 | `golang.org/x/net/proxy` | SOCKS5 | BSD-3 |
 | `github.com/pkg/sftp` | SFTP 客户端，以及测试服务器的 SFTP 子系统 | BSD-2 |
 | `github.com/creack/pty` | 只给开发服务器用（真实 shell） | MIT |
 
-MyGo v0.11.1 支持 macOS、Windows、Linux、浏览器以及 iOS / Android 原生 UI（`ui/mobile`），但终端插件（`plugins/terminal` / `libghostty-vt`）目前仅支持桌面端；移动端需另做适配界面并复用 `core/`（且需解决移动端 VT 仿真方案）。
+MyGo v1.0.0-beta.2 支持 macOS、Windows、Linux、浏览器以及 iOS / Android 原生 UI（`ui/mobile`），但终端插件（`plugins/terminal` / `libghostty-vt`）目前仅支持桌面端；移动端需另做适配界面并复用 `core/`（且需解决移动端 VT 仿真方案）。
