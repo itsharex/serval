@@ -2,6 +2,22 @@
 
 All notable changes to Serval will be documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.9.0] - 2026-12-08
+
+### Added · 新增
+
+- **抗量子（Post-Quantum）SSH 密钥与连接指示 / Post-Quantum SSH Keys & KEX Indicator**：密钥生成器升级为 4 算法响应式卡片网格，新增复合抗量子 **ML-DSA-44 + Ed25519**（`ssh-mldsa44-ed25519`，OpenSSH 10.6+，支持口令与注释）及纯 **ML-DSA-87**（`ssh-mldsa-87`，FIPS 204 Level 5 PKCS#8，由保险库主密码全库加密保护），并支持导入 `ML-DSA-44`/`65`/`87` PKCS#8 私钥；结合 `golang.org/x/crypto v0.60.0` 默认抗量子混合密钥交换（`mlkem768x25519-sha256`），在终端窗格状态栏展示 `PQ` 徽章与协商算法悬停详情。Added a 4-algorithm grid generator supporting composite **ML-DSA-44 + Ed25519** (`ssh-mldsa44-ed25519` with OpenSSH PEM passphrase & comment support) and NIST FIPS 204 Level 5 **ML-DSA-87** (`ssh-mldsa-87` PKCS#8 protected by the encrypted vault), external `ML-DSA-44`/`65`/`87` PKCS#8 import, and a pane header `PQ` indicator for negotiated post-quantum key exchange (`mlkem768x25519-sha256`).
+- **私钥与口令的安全查看、复制与原子导出 / Master-Password Verified Private Key View, Copy & Export**：在密钥详情页支持查看与导出私钥（`0600` 权限原子落盘）和公钥（`0644`），以及查看与复制已保存口令；通过锁外 Argon2id 核验方法 `Vault.VerifyPassword` 进行主密码二次验证后方可解锁敏感材料，明文展示在 **60 秒**无操作或离开详情页时自动隐藏，复制到剪贴板的私钥/口令在 **30 秒**后自动清空（已被用户新内容覆盖时不误删）。Added master-password re-verification (`Vault.VerifyPassword`, Argon2id outside lock) to unlock private keys and saved passphrases in Key Details, with 60-second / page-leave auto-hide, 30-second overwrite-safe clipboard auto-clear, and atomic `0600` private / `0644` public key export via the native save dialog.
+- **多主机并发批量公钥部署 / Concurrent Multi-Host Batch Public Key Deployment**：升级密钥管理「部署到主机」入口（并保留侧栏主机右键菜单单机部署），新增支持关键字搜索、分组胶囊筛选、全选/取消全选、「一键部署全部」、最多 4 路并发部署（复用已连接终端会话）、实时逐机状态与进度条、中途取消、失败/已取消项一键重试，以及「部署成功后将所选主机切换为使用此私钥」的原子绑定选项；遇到主机指纹或二次认证弹窗时密钥面板自动让位并保留部署进度。Added a dedicated batch deployment view with search, group filters, select-all, one-click deploy-all, up to 4 concurrent workers reusing open SSH clients, live per-host progress, cancel & retry, optional atomic host-key binding upon success, and sheet yielding for interactive trust/MFA prompts.
+
+### Changed · 变更
+
+- **依赖升级至 MyGo v1.0.0-beta.7 与 x/crypto v0.60.0 / Upgraded to MyGo `v1.0.0-beta.7` & `golang.org/x/crypto v0.60.0`**：在密钥卡片网格、私钥保护遮罩层及全应用布局中使用 `ui.ZStack`、CSS Grid（`s.Columns`/`s.RepeatAutoFit`）及 `style.Size`/`style.Insets` 简写，并补充 5 个 Lucide（ISC）图标。Upgraded to MyGo `v1.0.0-beta.7` and `golang.org/x/crypto v0.60.0`, adopting `ui.ZStack`, CSS Grid, `style.Size`/`style.Insets` shorthands, and 5 new Lucide icons.
+
+### Fixed · 修复
+
+- **解锁异步测试竞态 / Async Unlock Test Wait Predicates**：修复 `settings_test.go` 与 `hostform_test.go` 中解锁恢复断言未等待主线程 `reload()` 完成（`!unlock.busy.Peek()`）的偶发竞态，确保与主线程状态一致后再校验数据。Fixed flaky async unlock test predicates in `settings_test.go` and `hostform_test.go` by waiting for `!unlock.busy.Peek()` before reading reloaded vault state.
+
 ## [0.8.0] - 2026-12-07
 
 ### Changed · 变更
