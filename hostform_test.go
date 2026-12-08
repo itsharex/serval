@@ -171,7 +171,7 @@ func TestFirstSecretAsksForMasterPassword(t *testing.T) {
 	h.a.unlock.password.Set("first master pw")
 	h.tt.Frame()
 	h.click("解锁")
-	h.pump("解锁成功", func() bool { return h.a.vault.State() == vault.Unlocked })
+	h.pump("解锁成功", func() bool { return !h.a.unlock.busy.Peek() && h.a.vault.State() == vault.Unlocked })
 	if h.a.vault.State() != vault.Unlocked || !h.tt.HasText("ops@10.0.0.5") {
 		t.Fatalf("解锁后应显示主机: %q", h.tt.Texts())
 	}

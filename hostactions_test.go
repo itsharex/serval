@@ -111,14 +111,16 @@ func TestHostMenuActionsAndDeployKey(t *testing.T) {
 		return err == nil && strings.Contains(string(raw), k1.PublicKey)
 	})
 
-	// 5. 从密钥详情页“部署到主机”部署第二把公钥
+	// 5. 从密钥详情页“部署到主机”进入批量部署页部署第二把公钥（单台 SSH 主机自动勾选）
 	h.a.openKeys()
 	h.a.showKey("k2")
 	h.tt.Frame()
 	h.click("部署到主机")
-	if err := h.chooseMenu("dev"); err != nil {
-		t.Fatalf("从密钥详情部署到主机失败: %v，菜单=%q", err, h.menuItems())
+	h.tt.Frame()
+	if h.a.keyPanel.page.Peek() != keyDeploy {
+		t.Fatalf("点击部署到主机后应进入批量部署页，当前页=%d", h.a.keyPanel.page.Peek())
 	}
+	h.click("部署到 1 台主机")
 	h.pump("写入 authorized_keys（k2）", func() bool {
 		raw, err := os.ReadFile(authFile)
 		return err == nil && strings.Contains(string(raw), k2.PublicKey)

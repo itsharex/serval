@@ -8,12 +8,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"serval/core/hosts"
 	"serval/core/keys"
 	"serval/core/serial"
 	"serval/core/sshconn"
+	"serval/core/vault"
 	"serval/locales"
 
 	"github.com/egoist/mygo/ui"
@@ -362,20 +364,35 @@ func (a *app) deployKeyToHost(h hosts.Host, k keys.Key) {
 	}()
 }
 
+func friendlyDeployKeyError(hostName string, err error) string {
+	if err == nil {
+		return ""
+	}
+	var changed *sshconn.HostKeyChangedError
+	switch {
+	case errors.As(err, &changed):
+		return locales.AppHostKeyMismatch(hostName, changed.Host)
+	case errors.Is(err, sshconn.ErrHostKeyRejected):
+		return locales.AppHostKeyNotTrusted(hostName)
+	case errors.Is(err, sshconn.ErrAuthFailed), errors.Is(err, sshconn.ErrNoAuthMethod),
+		errors.Is(err, sshconn.ErrKeyEncrypted), errors.Is(err, sshconn.ErrBadPassphrase):
+		return fmt.Sprintf("认证未通过：请先在主机配置中保存密码/私钥，或先打开一次 %s 的终端再部署。", hostName)
+	case errors.Is(err, context.Canceled):
+		return "已取消部署"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "连接或部署超时，请检查主机地址、端口或网络连通性"
+	default:
+		msg := strings.TrimPrefix(friendlySSHConnectError(hostName, err), "连接失败：")
+		if msg == "" {
+			return err.Error()
+		}
+		return msg
+	}
+}
+
 func (a *app) finishDeployKeyToast(h hosts.Host, k keys.Key, res sshconn.DeployPublicKeyResult, err error) {
 	if err != nil {
-		msg := err.Error()
-		var changed *sshconn.HostKeyChangedError
-		switch {
-		case errors.As(err, &changed):
-			msg = locales.AppHostKeyMismatch(h.Name, changed.Host)
-		case errors.Is(err, sshconn.ErrHostKeyRejected):
-			msg = locales.AppHostKeyNotTrusted(h.Name)
-		case errors.Is(err, sshconn.ErrAuthFailed), errors.Is(err, sshconn.ErrNoAuthMethod),
-			errors.Is(err, sshconn.ErrKeyEncrypted), errors.Is(err, sshconn.ErrBadPassphrase):
-			msg = fmt.Sprintf("认证未通过：请先在主机配置中保存密码/私钥，或先打开一次 %s 的终端再部署。", h.Name)
-		}
-		a.toast(ui.Toast{Title: "部署公钥失败", Description: msg, Type: "error"})
+		a.toast(ui.Toast{Title: "部署公钥失败", Description: friendlyDeployKeyError(h.Name, err), Type: "error"})
 		return
 	}
 	if res.AlreadyPresent {
@@ -383,6 +400,331 @@ func (a *app) finishDeployKeyToast(h hosts.Host, k keys.Key, res sshconn.DeployP
 		return
 	}
 	a.toast(ui.Toast{Title: fmt.Sprintf("公钥 %s 已部署到 %s", k.Name, h.Name)})
+}
+
+type batchDeployTask struct {
+	host     hosts.Host
+	existing *sshconn.Client
+	cfg      sshconn.Config
+	prepErr  string
+}
+
+func (a *app) openDeployKey(keyID string, returnPage int) {
+	k, ok := a.keyByID(keyID)
+	if !ok || strings.TrimSpace(k.PublicKey) == "" {
+		a.toast(ui.Toast{Title: "无法部署公钥", Description: "这把私钥没有关联可用的公钥。", Type: "error"})
+		return
+	}
+	p := &a.keyPanel
+	p.clearSecretView()
+	p.resetDeploy()
+	p.deployKeyID.Set(keyID)
+	p.deployReturnPage = returnPage
+	sshList := a.sshHosts()
+	if len(sshList) == 1 {
+		p.deploySelected.Add(sshList[0].ID)
+	}
+	p.page.Set(keyDeploy)
+}
+
+// startBatchDeployKey 将选定公钥并发部署到多台 SSH 主机（最多 4 路并发），复用已打开会话并支持取消、重试与自动绑定。
+func (a *app) startBatchDeployKey(keyID string, hostIDs []string, keepOther bool) {
+	p := &a.keyPanel
+	k, ok := a.keyByID(keyID)
+	if !ok || strings.TrimSpace(k.PublicKey) == "" {
+		a.toast(ui.Toast{Title: "无法部署公钥", Description: "这把私钥没有关联可用的公钥。", Type: "error"})
+		return
+	}
+
+	seen := make(map[string]struct{}, len(hostIDs))
+	targets := make([]hosts.Host, 0, len(hostIDs))
+	for _, id := range hostIDs {
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		h, exists := a.hostByID(id)
+		if !exists || h.EffectiveProtocol() != hosts.ProtocolSSH {
+			continue
+		}
+		seen[id] = struct{}{}
+		targets = append(targets, h)
+	}
+	if len(targets) == 0 {
+		a.toast(ui.Toast{Title: "请先选择 SSH 主机", Description: "至少勾选一台 SSH 主机后再开始部署。", Type: "error"})
+		return
+	}
+
+	if p.deployCancel != nil {
+		p.deployCancel()
+		p.deployCancel = nil
+	}
+	p.deployGen++
+	gen := p.deployGen
+	vctx := a.vaultContext()
+	batchCtx, cancel := context.WithCancel(vctx)
+	p.deployCancel = cancel
+	p.deployRunning.Set(true)
+
+	var states []keyDeployItem
+	targetIndex := make(map[string]int, len(targets))
+	if keepOther {
+		states = slices.Clone(p.deployStates.Peek())
+		for i, it := range states {
+			if _, ok := seen[it.HostID]; ok {
+				states[i].State = deployQueued
+				states[i].Err = ""
+				targetIndex[it.HostID] = i
+			}
+		}
+	}
+	for _, h := range targets {
+		if _, exists := targetIndex[h.ID]; !exists {
+			targetIndex[h.ID] = len(states)
+			states = append(states, keyDeployItem{
+				HostID:   h.ID,
+				HostName: h.Name,
+				State:    deployQueued,
+			})
+		}
+	}
+
+	tasks := make([]batchDeployTask, 0, len(targets))
+	var runnable []batchDeployTask
+	for _, h := range targets {
+		tk := batchDeployTask{host: h}
+		for _, tb := range a.tabs {
+			if !tb.local && tb.host.ID == h.ID && tb.client != nil {
+				tk.existing = tb.client
+				break
+			}
+		}
+		if tk.existing == nil {
+			cfg, _, _, _, err := a.prepareDialConfig(batchCtx, h, nil)
+			if err != nil {
+				tk.prepErr = friendlyDeployKeyError(h.Name, err)
+				idx := targetIndex[h.ID]
+				states[idx].State = deployFailed
+				states[idx].Err = tk.prepErr
+			} else {
+				tk.cfg = cfg
+			}
+		}
+		tasks = append(tasks, tk)
+		if tk.prepErr == "" {
+			runnable = append(runnable, tk)
+		}
+	}
+	p.deployStates.Set(states)
+	if len(runnable) == 0 {
+		a.finishBatchDeploy(k, gen)
+		return
+	}
+
+	go func() {
+		sem := make(chan struct{}, 4)
+		var wg sync.WaitGroup
+		for _, tk := range runnable {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-batchCtx.Done():
+					if a.post != nil {
+						a.post(func() {
+							if !a.vaultOpen() || vctx.Err() != nil || a.keyPanel.deployGen != gen {
+								return
+							}
+							a.updateDeployItem(tk.host.ID, deployCanceled, "已取消部署")
+						})
+					}
+					return
+				}
+				if batchCtx.Err() != nil {
+					if a.post != nil {
+						a.post(func() {
+							if !a.vaultOpen() || vctx.Err() != nil || a.keyPanel.deployGen != gen {
+								return
+							}
+							a.updateDeployItem(tk.host.ID, deployCanceled, "已取消部署")
+						})
+					}
+					return
+				}
+				if a.post != nil {
+					a.post(func() {
+						if !a.vaultOpen() || vctx.Err() != nil || a.keyPanel.deployGen != gen {
+							return
+						}
+						a.updateDeployItem(tk.host.ID, deployRunning, "")
+					})
+				}
+
+				client := tk.existing
+				if client == nil {
+					dialCtx, dialCancel := context.WithTimeout(batchCtx, 30*time.Second)
+					c, err := sshconn.Dial(dialCtx, tk.cfg)
+					dialCancel()
+					if err != nil {
+						st, msg := deployFailed, friendlyDeployKeyError(tk.host.Name, err)
+						if errors.Is(err, context.Canceled) || batchCtx.Err() != nil {
+							st, msg = deployCanceled, "已取消部署"
+						}
+						if a.post != nil {
+							a.post(func() {
+								if !a.vaultOpen() || vctx.Err() != nil || a.keyPanel.deployGen != gen {
+									return
+								}
+								a.updateDeployItem(tk.host.ID, st, msg)
+							})
+						}
+						return
+					}
+					defer c.Close()
+					client = c
+				}
+
+				depCtx, depCancel := context.WithTimeout(batchCtx, 15*time.Second)
+				res, err := sshconn.DeployPublicKey(depCtx, client, k.PublicKey)
+				depCancel()
+				if err != nil {
+					st, msg := deployFailed, friendlyDeployKeyError(tk.host.Name, err)
+					if errors.Is(err, context.Canceled) || batchCtx.Err() != nil {
+						st, msg = deployCanceled, "已取消部署"
+					}
+					if a.post != nil {
+						a.post(func() {
+							if !a.vaultOpen() || vctx.Err() != nil || a.keyPanel.deployGen != gen {
+								return
+							}
+							a.updateDeployItem(tk.host.ID, st, msg)
+						})
+					}
+					return
+				}
+
+				st := deployAdded
+				if res.AlreadyPresent {
+					st = deployExists
+				}
+				if a.post != nil {
+					a.post(func() {
+						if !a.vaultOpen() || vctx.Err() != nil || a.keyPanel.deployGen != gen {
+							return
+						}
+						a.updateDeployItem(tk.host.ID, st, "")
+					})
+				}
+			}()
+		}
+		wg.Wait()
+		if a.post != nil {
+			a.post(func() {
+				if !a.vaultOpen() || vctx.Err() != nil || a.keyPanel.deployGen != gen {
+					return
+				}
+				a.finishBatchDeploy(k, gen)
+			})
+		}
+	}()
+}
+
+func (a *app) updateDeployItem(hostID string, state keyDeployState, errMsg string) {
+	p := &a.keyPanel
+	next := slices.Clone(p.deployStates.Peek())
+	for i := range next {
+		if next[i].HostID == hostID {
+			next[i].State = state
+			next[i].Err = errMsg
+			p.deployStates.Set(next)
+			return
+		}
+	}
+}
+
+func (a *app) finishBatchDeploy(k keys.Key, gen uint64) {
+	p := &a.keyPanel
+	if p.deployGen != gen {
+		return
+	}
+	p.deployRunning.Set(false)
+	p.deployCancel = nil
+
+	items := p.deployStates.Peek()
+	var added, exists, failed, canceled int
+	var okIDs []string
+	for _, it := range items {
+		switch it.State {
+		case deployAdded:
+			added++
+			okIDs = append(okIDs, it.HostID)
+		case deployExists:
+			exists++
+			okIDs = append(okIDs, it.HostID)
+		case deployFailed:
+			failed++
+		case deployCanceled:
+			canceled++
+		}
+	}
+
+	if p.deployBindHost.Peek() && len(okIDs) > 0 {
+		if _, hasKey := a.keyByID(k.ID); hasKey {
+			var changes []vault.Change
+			for _, id := range okIDs {
+				if h, ok := a.hostByID(id); ok && (h.KeyID != k.ID || h.Auth != hosts.AuthKey) {
+					h.KeyID = k.ID
+					h.Auth = hosts.AuthKey
+					changes = append(changes, hostChange(h))
+				}
+			}
+			if len(changes) > 0 {
+				if err := a.apply(changes...); err != nil {
+					a.toast(ui.Toast{Title: "绑定主机私钥失败", Description: err.Error(), Type: "error"})
+				}
+			}
+		}
+	}
+
+	title := fmt.Sprintf("公钥 %s 批量部署完成", k.Name)
+	toastType := ""
+	switch {
+	case canceled > 0 && added+exists+failed == 0:
+		title = "已取消批量部署"
+	case added+exists == 0 && failed > 0:
+		title = "批量部署失败"
+		toastType = "error"
+	}
+	desc := fmt.Sprintf("新增 %d 台 · 已存在 %d 台 · 失败 %d 台", added, exists, failed)
+	if canceled > 0 {
+		desc += fmt.Sprintf(" · 取消 %d 台", canceled)
+	}
+	a.toast(ui.Toast{Title: title, Description: desc, Type: toastType})
+}
+
+func (a *app) retryFailedDeploy() {
+	p := &a.keyPanel
+	if p.deployRunning.Peek() {
+		return
+	}
+	var retryIDs []string
+	for _, it := range p.deployStates.Peek() {
+		if it.State == deployFailed || it.State == deployCanceled {
+			retryIDs = append(retryIDs, it.HostID)
+		}
+	}
+	if len(retryIDs) == 0 {
+		return
+	}
+	a.startBatchDeployKey(p.deployKeyID.Peek(), retryIDs, true)
+}
+
+func (a *app) cancelBatchDeploy() {
+	p := &a.keyPanel
+	if p.deployCancel != nil {
+		p.deployCancel()
+	}
 }
 
 // openSplit 从侧栏以左右或上下分屏方式打开主机。

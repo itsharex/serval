@@ -116,7 +116,7 @@ var (
 	RowCardStyle = s.Of(s.Radius(RadiusRow), s.Background(ColorHover), s.BorderWidth(1), s.BorderColor(ColorHairline))
 	// IconButtonStyle 用于工具栏 28x28 图标按钮。
 	IconButtonStyle = s.Of(
-		s.Width(28), s.Height(28),
+		s.Size(28),
 		s.Align(s.Center), s.Justify(s.Center),
 		s.Radius(RadiusRow), s.NoShrink(true),
 		s.Hover(s.Background(ColorHover)),

@@ -141,6 +141,7 @@ func newBareHarness(t *testing.T, extra ...hosts.Host) *harness {
 	h.a.unlock.remember.Set(true)
 	h.a.chooseKeyFile = func() (string, error) { return "", errors.New("测试没有设置 chooseKeyFile") }
 	h.a.chooseSavePath = func(string) (string, error) { return "", errors.New("测试没有设置 chooseSavePath") }
+	h.a.chooseKeySavePath = func(string) (string, error) { return "", errors.New("测试没有设置 chooseKeySavePath") }
 	h.a.chooseUploadFile = func() (string, error) { return "", errors.New("测试没有设置 chooseUploadFile") }
 	h.a.chooseUploadFiles = func() ([]string, error) { return nil, errors.New("测试没有设置 chooseUploadFiles") }
 	h.a.chooseFolder = func() (string, error) { return "", errors.New("测试没有设置 chooseFolder") }
@@ -1582,10 +1583,10 @@ func TestSystemDialogsAreWired(t *testing.T) {
 	a := newApp()
 	installSystemDialogs(a)
 	if a.chooseKeyFile == nil || a.chooseUploadFile == nil || a.chooseSavePath == nil ||
-		a.chooseUploadFiles == nil || a.chooseFolder == nil || a.chooseLogDir == nil ||
+		a.chooseKeySavePath == nil || a.chooseUploadFiles == nil || a.chooseFolder == nil || a.chooseLogDir == nil ||
 		a.chooseBackupFile == nil || a.chooseUploadFolder == nil || a.chooseDownloadFolder == nil || a.openURL == nil {
-		t.Fatalf("有系统对话框没有接上: key=%v upload=%v save=%v uploadFiles=%v folder=%v log=%v backup=%v uploadFolder=%v downloadFolder=%v openURL=%v",
-			a.chooseKeyFile != nil, a.chooseUploadFile != nil, a.chooseSavePath != nil,
+		t.Fatalf("有系统对话框没有接上: key=%v upload=%v save=%v keySave=%v uploadFiles=%v folder=%v log=%v backup=%v uploadFolder=%v downloadFolder=%v openURL=%v",
+			a.chooseKeyFile != nil, a.chooseUploadFile != nil, a.chooseSavePath != nil, a.chooseKeySavePath != nil,
 			a.chooseUploadFiles != nil, a.chooseFolder != nil, a.chooseLogDir != nil,
 			a.chooseBackupFile != nil, a.chooseUploadFolder != nil, a.chooseDownloadFolder != nil, a.openURL != nil)
 	}

@@ -269,6 +269,7 @@ type app struct {
 	chooseUploadFolder   func() (string, error)
 	chooseDownloadFolder func() (string, error)
 	chooseSavePath       func(defaultName string) (string, error)
+	chooseKeySavePath    func(defaultName string) (string, error)
 	// chooseLogDir 选会话日志存放的文件夹。和 sz 的选择框分开，标题不能混用。
 	chooseLogDir func() (string, error)
 	// chooseBackupFile 选要恢复或合并的保险库备份文件。
@@ -315,6 +316,12 @@ type app struct {
 	challengesHead *ui.Signal[*challengeSheet]
 	// transferHideDelay 为传输全部完成后的浮层自动收起延迟（测试可覆盖；<=0 时使用默认值）。
 	transferHideDelay time.Duration
+	// secretClipTimer / secretClipValue 控制复制私钥或口令后定时自动清空剪贴板；
+	// secretClipTTL 与 secretRevealTTL 供测试覆盖默认 30s / 60s 定时器时长。
+	secretClipTimer *time.Timer
+	secretClipValue string
+	secretClipTTL   time.Duration
+	secretRevealTTL time.Duration
 	// resolveUserHome 已被替换为 resolveUserInfo：查询远程指定用户的主目录与 UID/GID（测试可覆盖；为 nil 时走 resolveRemoteUserInfo）。
 	resolveUserInfo func(ctx context.Context, client *sshconn.Client, files *sshconn.Files, user string) (remoteUserInfo, error)
 }
@@ -1038,6 +1045,7 @@ func (a *app) lockVault() {
 	a.lastCopiedAt = time.Time{}
 	a.lastCopiedTabID = 0
 	a.lastCopiedPaneID = 0
+	a.clearSecretClipboardNow()
 	if a.probeCancel != nil {
 		a.probeCancel()
 		a.probeCancel = nil
@@ -2619,6 +2627,8 @@ func (a *app) closeAll() {
 		a.probeCancel()
 		a.probeCancel = nil
 	}
+	a.clearSecretClipboardNow()
+	a.keyPanel.stopTimers()
 	a.clearDragOut()
 	for _, t := range a.tabs {
 		a.cancelFloatingQueueTimer(t)
@@ -2658,6 +2668,78 @@ func (a *app) closeAll() {
 	}
 	a.setTabs(nil, 0)
 	a.clearBroadcast()
+}
+
+func (a *app) effectiveSecretClipTTL() time.Duration {
+	if a.secretClipTTL > 0 {
+		return a.secretClipTTL
+	}
+	return 30 * time.Second
+}
+
+func (a *app) effectiveSecretRevealTTL() time.Duration {
+	if a.secretRevealTTL > 0 {
+		return a.secretRevealTTL
+	}
+	return 60 * time.Second
+}
+
+// copySecretToClipboard 把私钥或口令写入系统剪贴板，并在到期后自动清空（仅当剪贴板内容未被用户覆盖时）。
+// 任何通知文案均不携带秘密本身。
+func (a *app) copySecretToClipboard(secret, toastTitle string) {
+	if secret == "" {
+		return
+	}
+	if a.uiCtx != nil {
+		a.uiCtx.WriteClipboard(secret)
+	}
+	if a.secretClipTimer != nil {
+		a.secretClipTimer.Stop()
+		a.secretClipTimer = nil
+	}
+	a.secretClipValue = secret
+	ttl := a.effectiveSecretClipTTL()
+	if a.post != nil {
+		a.secretClipTimer = time.AfterFunc(ttl, func() {
+			a.post(func() {
+				a.clearSecretClipboardIfMatch(secret)
+			})
+		})
+	}
+	desc := "稍后将自动清空剪贴板"
+	if ttl >= time.Second {
+		sec := max(int(ttl.Round(time.Second).Seconds()), 1)
+		desc = fmt.Sprintf("%d 秒后将自动清空剪贴板", sec)
+	}
+	a.toast(ui.Toast{ID: "copy", Title: toastTitle, Description: desc})
+}
+
+func (a *app) clearSecretClipboardIfMatch(expected string) {
+	if a.secretClipTimer != nil {
+		a.secretClipTimer.Stop()
+		a.secretClipTimer = nil
+	}
+	if a.secretClipValue == expected {
+		a.secretClipValue = ""
+	}
+	if expected == "" || a.uiCtx == nil {
+		return
+	}
+	if a.uiCtx.Clipboard().Text() == expected {
+		a.uiCtx.Clipboard().SetText("")
+	}
+}
+
+func (a *app) clearSecretClipboardNow() {
+	if a.secretClipTimer != nil {
+		a.secretClipTimer.Stop()
+		a.secretClipTimer = nil
+	}
+	val := a.secretClipValue
+	a.secretClipValue = ""
+	if val != "" && a.uiCtx != nil && a.uiCtx.Clipboard().Text() == val {
+		a.uiCtx.Clipboard().SetText("")
+	}
 }
 
 // reconnect 用同样的主机信息重新连接，替换已断开的标签。

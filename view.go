@@ -76,7 +76,7 @@ func (a *app) view() {
 
 func (a *app) unlockedView() {
 	a.shortcuts()
-	ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch), ui.GradientFill(design.Glow)).Children(func() {
+	ui.Row().Style(style.Size(style.Fill), style.Align(style.Stretch), ui.GradientFill(design.Glow)).Children(func() {
 		ui.Show(a.sidebarOpen, func() {
 			a.sidebar()
 			a.sidebarResizeHandle()
@@ -1953,7 +1953,7 @@ func (a *app) paneView(t *tab) {
 					ui.Show(p.fileDrag, func() {
 						ui.Box().Key(fmt.Sprintf("dropLayer:%d", p.id)).
 							Style(
-								style.Position(style.Absolute), style.Top(0), style.Right(0), style.Bottom(0), style.Left(0),
+								style.Position(style.Absolute), style.Insets(0),
 								style.Radius(design.RadiusCard),
 								style.Background(style.Palette.Accent.Alpha(0.10)),
 								style.BorderWidth(1.5), style.BorderColor(style.Palette.Accent.Alpha(0.6)),
@@ -1981,7 +1981,7 @@ func (a *app) paneView(t *tab) {
 
 					// 未激活的窗格蒙一层薄纱，一眼看出键盘输入会去哪里。
 					ui.Box().Style(
-						style.Position(style.Absolute), style.Top(0), style.Right(0), style.Bottom(0), style.Left(0),
+						style.Position(style.Absolute), style.Insets(0),
 						style.Radius(design.RadiusCard),
 						style.Background(design.ColorVeil),
 						ui.LiveOpacity(veil),
@@ -2248,6 +2248,7 @@ func (a *app) paneHeader(t *tab, p *pane, card ui.Element) {
 			prod    bool
 			compact bool
 			tiny    bool
+			pqKex   string
 		}
 		ui.DynamicOn(func() statusKey {
 			switch {
@@ -2260,7 +2261,11 @@ func (a *app) paneHeader(t *tab, p *pane, card ui.Element) {
 			case t.stalledSig.Get():
 				return statusKey{mode: 4}
 			default:
-				return statusKey{mode: 5, prod: t.hostSig.Get().Production, compact: compact()}
+				pqKex := ""
+				if t.client != nil && t.client.IsPostQuantumKEX() {
+					pqKex = t.client.Algorithms().KeyExchange
+				}
+				return statusKey{mode: 5, prod: t.hostSig.Get().Production, compact: compact(), pqKex: pqKex}
 			}
 		}, func(sk statusKey) {
 			switch sk.mode {
@@ -2300,10 +2305,18 @@ func (a *app) paneHeader(t *tab, p *pane, card ui.Element) {
 					Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).
 					Label(locales.ViewConnected()).
 					Tooltip(func() string {
-						if lat := t.latencySig.Get(); lat > 0 {
-							return locales.ViewConnected() + " · " + formatLatency(lat)
+						lat := t.latencySig.Get()
+						if lat <= 0 && sk.pqKex == "" {
+							return ""
 						}
-						return ""
+						parts := []string{locales.ViewConnected()}
+						if lat > 0 {
+							parts = append(parts, formatLatency(lat))
+						}
+						if sk.pqKex != "" {
+							parts = append(parts, "抗量子密钥交换 ("+sk.pqKex+")")
+						}
+						return strings.Join(parts, " · ")
 					}).
 					Children(func() {
 						// 圆点第一次出现时（连上、或从“无响应”恢复）放大回弹一次，提示状态变好了。
@@ -2314,6 +2327,9 @@ func (a *app) paneHeader(t *tab, p *pane, card ui.Element) {
 							style.Enter(style.Scale(0.6)),
 						)
 						if !sk.compact {
+							if sk.pqKex != "" {
+								chip("PQ", style.Palette.Accent, design.ColorAccentSoft)
+							}
 							ui.Show(func() bool {
 								return t.latencySig.Get() > 0
 							}, func() {

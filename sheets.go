@@ -183,7 +183,7 @@ func passwordInput(key, fieldLabel string, value *ui.Signal[string], reveal *ui.
 			Label(btnLabel).
 			Tooltip(btnLabel).
 			Style(
-				s.Width(28), s.Height(28),
+				s.Size(28),
 				s.Align(s.Center), s.Justify(s.Center),
 				s.Radius(6), s.NoShrink(true),
 				s.Hover(s.Background(design.ColorHover)),

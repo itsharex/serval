@@ -1110,7 +1110,7 @@ func TestVaultBackupAdoptAndSameVaultMerge(t *testing.T) {
 	h2.a.unlock.password.Set(masterPassword)
 	h2.tt.Frame()
 	h2.click("解锁")
-	h2.pump("解锁恢复后的保险库", func() bool { return h2.a.vault.State() == vault.Unlocked })
+	h2.pump("解锁恢复后的保险库", func() bool { return !h2.a.unlock.busy.Peek() && h2.a.vault.State() == vault.Unlocked })
 	if got, ok := h2.a.hostByID("h-alpha"); !ok || got.Password != "pw-alpha" {
 		t.Fatalf("恢复后缺少 alpha 主机: ok=%v host=%+v", ok, got)
 	}

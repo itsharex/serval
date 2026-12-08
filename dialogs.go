@@ -61,6 +61,21 @@ func installSystemDialogs(a *app) {
 		dir := downloadsDir(home)
 		return mygo.Dialog.Save(mygo.SaveDialogOptions{Title: locales.DialogDownloadTo(), DefaultPath: filepath.Join(dir, defaultName), ButtonLabel: locales.Save(), CreateDirectories: true})
 	}
+	a.chooseKeySavePath = func(defaultName string) (string, error) {
+		dir, _ := expandHome("~/.ssh")
+		if dir == "" {
+			dir = home
+		} else if _, err := os.Stat(dir); err != nil {
+			dir = home
+		}
+		return mygo.Dialog.Save(mygo.SaveDialogOptions{
+			Title:             "导出密钥到",
+			DefaultPath:       filepath.Join(dir, defaultName),
+			ButtonLabel:       "导出",
+			ShowHiddenFiles:   true,
+			CreateDirectories: true,
+		})
+	}
 	a.chooseBackupFile = func() (string, error) {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Title: locales.DialogChooseBackupFile(), DefaultPath: downloadsDir(home), ButtonLabel: locales.DialogChooseBackupBtn()})
 		if err != nil || len(paths) == 0 {

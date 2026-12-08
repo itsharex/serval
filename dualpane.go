@@ -1069,7 +1069,7 @@ func (a *app) remoteColumn(t *tab) {
 		})
 		ui.Show(func() bool { return !t.local && t.dirSig.Get() != "" && fileDragOver.Get() }, func() {
 			ui.Box().Key("remoteDropOverlay").Style(
-				style.Position(style.Absolute), style.Top(0), style.Right(0), style.Bottom(0), style.Left(0),
+				style.Position(style.Absolute), style.Insets(0),
 				style.Background(style.Palette.Accent.Alpha(0.08)),
 				style.BorderWidth(1.5),
 				style.BorderColor(style.Palette.Accent.Alpha(0.6)),
