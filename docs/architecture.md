@@ -14,7 +14,7 @@ flowchart TB
     subgraph core["core/（纯 Go，不依赖 MyGo，可编进移动端）"]
         sshconn["sshconn<br/>连接 · 跳板机 · 代理<br/>主机密钥 · 终端 · SFTP"]
         vault["vault<br/>加密保险库 · 时钟 · 合并"]
-        keys["keys<br/>私钥解析与生成"]
+        keys["keys<br/>私钥解析与抗量子生成"]
         hosts["hosts<br/>主机结构 · 链路解析"]
         totp["totp<br/>RFC 6238 验证码"]
         syncer["syncer<br/>WebDAV 同步"]
@@ -36,7 +36,7 @@ flowchart TB
 
 | 文件 | 职责 | 关键类型 |
 |---|---|---|
-| `client.go` | 建立连接：逐跳握手、认证方式组装、超时、保活、ssh-agent 转发 | `Config`、`Client`、`HopError`、哨兵错误 `ErrAuthFailed` 等 |
+| `client.go` | 建立连接：逐跳握手、认证方式组装、超时、保活、ssh-agent 转发与协商算法查询（默认优先 `mlkem768x25519-sha256` 抗量子 KEX） | `Config`、`Client`、`Algorithms`、`IsPostQuantumKEX`、`HopError`、哨兵错误 `ErrAuthFailed` 等 |
 | `proxy.go` | SOCKS5、HTTP CONNECT 代理，只用于第一跳 | `Proxy`、`ParseProxy` |
 | `hostkey.go` | 主机密钥校验：只读的 `~/.ssh/known_hosts` 加应用提供的信任存储 | `HostKeyPolicy`、`TrustedKeys`、`HostKeyChangedError` |
 | `shell.go` | 带 PTY 的交互 shell，实现 `io.ReadWriteCloser` 交给终端插件 | `Shell` |
@@ -52,6 +52,7 @@ flowchart TB
 
 - 一个文件 `vault.json`，记录逐条用 XChaCha20-Poly1305 加密，保险库密钥（VK）由主密码经 Argon2id 包裹。
 - 三种状态：`Unprotected`（没设主密码，记录明文，只允许没有秘密的数据）、`Locked`、`Unlocked`。
+- `VerifyPassword` 在锁外执行主密码 Argon2id 派生核验（不改变保险库锁定状态），供查看/导出私钥前做二次验证。
 - `Apply` 原子写入一组修改，写盘失败时内存回滚；`JSONChange` 写入时保留不认识的字段。
 - 版本号是混合逻辑时钟；删除留墓碑，90 天后清理并推进水位；`Merge` 按记录合并另一台设备的文件。
 - 所有方法并发安全（内部一把锁）。
@@ -62,7 +63,7 @@ flowchart TB
 
 ### core/keys、core/hosts
 
-- `keys.Key`：名称、类型、PEM 私钥、公钥、指纹、可选口令。`Parse` 导入时就校验口令；`Generate` 生成 Ed25519 或 RSA 4096。
+- `keys.Key`：名称、类型、PEM/PKCS#8 私钥、公钥、指纹、可选口令。`Parse` 导入时就校验口令（支持 OpenSSH 格式与标准 PKCS#8 `ML-DSA`）；`Generate` 支持 `Ed25519`、`ML-DSA-44 + Ed25519`（复合抗量子 OpenSSH）、`ML-DSA-87`（FIPS 204 Level 5 PKCS#8）与 `RSA 4096`；并提供 `SupportsPassphrase`、`IsPostQuantum` 与 `FormatLabel`。
 - `hosts.Host`：主机记录（包括密码、多标签、登录脚本与 SFTP 书签）。`ResolveRoute` 把 `ProxyJump` 展开成跳板机链路，处理名称引用、`[user@]host[:port]` 写法、环路和级数上限。
 - `hosts.Forward`：端口转发规则。监听地址空着时只使用 127.0.0.1。
 
@@ -75,23 +76,23 @@ flowchart TB
 | 文件 | 职责 |
 |---|---|
 | `main.go` | 启动：配置目录、设备 ID、打开保险库、自动解锁、加载本机设置、创建窗口、接上 `a.post`、探测系统安全存储可用性与后台主机连通性 |
-| `app.go` | `app` 状态结构、保险库会话生命周期树（`vaultCtx`/`vaultCancel`）与派生数据缓存版本号（`dataRev`）；连接流程（`connect`、`connectFailed`、`askSecret`、`submitSecret`、`rememberCredentials`）；标签和窗格树（拆分、关闭、重连）；保活；文件抽屉；登录后脚本触发 |
+| `app.go` | `app` 状态结构、保险库会话生命周期树（`vaultCtx`/`vaultCancel`）与派生数据缓存版本号（`dataRev`）；连接流程（`connect`、`connectFailed`、`askSecret`、`submitSecret`、`rememberCredentials`）；敏感剪贴板限时自动清空（`copySecretToClipboard`）；标签和窗格树（拆分、关闭、重连）；保活；文件抽屉；登录后脚本触发 |
 | `components.go` | 跨面板共享 UI 组件与通用状态更新辅助（`confirmDeleteDialog`、`secretClearField`、`listSheet`、`updateSettings`） |
 | `library.go` | 保险库与界面之间的数据层：`reload`、`apply`、`hostChange`/`keyChange`/`settingsChange`；本机设置（`device.json`）读写；设置主密码（`requireProtection`、`submitSetup`）；解锁和“在这台设备上记住”；探测系统安全存储是否受支持（`ErrUnsupported` 降级） |
 | `sync.go`、`syncdir.go` | WebDAV 同步的触发，以及同步文件夹：本地写入后导出、轮询合并、冲突副本确认后删除。密码只进出系统安全存储，文件夹路径在本机设置 |
 | `knownhosts.go` | 用保险库实现 `sshconn.TrustedKeys`；已知主机列表、指纹摘要与重置/删除主机密钥 |
 | `hostform.go` | 主机表单（添加、编辑、复制、已有分组/标签胶囊、生产模式说明、内联导入私钥、登录脚本）、删除确认、主机右键菜单 |
-| `hostactions.go` | 主机异步连通性/延迟探测、等价连接命令生成、公钥一键部署、分屏/SFTP 快捷打开、标签解析与聚合 |
+| `hostactions.go` | 主机异步连通性/延迟探测、等价连接命令生成、公钥单机与并发批量部署（支持多选、取消、重试与成功绑定主机）、分屏/SFTP 快捷打开、标签解析与聚合 |
 | `hostroute.go` | 主机表单中的跳板机选择链（丰富地址展示与链路可视化预览）及代理按需展开/选择控件 |
 | `hostorder.go` | 主机拖拽排序与标签页顺序移动（拖拽、菜单与快捷键） |
 | `proxypanel.go` | 代理独立管理面板（列表、添加、编辑、删除、密码管理） |
 | `forwardpanel.go` | 端口转发面板：规则的增删改、手动启停；绑定主机的规则随连接自动开启 |
-| `keyspanel.go` | 密钥面板（列表、导入、生成、详情、删除） |
+| `keyspanel.go` | 密钥面板（列表、4 算法卡片网格生成含抗量子密钥、导入、详情、主密码核验后查看/限时隐藏/自动清空剪贴板与 `0600`/`0644` 原子导出、多主机筛选批量部署页） |
 | `settings.go` | 设置结构（随同步 `settings`含空自定义分组，与本机 `deviceSettings` 含侧栏宽度）、五分页设置面板（通用、安全、终端、同步、AI）与最近使用主机记录 |
 | `update.go` | `mygo.Updater` 签名增量自更新（下载进度、取消重试、重启切换）与 GitHub Releases 最新版本检查、语义化版本比对、关于与更新设置区 |
 | `sessionlog.go` | 远程终端输出的纯文本会话日志；开关和目录在本机 `device.json`，默认关闭 |
-| `view.go` | 根视图、可拖拽调整宽度的侧栏、标签/分组过滤、可横向滚动标签栏与 `+` 新建、连接中胶囊、窗格卡片与自适应文件/AI 抽屉调度、快捷键 |
-| `files.go`、`folderupload.go`、`dragout.go`、`dualpane.go`、`dialogs.go` | 传输队列（含重试、移除与清理已完成）、文件夹上传下载、拖出到桌面、双栏本机右键操作与系统文件选择框接线 |
+| `view.go` | 根视图、可拖拽调整宽度的侧栏、标签/分组过滤、可横向滚动标签栏与 `+` 新建、连接中胶囊、窗格状态栏（含 `PQ` 抗量子 KEX 指示）、窗格卡片与自适应文件/AI 抽屉调度、快捷键 |
+| `files.go`、`folderupload.go`、`dragout.go`、`dualpane.go`、`dialogs.go` | 传输队列（含重试、移除与清理已完成）、文件夹上传下载、拖出到桌面、双栏本机右键操作与系统文件/密钥导出保存对话框接线（`chooseKeySavePath`） |
 | `editor.go` | 远端文本编辑：随窗口自适应尺寸、快捷键提示、读取上限、拒绝二进制、保存前核对大小和修改时间 |
 | `sheets.go` | 玻璃浮层 `sheet`、带显隐切换的 `passwordInput` 控件、主机指纹确认、密码询问、设置主密码、锁定页面 |
 | `palette.go` | 命令面板（⌘K）和模糊匹配 |
@@ -212,10 +213,10 @@ hostKeyDialog → authDialog → challengeDialog → hostDialog → proxiesDialo
 
 | 依赖 | 用途 | 协议 |
 |---|---|---|
-| `github.com/egoist/mygo` v1.0.0-beta.4 | 保留式响应式原生 UI（`Signal`/`Memo`/`Watch`/`Show`/`For`/`DynamicOn`）、声明式 `style`（含 `BreakAll`）、原生菜单（`ItemStyle`/`SeparatorStyle`）、`ui/markdown`、窗口、终端插件（libghostty-vt）、玻璃插件、系统安全存储、自动化插件 | MIT |
-| `golang.org/x/crypto` | SSH、Argon2id、XChaCha20-Poly1305、knownhosts、agent | BSD-3 |
+| `github.com/egoist/mygo` v1.0.0-beta.7 | 保留式响应式原生 UI（`Signal`/`Memo`/`Watch`/`Show`/`For`/`DynamicOn`）、CSS Grid（`Columns`/`RepeatAutoFit`）、`ZStack`、声明式 `style`（含 `Size`/`Insets`/`BreakAll`）、原生菜单（`ItemStyle`/`SeparatorStyle`）、`ui/markdown`、窗口、终端插件（libghostty-vt）、玻璃插件、系统安全存储、自动化插件 | MIT |
+| `golang.org/x/crypto` v0.60.0 | SSH（含 `mlkem768x25519-sha256`、`ssh-mldsa44-ed25519`、`ssh-mldsa-87`）、Argon2id、XChaCha20-Poly1305、knownhosts、agent | BSD-3 |
 | `golang.org/x/net/proxy` | SOCKS5 | BSD-3 |
 | `github.com/pkg/sftp` | SFTP 客户端，以及测试服务器的 SFTP 子系统 | BSD-2 |
 | `github.com/creack/pty` | 只给开发服务器用（真实 shell） | MIT |
 
-MyGo v1.0.0-beta.4 支持 macOS、Windows、Linux、浏览器以及 iOS / Android 原生 UI（`ui/mobile`），但终端插件（`plugins/terminal` / `libghostty-vt`）目前仅支持桌面端；移动端需另做适配界面并复用 `core/`（且需解决移动端 VT 仿真方案）。
+MyGo v1.0.0-beta.7 支持 macOS、Windows、Linux、浏览器以及 iOS / Android 原生 UI（`ui/mobile`），但终端插件（`plugins/terminal` / `libghostty-vt`）目前仅支持桌面端；移动端需另做适配界面并复用 `core/`（且需解决移动端 VT 仿真方案）。
