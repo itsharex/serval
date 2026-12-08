@@ -76,7 +76,7 @@ func openSSHComment(pemBytes []byte, passphrase string) string {
 			return ""
 		}
 		comment = k.Comment
-	case ssh.KeyAlgoED25519:
+	case ssh.KeyAlgoED25519, ssh.KeyAlgoMLDSA44Ed25519:
 		var k struct {
 			Pub, Priv []byte
 			Comment   string

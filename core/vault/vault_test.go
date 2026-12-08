@@ -265,7 +265,27 @@ func TestKDFDoesNotHoldLock(t *testing.T) {
 	checkNotBlocked("Protect", func() error { return v.Protect(password) })
 	v, _ = Open(path, "dev1")
 	checkNotBlocked("Unlock", func() error { return v.Unlock(password) })
+	checkNotBlocked("VerifyPassword", func() error { return v.VerifyPassword(password) })
 	checkNotBlocked("ChangePassword", func() error { return v.ChangePassword(password, "another password") })
+}
+
+func TestVerifyPassword(t *testing.T) {
+	v, _ := newVault(t)
+	if err := v.VerifyPassword(""); err != nil {
+		t.Fatalf("未加密保险库校验应直接放行，得到 %v", err)
+	}
+	if err := v.Protect(password); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.VerifyPassword("wrong password"); !errors.Is(err, ErrWrongPassword) {
+		t.Fatalf("错误主密码应返回 ErrWrongPassword，得到 %v", err)
+	}
+	if err := v.VerifyPassword(password); err != nil {
+		t.Fatalf("正确主密码应校验通过，得到 %v", err)
+	}
+	if v.State() != Unlocked {
+		t.Fatalf("VerifyPassword 不应改变保险库状态，实际 %v", v.State())
+	}
 }
 
 func TestOpenWithIDAndProtectWithKeyShardMerge(t *testing.T) {

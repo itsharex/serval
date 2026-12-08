@@ -316,6 +316,23 @@ func (c *Client) Ping(ctx context.Context) (time.Duration, error) {
 	}
 }
 
+// Algorithms 返回最近一次完成握手或密钥重协商后的算法套件。
+func (c *Client) Algorithms() ssh.NegotiatedAlgorithms {
+	if c == nil || c.conn == nil || c.conn.Conn == nil {
+		return ssh.NegotiatedAlgorithms{}
+	}
+	if md, ok := c.conn.Conn.(ssh.AlgorithmsConnMetadata); ok {
+		return md.Algorithms()
+	}
+	return ssh.NegotiatedAlgorithms{}
+}
+
+// IsPostQuantumKEX 报告当前连接协商的密钥交换算法是否具备抗量子安全性（例如 mlkem768x25519-sha256）。
+func (c *Client) IsPostQuantumKEX() bool {
+	kex := strings.ToLower(c.Algorithms().KeyExchange)
+	return kex == ssh.KeyExchangeMLKEM768X25519 || strings.Contains(kex, "mlkem") || strings.Contains(kex, "sntrup")
+}
+
 // Close 关闭连接及其上的所有通道，再倒序关闭经过的跳板机。可以重复调用；
 // 关闭后再 Ping 会返回错误而不是崩溃。
 func (c *Client) Close() error {

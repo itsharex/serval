@@ -3,6 +3,7 @@ package keys
 
 import (
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -19,9 +20,9 @@ import (
 type Key struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
-	// Type 是公钥算法，例如 ssh-ed25519、ssh-rsa、ecdsa-sha2-nistp256。
+	// Type 是公钥算法，例如 ssh-ed25519、ssh-mldsa44-ed25519、ssh-mldsa-87、ssh-rsa、ecdsa-sha2-nistp256。
 	Type string `json:"type"`
-	// Bits 是 RSA 和 ECDSA 的位数，ed25519 为 0。
+	// Bits 是 RSA 和 ECDSA 的位数，ed25519 与 ML-DSA 系列为 0。
 	Bits int `json:"bits,omitempty"`
 	// PrivateKey 是 PEM 格式的私钥原文。加了口令的私钥保持加密状态存放。
 	PrivateKey string `json:"privateKey"`
@@ -106,14 +107,25 @@ func describe(k Key, pub ssh.PublicKey) Key {
 
 // 可生成的密钥类型。
 const (
-	Ed25519 = "ed25519"
-	RSA4096 = "rsa-4096"
+	Ed25519        = "ed25519"
+	MLDSA44Ed25519 = "mldsa44-ed25519"
+	MLDSA87        = "mldsa-87"
+	RSA4096        = "rsa-4096"
 )
 
-// Generate 生成一把新私钥，OpenSSH 格式。passphrase 非空时私钥本身也用口令加密
-// （导出到别处时仍受保护）。comment 写进公钥末尾，通常是“用户@设备”。
+// SupportsPassphrase 报告指定可生成密钥类型是否支持在导出文件上设置独立私钥口令。
+func SupportsPassphrase(kind string) bool {
+	return kind != MLDSA87
+}
+
+// Generate 生成一把新私钥。
+// Ed25519、ML-DSA-44 + Ed25519、RSA 4096 采用 OpenSSH PEM 格式（passphrase 非空时加密保护）；
+// 纯 ML-DSA-87 采用 PKCS#8 PEM 格式（暂不支持独立私钥口令，由保险库主密码全程加密）。
+// comment 写进公钥末尾，通常是“用户@设备”。
 func Generate(kind, name, comment, passphrase string) (Key, error) {
+	comment = sanitizeComment(comment)
 	var private any
+	var block *pem.Block
 	switch kind {
 	case Ed25519:
 		_, p, err := ed25519.GenerateKey(rand.Reader)
@@ -121,6 +133,26 @@ func Generate(kind, name, comment, passphrase string) (Key, error) {
 			return Key{}, err
 		}
 		private = p
+	case MLDSA44Ed25519:
+		p, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA44Ed25519)
+		if err != nil {
+			return Key{}, err
+		}
+		private = p
+	case MLDSA87:
+		if passphrase != "" {
+			return Key{}, errors.New("纯 ML-DSA-87 密钥采用 PKCS#8 格式，暂不支持独立私钥口令；如需口令加密请选用 ML-DSA-44 + Ed25519")
+		}
+		p, err := mldsa.GenerateKey(mldsa.MLDSA87())
+		if err != nil {
+			return Key{}, err
+		}
+		der, err := x509.MarshalPKCS8PrivateKey(p)
+		if err != nil {
+			return Key{}, err
+		}
+		private = p
+		block = &pem.Block{Type: "PRIVATE KEY", Bytes: der}
 	case RSA4096:
 		p, err := rsa.GenerateKey(rand.Reader, 4096)
 		if err != nil {
@@ -130,21 +162,21 @@ func Generate(kind, name, comment, passphrase string) (Key, error) {
 	default:
 		return Key{}, fmt.Errorf("不支持的密钥类型 %q", kind)
 	}
-	var block *pem.Block
-	var err error
-	if passphrase != "" {
-		block, err = ssh.MarshalPrivateKeyWithPassphrase(private, comment, []byte(passphrase))
-	} else {
-		block, err = ssh.MarshalPrivateKey(private, comment)
-	}
-	if err != nil {
-		return Key{}, err
+	if block == nil {
+		var err error
+		if passphrase != "" {
+			block, err = ssh.MarshalPrivateKeyWithPassphrase(private, comment, []byte(passphrase))
+		} else {
+			block, err = ssh.MarshalPrivateKey(private, comment)
+		}
+		if err != nil {
+			return Key{}, err
+		}
 	}
 	signer, err := ssh.NewSignerFromKey(private)
 	if err != nil {
 		return Key{}, err
 	}
-	comment = sanitizeComment(comment)
 	k := describe(Key{Name: strings.TrimSpace(name), PrivateKey: string(pem.EncodeToMemory(block)), Passphrase: passphrase}, signer.PublicKey())
 	if comment != "" {
 		k.PublicKey += " " + comment
@@ -152,11 +184,37 @@ func Generate(kind, name, comment, passphrase string) (Key, error) {
 	return k, nil
 }
 
-// Label 返回给人看的类型说明，例如“ED25519”“RSA 4096”。
+// IsPostQuantum 报告密钥是否采用抗量子签名算法（含混合复合签名与纯 ML-DSA）。
+func (k Key) IsPostQuantum() bool {
+	switch k.Type {
+	case ssh.KeyAlgoMLDSA44Ed25519, ssh.KeyAlgoMLDSA44, ssh.KeyAlgoMLDSA65, ssh.KeyAlgoMLDSA87:
+		return true
+	}
+	return false
+}
+
+// FormatLabel 返回私钥编码格式说明（"OpenSSH PEM" 或 "PKCS#8 PEM"）。
+func (k Key) FormatLabel() string {
+	block, _ := pem.Decode([]byte(k.PrivateKey))
+	if block != nil && block.Type == "PRIVATE KEY" {
+		return "PKCS#8 PEM"
+	}
+	return "OpenSSH PEM"
+}
+
+// Label 返回给人看的类型说明，例如“ED25519”“ML-DSA-44 + Ed25519”“ML-DSA-87”“RSA 4096”。
 func (k Key) Label() string {
 	switch {
 	case k.Type == ssh.KeyAlgoED25519:
 		return "ED25519"
+	case k.Type == ssh.KeyAlgoMLDSA44Ed25519:
+		return "ML-DSA-44 + Ed25519"
+	case k.Type == ssh.KeyAlgoMLDSA44:
+		return "ML-DSA-44"
+	case k.Type == ssh.KeyAlgoMLDSA65:
+		return "ML-DSA-65"
+	case k.Type == ssh.KeyAlgoMLDSA87:
+		return "ML-DSA-87"
 	case k.Type == ssh.KeyAlgoRSA:
 		return fmt.Sprintf("RSA %d", k.Bits)
 	case strings.HasPrefix(k.Type, "ecdsa-"):

@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"serval/core/keys"
 	"serval/internal/devsshd"
 
 	"golang.org/x/crypto/ssh"
@@ -1307,5 +1308,130 @@ func TestExecContextStreamEarlyStopsOutputFlood(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Fatalf("输出洪水早停过慢: %v", elapsed)
+	}
+}
+
+func TestPostQuantumAuthKEXAndHostKey(t *testing.T) {
+	// 1. 复合抗量子密钥（带口令）认证 + mlkem768x25519-sha256 密钥交换 + 抗量子主机密钥信任
+	compUserKey, err := keys.Generate(keys.MLDSA44Ed25519, "user-pq", "tester@pq", "pq-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	userPub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(compUserKey.PublicKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hostComp1, err := keys.Generate(keys.MLDSA44Ed25519, "host-pq-1", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostSigner1, err := ssh.ParsePrivateKey([]byte(hostComp1.PrivateKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv := startServer(t, devsshd.Options{
+		AuthorizedKey: userPub,
+		HostKeys:      []ssh.Signer{hostSigner1},
+	})
+
+	store := filepath.Join(t.TempDir(), "known_hosts")
+	cfg := dialConfig(srv, &HostKeyPolicy{
+		TrustStore: store,
+		Confirm: func(info HostKeyInfo) bool {
+			if info.KeyType != ssh.KeyAlgoMLDSA44Ed25519 {
+				t.Errorf("期望主机密钥算法 %s，得到 %s", ssh.KeyAlgoMLDSA44Ed25519, info.KeyType)
+			}
+			return true
+		},
+	})
+	cfg.Password = ""
+	cfg.KeyPEM = []byte(compUserKey.PrivateKey)
+
+	// 缺少或错误口令必须被拒绝
+	if _, err := Dial(context.Background(), cfg); !errors.Is(err, ErrKeyEncrypted) {
+		t.Fatalf("缺口令应返回 ErrKeyEncrypted，得到 %v", err)
+	}
+	cfg.KeyPassphrase = "wrong"
+	if _, err := Dial(context.Background(), cfg); !errors.Is(err, ErrBadPassphrase) {
+		t.Fatalf("错口令应返回 ErrBadPassphrase，得到 %v", err)
+	}
+
+	cfg.KeyPassphrase = "pq-secret"
+	client := mustDial(t, cfg)
+	alg := client.Algorithms()
+	if alg.KeyExchange != ssh.KeyExchangeMLKEM768X25519 {
+		t.Fatalf("期望默认协商 %s，实际得到 %q", ssh.KeyExchangeMLKEM768X25519, alg.KeyExchange)
+	}
+	if alg.HostKey != ssh.KeyAlgoMLDSA44Ed25519 {
+		t.Fatalf("期望协商主机密钥 %s，实际得到 %q", ssh.KeyAlgoMLDSA44Ed25519, alg.HostKey)
+	}
+	if !client.IsPostQuantumKEX() {
+		t.Fatal("IsPostQuantumKEX 应返回 true")
+	}
+
+	// 已信任后再次连接不再询问
+	cfg.HostKeys = &HostKeyPolicy{
+		TrustStore: store,
+		Confirm: func(HostKeyInfo) bool {
+			t.Error("已信任的抗量子主机密钥不应再次询问")
+			return false
+		},
+	}
+	mustDial(t, cfg)
+
+	// 服务器更换抗量子主机密钥必须被拒绝
+	hostComp2, err := keys.Generate(keys.MLDSA44Ed25519, "host-pq-2", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostSigner2, err := ssh.ParsePrivateKey([]byte(hostComp2.PrivateKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = srv.Close()
+	srv2 := startServer(t, devsshd.Options{
+		AuthorizedKey: userPub,
+		HostKeys:      []ssh.Signer{hostSigner2},
+	})
+	addr2 := net.JoinHostPort("127.0.0.1", strconv.Itoa(srv2.Addr().Port))
+	mismatchStore := filepath.Join(t.TempDir(), "known_hosts_changed")
+	line := knownhosts.Line([]string{knownhosts.Normalize(addr2)}, hostSigner1.PublicKey())
+	if err := os.WriteFile(mismatchStore, []byte(line+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg2 := dialConfig(srv2, &HostKeyPolicy{
+		TrustStore: mismatchStore,
+		Confirm: func(HostKeyInfo) bool {
+			t.Error("抗量子主机密钥变化时不应询问继续")
+			return true
+		},
+	})
+	cfg2.Password = ""
+	cfg2.KeyPEM = []byte(compUserKey.PrivateKey)
+	cfg2.KeyPassphrase = "pq-secret"
+	_, err = Dial(context.Background(), cfg2)
+	var changed *HostKeyChangedError
+	if !errors.As(err, &changed) {
+		t.Fatalf("抗量子主机密钥变化应返回 HostKeyChangedError，得到 %v", err)
+	}
+
+	// 2. 纯 ML-DSA-87 密钥认证
+	pure87, err := keys.Generate(keys.MLDSA87, "user-87", "tester@pq87", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub87, _, _, _, err := ssh.ParseAuthorizedKey([]byte(pure87.PublicKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv87 := startServer(t, devsshd.Options{AuthorizedKey: pub87})
+	cfg87 := dialConfig(srv87, acceptAll(t))
+	cfg87.Password = ""
+	cfg87.KeyPEM = []byte(pure87.PrivateKey)
+	client87 := mustDial(t, cfg87)
+	if !client87.IsPostQuantumKEX() {
+		t.Fatal("ML-DSA-87 会话也应开启抗量子 KEX")
 	}
 }

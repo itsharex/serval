@@ -290,6 +290,21 @@ func (v *Vault) UnlockWithKey(key []byte) error {
 	return v.unlockWith(slices.Clone(key))
 }
 
+// VerifyPassword 核验主密码是否正确，不改变保险库的解锁状态或密钥状态。
+// 密钥派生在锁外进行，期间其他方法不会被阻塞。
+func (v *Vault) VerifyPassword(password string) error {
+	snap := v.snapshot()
+	if !snap.protected {
+		return nil
+	}
+	vk, err := snap.openWith(password)
+	if err != nil {
+		return err
+	}
+	clear(vk)
+	return nil
+}
+
 func (v *Vault) unlockWith(vk []byte) error {
 	if len(vk) != chacha20poly1305.KeySize {
 		return ErrWrongPassword

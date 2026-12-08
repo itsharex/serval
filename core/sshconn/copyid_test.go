@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"serval/core/keys"
 	"serval/internal/devsshd"
 
 	"golang.org/x/crypto/ssh"
@@ -127,5 +128,47 @@ func TestDeployPublicKey(t *testing.T) {
 	}
 	if _, statErr := os.Stat(pwnFlag); statErr == nil {
 		t.Fatal("detected command injection during DeployPublicKey")
+	}
+}
+
+func TestDeployPostQuantumPublicKeys(t *testing.T) {
+	requireDevShell(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	srv := startServer(t, devsshd.Options{})
+	client := mustDial(t, dialConfig(srv, acceptAll(t)))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	comp, err := keys.Generate(keys.MLDSA44Ed25519, "comp", "alice@pq", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pure87, err := keys.Generate(keys.MLDSA87, "pq87", "bob@pq87", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, k := range []keys.Key{comp, pure87} {
+		res1, err := DeployPublicKey(ctx, client, k.PublicKey)
+		if err != nil || res1.AlreadyPresent {
+			t.Fatalf("首次部署 %s 失败: res=%+v err=%v", k.Label(), res1, err)
+		}
+		res2, err := DeployPublicKey(ctx, client, k.PublicKey)
+		if err != nil || !res2.AlreadyPresent {
+			t.Fatalf("二次部署 %s 应幂等跳过: res=%+v err=%v", k.Label(), res2, err)
+		}
+	}
+
+	authPath := filepath.Join(home, ".ssh", "authorized_keys")
+	raw, err := os.ReadFile(authPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(raw)
+	if !strings.Contains(content, comp.PublicKey) || !strings.Contains(content, pure87.PublicKey) {
+		t.Fatalf("authorized_keys 未完整写入抗量子公钥: %q", content)
 	}
 }
