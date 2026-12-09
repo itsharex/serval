@@ -25,10 +25,14 @@ type aiMCPExternalTool struct {
 }
 
 type aiMCPState struct {
-	mu       sync.Mutex
-	server   *aimcp.Server
-	token    string
-	extTools []aiMCPExternalTool
+	mu          sync.Mutex
+	server      *aimcp.Server
+	token       string
+	extTools    []aiMCPExternalTool
+	outputStore *ai.ToolOutputStore
+	tabLocks    map[int]*sync.Mutex
+	openedTabs  map[int]mcpOpenedTab
+	lastErr     string
 }
 
 func generateRandomMCPToken() string {
@@ -117,32 +121,76 @@ func (a *app) aiMCPClientConfigJSON() string {
 	return string(b)
 }
 
+func (a *app) aiMCPLastErr() string {
+	st := a.ensureAIMCPState()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.lastErr
+}
+
+func (a *app) setAIMCPLastErr(msg string) {
+	st := a.ensureAIMCPState()
+	st.mu.Lock()
+	st.lastErr = msg
+	st.mu.Unlock()
+}
+
+// mcpCustomToolSpecs 返回 MCP 专属工具（非内部 Agent 工具）的规格，按档位裁剪。
+func mcpCustomToolSpecs(tier string) []aimcp.ToolSpec {
+	var specs []aimcp.ToolSpec
+	if mcpToolAllowed(tier, "hosts_list") {
+		specs = append(specs, aimcp.ToolSpec{
+			Name:        "hosts_list",
+			Description: "列出保险库中保存的主机目录（名称、地址、端口、协议、用户、生产标记、AI 策略等元数据，不含密码、私钥与验证码秘密）。先用此工具获取 host_id，再用 sessions_open 打开会话。",
+			InputSchema: json.RawMessage(`{"type":"object","properties":{}}`),
+		})
+	}
+	if mcpToolAllowed(tier, "sessions_open") {
+		specs = append(specs, aimcp.ToolSpec{
+			Name:        "sessions_open",
+			Description: "在 Serval 中为指定已保存主机打开一个新终端会话（需人工审批确认）。只接受 hosts_list 返回的 host_id，不接受任意地址或密码；需要补录凭据或确认主机指纹时返回 needs_user_action 而非挂起。",
+			InputSchema: json.RawMessage(`{
+				"type":"object",
+				"properties":{
+					"host_id":{"type":"string","description":"hosts_list 返回的主机 ID"},
+					"activate":{"type":"boolean","description":"打开后是否切换到该标签，默认 true"},
+					"cwd":{"type":"string","description":"可选初始目录，就绪后在终端执行 cd"},
+					"reason":{"type":"string","description":"打开会话的原因（中文）"}
+				},
+				"required":["host_id"]
+			}`),
+		})
+	}
+	if mcpToolAllowed(tier, "sessions_close") {
+		specs = append(specs, aimcp.ToolSpec{
+			Name:        "sessions_close",
+			Description: "关闭一个由 MCP sessions_open 打开的终端标签。只能关闭 MCP 自己打开的标签，用户手动打开的标签会被拒绝。",
+			InputSchema: json.RawMessage(`{
+				"type":"object",
+				"properties":{
+					"tab_id":{"type":"integer","description":"sessions_open 返回的 tab_id"},
+					"reason":{"type":"string","description":"关闭原因（中文）"}
+				},
+				"required":["tab_id"]
+			}`),
+		})
+	}
+	return specs
+}
+
 func (a *app) syncAIMCPServer() {
 	if !a.local.AIMCPServerOn || !a.vaultOpen() {
 		a.stopAIMCPServer()
 		return
 	}
-	st := a.ensureAIMCPState()
-	st.mu.Lock()
-	running := st.server != nil
-	st.mu.Unlock()
-	if running {
-		return
-	}
+	// 每次同步都按当前端口/档位重启监听：避免改端口或改档位后旧监听残留、tools/list 不刷新。
+	a.stopAIMCPServer()
 
 	tok := a.aiMCPToken()
+	tier := a.mcpCapabilityTier()
 	var specs []aimcp.ToolSpec
-	allowed := map[string]bool{
-		"sessions_list": true,
-		"terminal_read": true,
-		"ssh_exec":      true,
-		"sftp_list":     true,
-		"sftp_read":     true,
-		"sftp_write":    true,
-		"sftp_edit":     true,
-	}
 	for _, td := range agentToolDefinitions() {
-		if allowed[td.Function.Name] {
+		if mcpToolAllowed(tier, td.Function.Name) {
 			specs = append(specs, aimcp.ToolSpec{
 				Name:        td.Function.Name,
 				Description: td.Function.Description,
@@ -150,11 +198,16 @@ func (a *app) syncAIMCPServer() {
 			})
 		}
 	}
+	specs = append(specs, mcpCustomToolSpecs(tier)...)
 
 	srv := aimcp.NewServer(tok, specs, a.handleBuiltinMCPToolCall)
+	srv.Version = appVersion
 	if _, err := srv.Start(a.local.AIMCPPort); err != nil {
+		a.setAIMCPLastErr(err.Error())
 		return
 	}
+	a.setAIMCPLastErr("")
+	st := a.ensureAIMCPState()
 	st.mu.Lock()
 	st.server = srv
 	st.mu.Unlock()
@@ -175,24 +228,64 @@ func (a *app) stopAIMCPServer() {
 
 func (a *app) handleBuiltinMCPToolCall(ctx context.Context, name string, args json.RawMessage) (string, bool) {
 	if !a.vaultOpen() {
-		return "Serval 保险库已锁定，无法访问会话", true
+		return "vault_locked: Serval 保险库已锁定，无法访问会话", true
 	}
+	// 档位存于本机设置（主线程写），须在主线程内读取，后台 goroutine 直读会与写侧竞态。
+	var tier string
+	if err := a.runMainSync(ctx, func() {
+		tier = a.mcpCapabilityTier()
+	}); err != nil {
+		return "读取 MCP 能力档位失败：" + err.Error(), true
+	}
+	if !mcpToolAllowed(tier, name) {
+		return fmt.Sprintf("%s: 工具 %q 未在当前能力档位 (%s) 开放", mcpErrCapabilityDenied, name, tier), true
+	}
+	switch name {
+	case "hosts_list", "sessions_open", "sessions_close":
+		a.pruneMCPOpenedTabs(ctx)
+		return a.handleMCPCustomTool(ctx, name, args)
+	}
+
+	tabID, paneID, hasTabArg := mcpTabTargetArgs(args)
 	var snap aiSessionSnapshot
 	var mode aiPermissionMode
 	var redact bool
+	var hostID string
+	var tabMissing bool
 	if err := a.runMainSync(ctx, func() {
-		snap = a.captureAISessionSnapshot()
 		mode = a.ai.mode.Peek()
 		redact = !a.local.DisableAIRedact
+		if hasTabArg {
+			t := a.tabByID(tabID)
+			if t == nil {
+				tabMissing = true
+				return
+			}
+			hostID = t.host.ID
+			snap = a.buildMCPSnapshotForTab(t, paneID)
+			return
+		}
+		snap = a.captureAISessionSnapshot()
+		if cur := a.current(); cur != nil {
+			hostID = cur.host.ID
+		}
 	}); err != nil {
 		return "获取活动会话失败：" + err.Error(), true
 	}
+	if tabMissing {
+		a.recordAIAudit(aiAuditEntry{Source: "mcp", Tool: name, Mode: mode.label(), ApprovedBy: "blocked", Summary: fmt.Sprintf("tab_id=%d", tabID), Outcome: "error"})
+		return fmt.Sprintf("%s: 未找到 tab_id=%d 的终端标签（先用 sessions_list 查看）", mcpErrTabNotFound, tabID), true
+	}
 	if snap.hostAIPolicy == hosts.AIPolicyDisabled && name != "sessions_list" {
-		return "当前主机策略禁止 AI 访问（disabled）", true
+		a.recordAIAudit(aiAuditEntry{Source: "mcp", Host: snap.hostName, Mode: mode.label(), Tool: name, ApprovedBy: "blocked", Summary: "host AIPolicy=disabled", Outcome: "error", TabID: snap.tabID, HostID: hostID})
+		return fmt.Sprintf("%s: 当前主机策略禁止 AI 访问（disabled）", mcpErrPolicyDisabled), true
 	}
 
 	// 外部 MCP 调用的非只读操作强制走 Confirm 审批门（绝不静默自动执行）
 	mcpMode := mode
+	if snap.liveMode > mcpMode {
+		mcpMode = snap.liveMode
+	}
 	if mcpMode == aiModeAuto {
 		mcpMode = aiModeConfirm
 	}
@@ -200,9 +293,14 @@ func (a *app) handleBuiltinMCPToolCall(ctx context.Context, name string, args js
 		mcpMode = aiModeObserver
 	}
 
+	// 按目标标签串行化：同一标签上的 MCP 调用不与彼此交错（与用户/AP 面板为不同通道，仍受其模式约束）。
+	lockIDs := mcpLockIDsForTool(name, args, snap)
+	unlock := a.lockMCPTabs(lockIDs)
+	defer unlock()
+
 	_, denyRe, customRedactRe := a.compiledAIRegexes()
 	turnState := &aiTurnExecState{
-		outputStore:  ai.NewToolOutputStore(),
+		outputStore:  a.mcpSharedOutputStore(),
 		redact:       redact,
 		customRedact: customRedactRe,
 		denyRegex:    denyRe,
@@ -222,6 +320,9 @@ func (a *app) handleBuiltinMCPToolCall(ctx context.Context, name string, args js
 	}
 
 	out, isErr := a.executeAgentToolStream(ctx, "", 0, snap, mcpMode, turnState, nil, call, nil)
+	if snap.tabID > 0 {
+		a.mcpMarkTabUsed(snap.tabID)
+	}
 	outcome := "ok"
 	if isErr {
 		outcome = "error"
@@ -229,13 +330,41 @@ func (a *app) handleBuiltinMCPToolCall(ctx context.Context, name string, args js
 	a.recordAIAudit(aiAuditEntry{
 		Source:     "mcp",
 		Host:       snap.hostName,
+		TabID:      snap.tabID,
+		HostID:     hostID,
 		Mode:       mcpMode.label(),
 		Tool:       name,
 		ApprovedBy: "mcp-gate",
 		Summary:    name + " " + call.Function.Arguments,
 		Outcome:    outcome,
 	})
+	if hasTabArg && !isErr && name != "sessions_list" {
+		out = fmt.Sprintf("[tab_id=%d host_name=%s]\n%s", tabID, snap.hostName, out)
+	}
 	return out, isErr
+}
+
+// mcpLockIDsForTool 返回本次调用需要串行化的标签集合。
+func mcpLockIDsForTool(name string, args json.RawMessage, snap aiSessionSnapshot) []int {
+	switch name {
+	case "sessions_list", "tool_output_read":
+		return nil
+	case "session_read":
+		if id, _, has := mcpTabTargetArgs(args); has {
+			return []int{id}
+		}
+		return nil
+	case "multi_host_exec":
+		return mcpMultiTabIDs(args)
+	default:
+		if snap.hasTab && snap.tabID > 0 {
+			return []int{snap.tabID}
+		}
+		if id, _, has := mcpTabTargetArgs(args); has {
+			return []int{id}
+		}
+		return nil
+	}
 }
 
 func (a *app) refreshExternalMCPTools() {

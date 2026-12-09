@@ -20,6 +20,8 @@ type aiAuditEntry struct {
 	Time       time.Time `json:"time"`
 	Source     string    `json:"source"` // "builtin" | "mcp"
 	Host       string    `json:"host"`
+	TabID      int       `json:"tabId,omitempty"`
+	HostID     string    `json:"hostId,omitempty"`
 	Mode       string    `json:"mode"`
 	Tool       string    `json:"tool"`
 	ApprovedBy string    `json:"approvedBy"` // "auto" | "user" | "denied" | "blocked"

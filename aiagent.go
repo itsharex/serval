@@ -382,7 +382,7 @@ func agentSystemPrompt(snap aiSessionSnapshot, mode aiPermissionMode) string {
 }
 
 func agentToolDefinitions() []ai.ToolDefinition {
-	return []ai.ToolDefinition{
+	defs := []ai.ToolDefinition{
 		{
 			Type: "function",
 			Function: ai.ToolFunction{
@@ -674,6 +674,38 @@ func agentToolDefinitions() []ai.ToolDefinition {
 			},
 		},
 	}
+	return withMCPTabParams(defs)
+}
+
+// withMCPTabParams 为会话绑定工具注入可选 tab_id/pane_id 参数：
+// 不传时仍作用于活动标签（兼容），传了则作用于指定标签/窗格。
+func withMCPTabParams(defs []ai.ToolDefinition) []ai.ToolDefinition {
+	bound := map[string]bool{
+		"host_info": true, "terminal_read": true, "ssh_exec": true,
+		"sftp_list": true, "sftp_read": true, "sftp_write": true, "sftp_edit": true,
+		"exec_start": true, "sftp_grep": true, "sftp_find": true,
+		"forward_list": true, "forward_create": true,
+	}
+	for i := range defs {
+		if !bound[defs[i].Function.Name] {
+			continue
+		}
+		var schema map[string]any
+		if err := json.Unmarshal(defs[i].Function.Parameters, &schema); err != nil {
+			continue
+		}
+		props, _ := schema["properties"].(map[string]any)
+		if props == nil {
+			props = map[string]any{}
+		}
+		props["tab_id"] = map[string]any{"type": "integer", "description": "目标终端标签页 ID（sessions_list 返回）；不传则操作当前活动标签"}
+		props["pane_id"] = map[string]any{"type": "integer", "description": "目标窗格 ID（多窗格标签时使用）；不传则使用该标签的焦点窗格"}
+		schema["properties"] = props
+		if b, err := json.Marshal(schema); err == nil {
+			defs[i].Function.Parameters = b
+		}
+	}
+	return defs
 }
 
 func isReadOnlyAgentTool(tc ai.ToolCall) bool {
@@ -1241,6 +1273,18 @@ func (a *app) executeAgentToolStream(ctx context.Context, convID string, seq uin
 			customRedact: redactRx,
 		}
 		defer turnState.close()
+	}
+	// 尊重调用方显式指定的 tab_id/pane_id：仅外部 MCP 路径（convID="" 且 seq=0）启用，
+	// 内置 AI 面板按其会话所属标签执行、审批弹窗归属不变，避免跨标签串扰。
+	if tid, pid, has := mcpTabTargetArgs(json.RawMessage(tc.Function.Arguments)); has && convID == "" && seq == 0 && (tid != snap.tabID || (pid > 0 && pid != snap.paneID)) {
+		ns, _, found, aerr := a.snapshotForTabID(ctx, tid, pid)
+		if aerr != nil {
+			return "获取目标会话失败：" + aerr.Error(), true
+		}
+		if !found {
+			return fmt.Sprintf("%s: 未找到 tab_id=%d 的终端标签", mcpErrTabNotFound, tid), true
+		}
+		snap = ns
 	}
 	snap = a.refreshAISnapshot(ctx, snap)
 	if snap.liveMode > mode {

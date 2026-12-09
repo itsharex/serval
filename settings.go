@@ -185,6 +185,9 @@ type deviceSettings struct {
 	AIMCPServerOn bool `json:"aiMCPServerOn,omitempty"`
 	// AIMCPPort 指定内置 MCP Server 监听端口（0 表示自动分配）。
 	AIMCPPort int `json:"aiMCPPort,omitempty"`
+	// AIMCPCapability 是内置 MCP Server 的能力档位："readonly"/"standard"/"full"。
+	// 空值按 standard 处理（兼容旧配置）。完整档位才会开放 sessions_open 等建连工具。
+	AIMCPCapability string `json:"aiMCPCapability,omitempty"`
 	// SyncAIChats 为真时将独立的 AI 会话加密分片（aichat.vault.json）纳入云同步与同步文件夹。默认关闭（仅本机加密保存）。
 	SyncAIChats bool `json:"syncAIChats,omitempty"`
 	// DisableDefaultMonitor 为真时，新建 SSH 会话不默认开启顶栏服务器监控。
@@ -3195,6 +3198,30 @@ func (a *app) aiRulesAndMCPSection() {
 					_ = a.saveLocal(next)
 					a.syncAIMCPServer()
 				})
+			tierOpts := []string{mcpTierReadOnly, mcpTierStandard, mcpTierFull}
+			curTier := syncedSignal(func() string {
+				return normalizeMCPCapabilityTier(a.localSig.Get().AIMCPCapability)
+			})
+			ui.Field("能力档位", func() {
+				ui.Select(curTier, tierOpts).Key("aiMCPCapabilitySelect").OnChange(func() {
+					next := a.local
+					next.AIMCPCapability = curTier.Peek()
+					_ = a.saveLocal(next)
+					a.syncAIMCPServer()
+				})
+			})
+			ui.Text("能力档位：readonly=只读查询；standard=只读+执行/写入（走审批，默认）；full=再开放打开/关闭会话、批量执行与转发创建").Style(style.FontSize(design.TextSmall), style.TextColor(style.Palette.TextMuted))
+			ui.Show(func() bool {
+				return a.localSig.Get().AIMCPServerOn && a.aiMCPServerAddr() == ""
+			}, func() {
+				ui.Text(func() string {
+					_ = a.localSig.Get()
+					if errText := a.aiMCPLastErr(); errText != "" {
+						return "监听未启动：" + errText
+					}
+					return "监听未启动（保险库未解锁时不会启动）"
+				}).Style(style.FontSize(design.TextSmall), style.TextColor(design.ColorDanger))
+			})
 			ui.Show(func() bool {
 				return a.localSig.Get().AIMCPServerOn && a.aiMCPServerAddr() != ""
 			}, func() {

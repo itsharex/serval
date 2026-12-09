@@ -25,8 +25,9 @@ type ToolSpec struct {
 
 // ToolResult 表示 MCP tools/call 返回的结构化文本结果。
 type ToolResult struct {
-	Content []ToolContent `json:"content"`
-	IsError bool          `json:"isError,omitempty"`
+	Content           []ToolContent `json:"content"`
+	StructuredContent any           `json:"structuredContent,omitempty"`
+	IsError           bool          `json:"isError,omitempty"`
 }
 
 // ToolContent 表示 MCP 工具返回的单个内容块。
@@ -62,6 +63,8 @@ type Server struct {
 	token   string
 	tools   []ToolSpec
 	handler ToolHandler
+	// Version 是 serverInfo 中上报的服务端版本；为空时回退到 "1.0.0"。
+	Version string
 
 	mu       sync.Mutex
 	listener net.Listener
@@ -177,17 +180,34 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 
 	switch req.Method {
 	case "initialize":
+		version := "1.0.0"
+		if s.Version != "" {
+			version = s.Version
+		}
+		// 协议版本协商：客户端请求了本服务端支持的版本时回显该版本，否则回退到基础版本。
+		protocolVersion := "2024-11-05"
+		var initParams struct {
+			ProtocolVersion string `json:"protocolVersion"`
+		}
+		if len(req.Params) > 0 && json.Unmarshal(req.Params, &initParams) == nil {
+			for _, supported := range []string{"2025-06-18", "2025-03-26", "2024-11-05"} {
+				if initParams.ProtocolVersion == supported {
+					protocolVersion = supported
+					break
+				}
+			}
+		}
 		writeRPC(w, rpcResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
 			Result: map[string]any{
-				"protocolVersion": "2024-11-05",
+				"protocolVersion": protocolVersion,
 				"capabilities": map[string]any{
 					"tools": map[string]any{"listChanged": false},
 				},
 				"serverInfo": map[string]any{
 					"name":    "serval-mcp",
-					"version": "1.0.0",
+					"version": version,
 				},
 			},
 		})
@@ -227,12 +247,22 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out, isErr := s.handler(r.Context(), params.Name, params.Arguments)
+		// 若文本本身是 JSON 对象/数组，同步填入 structuredContent 方便客户端免解析；
+		// 纯文本结果不受影响。
+		var structured any
+		if trimmed := strings.TrimSpace(out); strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+			var v any
+			if json.Unmarshal([]byte(trimmed), &v) == nil {
+				structured = v
+			}
+		}
 		writeRPC(w, rpcResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
 			Result: ToolResult{
-				Content: []ToolContent{{Type: "text", Text: out}},
-				IsError: isErr,
+				Content:           []ToolContent{{Type: "text", Text: out}},
+				StructuredContent: structured,
+				IsError:           isErr,
 			},
 		})
 	default:

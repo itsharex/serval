@@ -59,3 +59,56 @@ func TestMCPServerAuthListCallAndClose(t *testing.T) {
 		t.Fatalf("unexpected tools/call: isErr=%v out=%q", isErr, out)
 	}
 }
+
+func TestMCPProtocolNegotiationAndStructuredContent(t *testing.T) {
+	srv := NewServer("tok", nil, func(_ context.Context, name string, _ json.RawMessage) (string, bool) {
+		if name == "json_tool" {
+			return `{"ok":true,"n":3}`, false
+		}
+		return "plain text", false
+	})
+	srv.Version = "9.9.9"
+	addr, err := srv.Start(0)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer srv.Close()
+
+	post := func(body string) map[string]any {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, "http://"+addr+"/mcp", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer tok")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("post: %v", err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		return out
+	}
+
+	init := post(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`)
+	result, _ := init["result"].(map[string]any)
+	if result == nil || result["protocolVersion"] != "2025-06-18" {
+		t.Fatalf("应回显客户端支持的协议版本，got %v", init)
+	}
+	if si, _ := result["serverInfo"].(map[string]any); si == nil || si["version"] != "9.9.9" {
+		t.Fatalf("serverInfo.version 应使用配置的版本，got %v", result["serverInfo"])
+	}
+
+	call := post(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"json_tool","arguments":{}}}`)
+	cres, _ := call["result"].(map[string]any)
+	sc, _ := cres["structuredContent"].(map[string]any)
+	if sc == nil || sc["ok"] != true {
+		t.Fatalf("JSON 文本结果应同步 structuredContent，got %v", cres)
+	}
+
+	call2 := post(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"plain_tool","arguments":{}}}`)
+	cres2, _ := call2["result"].(map[string]any)
+	if _, has := cres2["structuredContent"]; has {
+		t.Fatalf("纯文本结果不应填 structuredContent，got %v", cres2)
+	}
+}

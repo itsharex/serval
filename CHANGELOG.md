@@ -2,6 +2,12 @@
 
 All notable changes to Serval will be documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added · 新增
+
+- **内置 MCP Server 能力补齐（分级 + 按标签寻址 + 受控建连）/ Built-in MCP Capability Tiers, Tab Addressing & Controlled Session Open**：新增三档能力档位（设置 → AI → MCP 集成）：`readonly` 只读工具集、`standard`（默认）再含执行/写入类与 `hosts_list`、`full` 再开放 `sessions_open`/`sessions_close`、`multi_host_exec` 与 `forward_create`。现有 MCP 工具新增可选 `tab_id`/`pane_id` 参数，可操作任意已打开标签（不传仍是活动标签），结果带目标标签前缀，策略/审批/审计均按目标标签判定。新增 `hosts_list`（仅目录元数据，不回密码/私钥/TOTP）、`sessions_open`（仅已保存主机，人工审批，需要补凭据或确认指纹时返回 `needs_user_action` 而非挂起，MCP 会话上限 5 个、空闲超过 30 分钟后在下次 `sessions_open`/`sessions_close` 调用时回收）与 `sessions_close`（只能关闭 MCP 自己打开的标签）。错误语义统一为稳定前缀（`tab_not_found`/`policy_disabled`/`capability_denied` 等）；同一标签的 MCP 调用串行化；审计记录补 `tabId`/`hostId`；设置页显示监听状态与最近启动错误，改端口即时重启生效；协议版本按客户端协商，JSON 结果回填 `structuredContent`，`serverInfo.version` 与应用版本对齐。Added MCP capability tiers (readonly/standard/full), optional tab_id addressing for existing tools, hosts_list/sessions_open/sessions_close with approval, per-tab serialization, richer audit fields, and protocol negotiation + structuredContent.
+
 ## [0.9.0] - 2026-12-08
 
 ### Added · 新增
