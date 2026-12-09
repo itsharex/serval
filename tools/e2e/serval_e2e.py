@@ -116,7 +116,7 @@ class Driver:
             ns = self.nodes()
             keys = [n.get("key") for n in ns]
             labels = [n.get("label") or "" for n in ns]
-            if "status" in keys:  # 窗格标题行的状态圆点，出现即会话已建立
+            if any(isinstance(k, str) and (k == "status" or k.startswith("status:")) for k in keys):  # 窗格标题行的状态圆点，出现即会话已建立
                 return seen
             if any("信任这台主机吗" in l for l in labels):
                 seen.append("指纹")
