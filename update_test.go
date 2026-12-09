@@ -209,10 +209,10 @@ func TestAppCheckForUpdatesDiscoversNewVersion(t *testing.T) {
 func TestAppAutoCheckUpdatesOnVaultReady(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(githubReleaseResponse{
-			TagName: "v0.9.9",
-			Name:    "Serval 0.9.9",
+			TagName: "v99.0.0",
+			Name:    "Serval 99.0.0",
 			Body:    "自动检测到的新版本",
-			HTMLURL: "https://github.com/jhzhang09/serval/releases/tag/v0.9.9",
+			HTMLURL: "https://github.com/jhzhang09/serval/releases/tag/v99.0.0",
 		})
 	}))
 	defer ts.Close()
@@ -225,7 +225,7 @@ func TestAppAutoCheckUpdatesOnVaultReady(t *testing.T) {
 	h.pump("启动自动检查弹出新版本浮层", func() bool { return h.a.update.sheetOpen.Peek() })
 	h.tt.Frame()
 
-	if !h.tt.HasText("发现新版本 v0.9.9") {
+	if !h.tt.HasText("发现新版本 v99.0.0") {
 		t.Fatalf("自动检查未弹出新版本浮层: texts=%q", h.tt.Texts())
 	}
 }
