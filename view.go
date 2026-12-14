@@ -218,7 +218,7 @@ func (a *app) shortcuts() {
 		ui.Shortcut(mods, ui.KeyK, a.openPalette)
 		ui.Shortcut(mods, ui.KeyI, a.toggleAI)
 		ui.Shortcut(inlineMods, ui.KeyI, a.openInlineAI)
-		ui.Shortcut(mods, ui.KeyBackslash, func() { a.sidebarOpen.Set(!a.sidebarOpen.Peek()) })
+		ui.Shortcut(mods, ui.KeyBackslash, a.toggleSidebar)
 		ui.Shortcut(mods, ui.KeyJ, a.toggleFiles)
 		ui.Shortcut(mods, ui.KeyComma, func() {
 			if !a.settingsPanel.open.Peek() {
@@ -309,7 +309,7 @@ func (a *app) handleChromeShortcut(mods ui.Modifiers, key ui.Key) bool {
 		a.openInlineAI()
 		return true
 	case mods == baseMods && key == ui.KeyBackslash:
-		a.sidebarOpen.Set(!a.sidebarOpen.Peek())
+		a.toggleSidebar()
 		return true
 	case mods == baseMods && key == ui.KeyJ:
 		a.toggleFiles()
@@ -1213,9 +1213,24 @@ func (a *app) tabBar() {
 		).
 		DragWindow().
 		Children(func() {
-			ui.Show(func() bool { return !a.sidebarOpen.Get() }, func() {
-				iconButton("panel-left", locales.ViewShowSidebar(), func() { a.sidebarOpen.Set(true) })
-			})
+			ui.ButtonBase().Key("toggleSidebar").
+				Label(func() string {
+					if a.sidebarOpen.Get() {
+						return locales.ViewHideSidebar()
+					}
+					return locales.ViewShowSidebar()
+				}).
+				Tooltip(func() string {
+					if a.sidebarOpen.Get() {
+						return locales.ViewHideSidebarShortcut(shortcutText("\\"))
+					}
+					return locales.ViewShowSidebarShortcut(shortcutText("\\"))
+				}).
+				Style(design.IconButtonStyle, design.Hover).
+				OnClick(a.toggleSidebar).
+				Children(func() {
+					ui.Icon(design.Icon("panel-left")).Style(style.FontSize(15), style.TextColor(style.Palette.TextMuted))
+				})
 			hasConnectingTabs := func() bool {
 				return len(a.tabsSig.Get()) > 0 && len(a.connectingKeys.Get()) > 0
 			}

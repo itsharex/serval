@@ -222,6 +222,7 @@ func (a *app) loadLocal() {
 	a.autoLockMinutes.Store(int32(d.AutoLockMinutes))
 	a.disableAIRedact.Store(d.DisableAIRedact)
 	a.aiAuditFile.Store(d.AIAuditFile)
+	a.sidebarOpen.Set(!d.SidebarCollapsed)
 	if d.SidebarWidth > 0 {
 		a.sidebarWidth.Set(min(max(d.SidebarWidth, 200), 360))
 	}
