@@ -3288,6 +3288,29 @@ func (a *app) toggleFiles() {
 	}
 }
 
+// toggleSidebar 切换左侧主机侧栏的展开与收起，并持久化到本机设置。
+func (a *app) toggleSidebar() {
+	a.setSidebarOpen(!a.sidebarOpen.Peek())
+}
+
+func (a *app) setSidebarOpen(open bool) {
+	if a.sidebarOpen.Peek() == open {
+		return
+	}
+	if !open {
+		a.sidebarResizing.Set(false)
+	}
+	a.sidebarOpen.Set(open)
+	if a.devicePath != "" && a.local.SidebarCollapsed != !open {
+		next := a.local
+		next.SidebarCollapsed = !open
+		_ = a.saveLocal(next)
+	}
+	if !open {
+		a.focusWorkspace()
+	}
+}
+
 // 只在用户主动收起抽屉时恢复焦点，窄窗自动切换抽屉时不从新抽屉抢走输入。
 func (a *app) focusWorkspace() {
 	if t := a.current(); t != nil && t.focus != nil && !a.hasModalOpenPeek() {

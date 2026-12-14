@@ -1990,6 +1990,30 @@ func (msgs Messages) ViewSessionEnded() string {
 	return Catalog.Format(msgs.locale, "viewSessionEnded", nil)
 }
 
+// ViewHideSidebar says "收起侧栏"
+// in the language the app shows.
+func ViewHideSidebar() string {
+	return i18n.Say(func(l string) string { return In(l).ViewHideSidebar() })
+}
+
+// ViewHideSidebar says "收起侧栏"
+// in the language of msgs.
+func (msgs Messages) ViewHideSidebar() string {
+	return Catalog.Format(msgs.locale, "viewHideSidebar", nil)
+}
+
+// ViewHideSidebarShortcut says "收起侧栏（{shortcut}）"
+// in the language the app shows.
+func ViewHideSidebarShortcut(shortcut string) string {
+	return i18n.Say(func(l string) string { return In(l).ViewHideSidebarShortcut(shortcut) })
+}
+
+// ViewHideSidebarShortcut says "收起侧栏（{shortcut}）"
+// in the language of msgs.
+func (msgs Messages) ViewHideSidebarShortcut(shortcut string) string {
+	return Catalog.Format(msgs.locale, "viewHideSidebarShortcut", map[string]any{"shortcut": shortcut})
+}
+
 // ViewShowSidebar says "显示侧栏"
 // in the language the app shows.
 func ViewShowSidebar() string {
@@ -2000,6 +2024,18 @@ func ViewShowSidebar() string {
 // in the language of msgs.
 func (msgs Messages) ViewShowSidebar() string {
 	return Catalog.Format(msgs.locale, "viewShowSidebar", nil)
+}
+
+// ViewShowSidebarShortcut says "显示侧栏（{shortcut}）"
+// in the language the app shows.
+func ViewShowSidebarShortcut(shortcut string) string {
+	return i18n.Say(func(l string) string { return In(l).ViewShowSidebarShortcut(shortcut) })
+}
+
+// ViewShowSidebarShortcut says "显示侧栏（{shortcut}）"
+// in the language of msgs.
+func (msgs Messages) ViewShowSidebarShortcut(shortcut string) string {
+	return Catalog.Format(msgs.locale, "viewShowSidebarShortcut", map[string]any{"shortcut": shortcut})
 }
 
 // ViewSplitDown says "向下拆分"

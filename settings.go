@@ -169,6 +169,8 @@ type deviceSettings struct {
 	CollapsedGroups []string `json:"collapsedGroups,omitempty"`
 	// SidebarWidth 是本机侧栏宽度（DIP），0 表示使用默认值 240。
 	SidebarWidth float32 `json:"sidebarWidth,omitempty"`
+	// SidebarCollapsed 记录本机左侧主机侧栏是否已收起，默认展开。
+	SidebarCollapsed bool `json:"sidebarCollapsed,omitempty"`
 	// FilesWidth 是本机文件抽屉宽度（DIP），0 表示使用默认值 560。
 	FilesWidth float32 `json:"filesWidth,omitempty"`
 	// AIWidth 是本机 AI 助理侧栏宽度（DIP），0 表示使用默认值 460。

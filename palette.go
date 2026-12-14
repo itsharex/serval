@@ -305,9 +305,7 @@ func (a *app) paletteItems(query string) []paletteItem {
 		action("radar", "探测主机连通性", func() { a.probeAllHosts(true) })
 	}
 	actionWithShortcut("terminal", locales.PaletteNewLocalTerminal(), shortcutText("T"), a.openLocalTerminal)
-	actionWithShortcut("panel-left", locales.PaletteToggleSidebar(), shortcutText("\\"), func() {
-		a.sidebarOpen.Update(func(v bool) bool { return !v })
-	})
+	actionWithShortcut("panel-left", locales.PaletteToggleSidebar(), shortcutText("\\"), a.toggleSidebar)
 	actionWithShortcut("plus", locales.AddHost(), shortcutText("N"), func() { a.openAdd() })
 	action("key-round", locales.ViewKeys(), a.openKeys)
 	action("globe", locales.Proxy(), a.openProxies)

@@ -327,3 +327,81 @@ func TestHomeDoesNotScrollWhenContentFits(t *testing.T) {
 		t.Fatalf("内容未溢出时首页不应滚动，标题纵坐标 %v -> %v", title.Y, after.Y)
 	}
 }
+
+func TestSidebarToggleButtonShortcutAndPersist(t *testing.T) {
+	h := newHarness(t)
+	h.a.rememberOnDevice(true)
+	h.tt.Frame()
+
+	if _, ok := h.tt.Find("收起侧栏"); !ok {
+		t.Fatal("默认展开时顶栏应显示“收起侧栏”按钮")
+	}
+	if _, ok := h.tt.Find("过滤主机"); !ok {
+		t.Fatal("默认展开时侧栏应显示“过滤主机”输入框")
+	}
+
+	h.connectDev()
+	h.click("收起侧栏")
+	h.tt.Frame()
+	if h.a.sidebarOpen.Peek() {
+		t.Fatal("点击“收起侧栏”后 sidebarOpen 应为 false")
+	}
+	if !h.a.local.SidebarCollapsed {
+		t.Fatal("点击“收起侧栏”后应持久化 SidebarCollapsed=true")
+	}
+	if _, ok := h.tt.Find("过滤主机"); ok {
+		t.Fatal("侧栏收起后不应再显示“过滤主机”输入框")
+	}
+	if _, ok := h.tt.Find("显示侧栏"); !ok {
+		t.Fatal("侧栏收起后按钮标签应切换为“显示侧栏”")
+	}
+
+	h.tt.SetTitleBar(ui.TitleBar{Height: 38, Left: 78})
+	h.tt.Frame()
+	showBtn, ok := h.tt.Find("显示侧栏")
+	if !ok {
+		t.Fatal("设置 TitleBar 后找不到“显示侧栏”按钮")
+	}
+	if showBtn.X < 78 {
+		t.Fatalf("收起态“显示侧栏”按钮不应与左侧窗口控制区重叠: box=%+v", showBtn)
+	}
+
+	h.reopen()
+	if h.a.sidebarOpen.Peek() {
+		t.Fatal("重启后侧栏应保持收起状态")
+	}
+	if _, ok := h.tt.Find("显示侧栏"); !ok {
+		t.Fatal("重启后顶栏应继续显示“显示侧栏”按钮")
+	}
+
+	h.click("显示侧栏")
+	h.tt.Frame()
+	if !h.a.sidebarOpen.Peek() {
+		t.Fatal("点击“显示侧栏”后 sidebarOpen 应为 true")
+	}
+	if h.a.local.SidebarCollapsed {
+		t.Fatal("点击“显示侧栏”后应持久化 SidebarCollapsed=false")
+	}
+	if _, ok := h.tt.Find("过滤主机"); !ok {
+		t.Fatal("展开后侧栏应恢复显示“过滤主机”输入框")
+	}
+	hideBtn, ok := h.tt.Find("收起侧栏")
+	if !ok {
+		t.Fatal("展开后按钮标签应切回“收起侧栏”")
+	}
+	if hideBtn.X < h.a.effectiveSidebarWidth() {
+		t.Fatalf("展开态“收起侧栏”按钮应位于侧栏右侧: btn=%+v sideW=%v", hideBtn, h.a.effectiveSidebarWidth())
+	}
+
+	mods := chromeShortcut()
+	h.tt.Key(mods, ui.KeyBackslash)
+	h.tt.Frame()
+	if h.a.sidebarOpen.Peek() || !h.a.local.SidebarCollapsed {
+		t.Fatalf("快捷键收起后状态异常: open=%v collapsed=%v", h.a.sidebarOpen.Peek(), h.a.local.SidebarCollapsed)
+	}
+	h.tt.Key(mods, ui.KeyBackslash)
+	h.tt.Frame()
+	if !h.a.sidebarOpen.Peek() || h.a.local.SidebarCollapsed {
+		t.Fatalf("快捷键展开后状态异常: open=%v collapsed=%v", h.a.sidebarOpen.Peek(), h.a.local.SidebarCollapsed)
+	}
+}
