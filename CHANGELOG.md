@@ -2,6 +2,17 @@
 
 All notable changes to Serval will be documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.12.1] - 2026-12-18
+
+### Added · 新增
+
+- **侧栏一键收起/展开与状态持久化 / Sidebar Collapse Toggle & Persistence**：在标签栏左侧常驻侧栏收起/展开图标按钮，与快捷键（`⌘\` / `Ctrl+Shift+\`）和命令面板统一入口；收起状态持久化到本机 `device.json` 并在下次启动时恢复。Added a persistent sidebar collapse/expand icon button on the left of the tab bar unified with the keyboard shortcut (`⌘\` / `Ctrl+Shift+\`) and command palette, persisting the collapsed state in `device.json` across restarts.
+
+### Changed · 变更
+
+- **升级至 MyGo `v1.0.0-beta.14` / Upgraded to MyGo `v1.0.0-beta.14`**：升级自 `v1.0.0-beta.11`，带来原生 UI 渲染与内存优化、macOS 外接显示器重连防冻结修复、Windows 首帧无白屏与 CJK 菜单字体回退修复、终端模式恢复与宽字符搜索高亮修复，以及应用内自更新清单元数据兼容性改进。Upgraded from `v1.0.0-beta.11`, bringing native UI rendering and memory optimizations, macOS display-reconnection freeze fixes, Windows first-frame and CJK menu font fallback fixes, terminal mode restoration and wide-character search highlight fixes, and updater manifest compatibility improvements.
+- **安全与依赖更新 / Security & Dependency Updates**：升级 `github.com/klauspost/compress` 至 `v1.20.2`（修复 zstd `DecodeAll` 崩溃安全漏洞 `GHSA-fpmh-frq8-7rj8`）、`golang.org/x/crypto` 至 `v0.61.0` 与 `golang.org/x/net` 至 `v0.65.0`。Updated `github.com/klauspost/compress` to `v1.20.2` (fixing zstd `DecodeAll` crash advisory `GHSA-fpmh-frq8-7rj8`), `golang.org/x/crypto` to `v0.61.0`, and `golang.org/x/net` to `v0.65.0`.
+
 ## [0.12.0] - 2026-12-12
 
 ### Added · 新增
