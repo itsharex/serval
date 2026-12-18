@@ -185,7 +185,7 @@ macOS 使用 `⌘`；Windows 与 Linux 使用 `Ctrl+Shift`，避免与终端内�
 | 私钥与保险库安全 | 带口令私钥导入、主密码派生、XChaCha20-Poly1305 加密落盘；`vault.json` 中无任何明文主机名、地址、密码或私钥 |
 | 跳板机、代理与转发 | 多跳指纹与密码逐跳验证、SOCKS5 / HTTP 代理、本地／远程／动态端口转发往返验证通过 |
 
-> **MyGo 1.0（已升级至 `v1.0.0-beta.11`）保留式响应式 UI 说明**：在 `v1.0.0-beta.4` 迁入保留式响应式树（`Signal`/`Memo`/`Watch`/`Show`/`For`/`DynamicOn`）、自适应亮暗令牌、声明式 `style` 与原生菜单样式的实测（Linux amd64 无头虚拟机基准）中，`BenchmarkUIFrameRender`（50 台主机稳态重绘）从 v0.11.1 的约 **1.30 ms/op、101,661 B/op、1,563 allocs/op** 降至 **9,123–9,190 ns/op（约 9.2 µs）、0 B/op、0 allocs/op**，并通过 `go tool mygo vet .` 零警告与响应式泄漏全零诊断。此前升级至 `v1.0.0-beta.7`（启用 `ui.ZStack`、CSS Grid `Columns`/`RepeatAutoFit` 与 `Size`/`Insets` 简写）及 `golang.org/x/crypto v0.60.0`（默认抗量子 KEX 与 `ML-DSA` 密钥）。
+> **MyGo 1.0（已升级至 `v1.0.0-beta.14`）保留式响应式 UI 说明**：在 `v1.0.0-beta.4` 迁入保留式响应式树（`Signal`/`Memo`/`Watch`/`Show`/`For`/`DynamicOn`）、自适应亮暗令牌、声明式 `style` 与原生菜单样式的实测（Linux amd64 无头虚拟机基准）中，`BenchmarkUIFrameRender`（50 台主机稳态重绘）从 v0.11.1 的约 **1.30 ms/op、101,661 B/op、1,563 allocs/op** 降至 **9,123–9,190 ns/op（约 9.2 µs）、0 B/op、0 allocs/op**，并通过 `go tool mygo vet .` 零警告与响应式泄漏全零诊断。此前升级至 `v1.0.0-beta.7`（启用 `ui.ZStack`、CSS Grid `Columns`/`RepeatAutoFit` 与 `Size`/`Insets` 简写）及 `golang.org/x/crypto v0.60.0`（默认抗量子 KEX 与 `ML-DSA` 密钥）。
 
 在 `beta.11` 中，AI 回复会随内容增长或窗口缩小自动跟到底部。向上滚动可暂停跟随，点击“回到底部”即可恢复。主机、代理和转发表单会为地址和端口请求字母数字或数字输入模式。
 

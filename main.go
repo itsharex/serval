@@ -56,7 +56,7 @@ func main() {
 		log.Fatal(locales.MainOpenVaultFailed(err.Error()))
 	}
 	a.devicePath = filepath.Join(dir, "device.json")
-	a.device = mygo.Secrets
+	a.device = mygoDeviceStore{}
 	a.probeDeviceSecrets()
 	if !a.unlockWithRemembered() {
 		a.reload() // 未加密时直接读出；锁定时 reload 什么都读不到，界面显示解锁页面
@@ -107,3 +107,10 @@ func main() {
 		log.Fatal(err)
 	}
 }
+
+// mygoDeviceStore 适配 mygo.Secrets 到 deviceStore 接口，不传递需要额外签名的可选参数。
+type mygoDeviceStore struct{}
+
+func (mygoDeviceStore) Get(key string) ([]byte, error)   { return mygo.Secrets.Get(key) }
+func (mygoDeviceStore) Set(key string, val []byte) error { return mygo.Secrets.Set(key, val) }
+func (mygoDeviceStore) Delete(key string) error          { return mygo.Secrets.Delete(key) }
