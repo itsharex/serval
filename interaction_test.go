@@ -33,8 +33,15 @@ func TestHostSearchScopesAndLongNames(t *testing.T) {
 }
 
 func TestSidebarKeyboardAndFilterIsolation(t *testing.T) {
-	h := newHarness(t, hosts.Host{ID: "a", Name: "node-a", Address: "127.0.0.1", User: "one", Group: "测试"},
-		hosts.Host{ID: "b", Name: "node-b", Address: "127.0.0.1", User: "two", Group: "测试"})
+	h := newHarness(t)
+	port := h.server.Addr().Port
+	if err := h.a.apply(
+		hostChange(hosts.Host{ID: "a", Name: "node-a", Address: "127.0.0.1", Port: port, User: "one", Group: "测试"}),
+		hostChange(hosts.Host{ID: "b", Name: "node-b", Address: "127.0.0.1", Port: port, User: "two", Group: "测试"}),
+	); err != nil {
+		t.Fatal(err)
+	}
+	h.tt.Frame()
 	h.click("折叠 测试")
 	h.tt.Frame()
 	h.click("过滤主机")
