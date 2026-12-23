@@ -11,7 +11,7 @@ require (
 	github.com/pkg/sftp v1.13.13
 	github.com/yuin/goldmark v1.8.8
 	go.bug.st/serial v1.8.0
-	golang.org/x/crypto v0.61.0
+	golang.org/x/crypto v0.62.0
 	golang.org/x/net v0.65.0
 	mvdan.cc/sh/v3 v3.15.0
 )
