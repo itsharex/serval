@@ -166,6 +166,14 @@ macOS uses `⌘`; Windows and Linux use `Ctrl+Shift` so terminal control keys (`
 
 All hosts, private keys, passwords, passphrases, TOTP secrets, proxies, port-forwarding rules, and snippets live in Serval's cross-platform encrypted `vault.json`. See [docs/storage.md](docs/storage.md) for the complete specification.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/vault-encryption-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/diagrams/vault-encryption-light.svg">
+  <img alt="Serval Vault Encryption & Key Derivation Architecture" src="docs/diagrams/vault-encryption-light.svg">
+</picture>
+
+*Vault path: `%AppData%\Serval\vault.json` (Windows) · `~/Library/Application Support/Serval/vault.json` (macOS). Envelope encryption separates your master password (Argon2id → KEK, never stored) from the random 32B vault key (VK → per-record XChaCha20-Poly1305 + AAD). OS credential stores hold only VK for launch auto-unlock, and password rotation re-wraps VK without re-encrypting records.*
+
 - **Per-record encryption.** Your master password derives a wrapping key via **Argon2id** to protect a random vault key, and every record is encrypted independently with **XChaCha20-Poly1305**. On disk, only record IDs, types, and versions appear in plaintext — hostnames, IP addresses, usernames, passwords, and private keys are never exposed.
 - **Zero-compromise host verification.** Serval consults `~/.ssh/known_hosts` read-only and stores trusted host keys encrypted in the vault so verified fingerprints roam across devices. Changed host keys are unconditionally rejected.
 - **Opt-in OS keychain unlock.** By default, "Remember on this device" stores only the local vault key (never your data) inside macOS Keychain, Windows Credential Manager, or Linux Secret Service, and gracefully falls back to master-password prompts on headless Linux setups.

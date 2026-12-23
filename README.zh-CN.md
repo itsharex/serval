@@ -166,6 +166,14 @@ macOS 使用 `⌘`；Windows 与 Linux 使用 `Ctrl+Shift`，避免与终端内�
 
 所有主机、私钥、密码、口令、TOTP 密钥、代理、端口转发规则与代码片段均存储在跨平台统一的加密文件 `vault.json` 中，详细格式与演进规则见 [docs/storage.md](docs/storage.md)。
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/vault-encryption-zh-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/diagrams/vault-encryption-zh-light.svg">
+  <img alt="Serval 保险库加密与密钥派生架构图" src="docs/diagrams/vault-encryption-zh-light.svg">
+</picture>
+
+*存储路径：`%AppData%\Serval\vault.json`（Windows）· `~/Library/Application Support/Serval/vault.json`（macOS）。双层信封加密将主密码（经 Argon2id 派生 KEK，永不落盘）与随机 32B 保险库主密钥（VK，用于逐条 XChaCha20-Poly1305 + AAD 认证加密）解耦；系统安全存储仅缓存 VK 供启动自动解锁，改主密码只重新包裹 VK 而无需重加密业务记录。*
+
 - **逐条记录独立加密。** 主密码经 **Argon2id** 派生密钥加密保护随机保险库密钥，每条记录再使用 **XChaCha20-Poly1305** 单独加密。磁盘文件中只有记录 ID、类型和版本号是明文，看不到任何主机名、IP 地址、密码或私钥。
 - **绝不妥协的主机密钥校验。** `~/.ssh/known_hosts` 仅作只读参考；首次连接确认的主机指纹加密写入保险库随设备同步，主机密钥变更时一律强制拒绝连接。
 - **可选本机安全存储自动解锁。** 默认勾选“在这台设备上记住”，仅将本机保险库密钥（不包含业务数据）存进 macOS 钥匙串、Windows 凭据管理器或 Linux Secret Service；无 Secret Service 的无头 Linux 环境自动优雅降级为主密码解锁。
