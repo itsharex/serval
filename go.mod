@@ -9,7 +9,7 @@ require (
 	github.com/egoist/mygo v1.0.0-beta.15
 	github.com/hexops/gotextdiff v1.0.3
 	github.com/pkg/sftp v1.13.13
-	github.com/yuin/goldmark v1.8.7
+	github.com/yuin/goldmark v1.8.8
 	go.bug.st/serial v1.8.0
 	golang.org/x/crypto v0.61.0
 	golang.org/x/net v0.65.0
