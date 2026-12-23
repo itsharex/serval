@@ -325,12 +325,12 @@ func (a *app) proxyEditPage() {
 				ui.Row().Style(s.Gap(10)).Children(func() {
 					ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 						ui.Field(locales.Address(), func() {
-							ui.TextInput(p.address).Keyboard(ui.KeyboardASCII).Placeholder("127.0.0.1").OnSubmit(a.saveProxy).Key("proxyAddress").AutoFocus()
+							ui.TextInput(p.address).Keyboard(ui.KeyboardASCII).InputMethod(false).Placeholder("127.0.0.1").OnSubmit(a.saveProxy).Key("proxyAddress").AutoFocus()
 						})
 					})
 					ui.Column().Style(s.Width(90)).Children(func() {
 						ui.Field(locales.Port(), func() {
-							ui.TextInput(p.port).Keyboard(ui.KeyboardNumber).Placeholder("1080").OnSubmit(a.saveProxy).Key("proxyPort")
+							ui.TextInput(p.port).Keyboard(ui.KeyboardNumber).InputMethod(false).Placeholder("1080").OnSubmit(a.saveProxy).Key("proxyPort")
 						})
 					})
 				})
@@ -338,7 +338,7 @@ func (a *app) proxyEditPage() {
 					ui.TextInput(p.name).Placeholder(locales.ProxyNamePlaceholder()).OnSubmit(a.saveProxy).Key("proxyName")
 				})
 				ui.Field(locales.ProxyUserOptional(), func() {
-					ui.TextInput(p.user).Keyboard(ui.KeyboardASCII).OnSubmit(a.saveProxy).Key("proxyUser")
+					ui.TextInput(p.user).Keyboard(ui.KeyboardASCII).InputMethod(false).OnSubmit(a.saveProxy).Key("proxyUser")
 				})
 				ui.Show(func() bool { return strings.TrimSpace(p.user.Get()) != "" }, func() {
 					secretClearField("proxyPassword", "proxyPasswordClear", "代理密码", locales.Password(),

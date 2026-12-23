@@ -164,7 +164,7 @@ func (a *app) hostKeyDialog() {
 // reveal 为 nil 时始终密文显示。关闭对应弹窗或锁定保险库时由状态结构体清零。
 func passwordInput(key, fieldLabel string, value *ui.Signal[string], reveal *ui.Signal[bool], configure func(*ui.TextInputElement)) ui.Element {
 	if reveal == nil {
-		ti := ui.TextInput(value).Password(true)
+		ti := ui.TextInput(value).Password(true).InputMethod(false)
 		if configure != nil {
 			configure(ti)
 		}
@@ -174,7 +174,7 @@ func passwordInput(key, fieldLabel string, value *ui.Signal[string], reveal *ui.
 	var el ui.Element
 	ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-			ti := ui.TextInput(value).Password(func() bool { return !reveal.Get() })
+			ti := ui.TextInput(value).Password(func() bool { return !reveal.Get() }).InputMethod(false)
 			if configure != nil {
 				configure(ti)
 			}

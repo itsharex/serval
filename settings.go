@@ -1131,7 +1131,7 @@ func (a *app) settingsTerminalSection() {
 						p.err.Set("")
 						a.setTerminalRightClick(rightClickModes[rightClickIdx.Peek()])
 					})
-			}).Description("选择“右键菜单”可进行复制、粘贴等操作；更改将在新打开的标签页生效。")
+			}).Description("选择“右键菜单”可进行复制、粘贴等操作；更改后已打开的终端立即生效。")
 		})
 		ui.Column().Style(design.ConfigGroup).Children(func() {
 			darkThemeIdx := syncedSignal(func() int {
@@ -3281,7 +3281,7 @@ func (a *app) aiMCPFields() {
 	}
 	ui.Field("监听端口（仅 127.0.0.1）", func() {
 		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-			ui.TextInput(p.aiMCPPortText).Keyboard(ui.KeyboardNumber).Placeholder(strconv.Itoa(defaultAIMCPPort)).
+			ui.TextInput(p.aiMCPPortText).Keyboard(ui.KeyboardNumber).InputMethod(false).Placeholder(strconv.Itoa(defaultAIMCPPort)).
 				OnSubmit(func() { applyPort() }).
 				Key("aiMCPPortInput").
 				Style(style.Width(120))
@@ -3341,7 +3341,7 @@ func (a *app) aiMCPFields() {
 
 	ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 		ui.TextInput(p.aiMCPNewName).Placeholder("名称").Key("aiMCPNewName").Style(style.Width(100))
-		ui.TextInput(p.aiMCPNewURL).Placeholder("HTTP MCP URL (如 http://127.0.0.1:8080/mcp)").Key("aiMCPNewURL").Style(style.Grow(1), style.MinWidth(0))
+		ui.TextInput(p.aiMCPNewURL).Keyboard(ui.KeyboardURL).InputMethod(false).Placeholder("HTTP MCP URL (如 http://127.0.0.1:8080/mcp)").Key("aiMCPNewURL").Style(style.Grow(1), style.MinWidth(0))
 		design.Button("添加").Key("aiMCPAddBtn").Style(style.Height(26), style.Padding(0, 10)).OnClick(func() {
 			nm := strings.TrimSpace(p.aiMCPNewName.Peek())
 			u := strings.TrimSpace(p.aiMCPNewURL.Peek())
@@ -3389,7 +3389,7 @@ func (a *app) renderAIProfileEditor() {
 	}).Description("密钥会加密保存进保险库（随同步），填入后将自动通过接口获取模型列表。")
 
 	ui.Field("Base URL", func() {
-		ui.TextInput(p.aiBaseURL).Placeholder(ai.DefaultBaseURL).OnSubmit(func() {
+		ui.TextInput(p.aiBaseURL).Keyboard(ui.KeyboardURL).InputMethod(false).Placeholder(ai.DefaultBaseURL).OnSubmit(func() {
 			a.commitAISettings()
 		}).Key("setAIBaseURL")
 	})
@@ -3424,7 +3424,7 @@ func (a *app) renderAIProfileEditor() {
 		} else {
 			ui.Field("模型名称（可选）", func() {
 				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-					ui.TextInput(p.aiModel).Placeholder("自动获取失败或不支持列表时可手动填写模型名").OnSubmit(func() {
+					ui.TextInput(p.aiModel).Keyboard(ui.KeyboardASCII).InputMethod(false).Placeholder("自动获取失败或不支持列表时可手动填写模型名").OnSubmit(func() {
 						a.commitAISettings()
 					}).Key("setAIModel").Style(style.Grow(1), style.MinWidth(0))
 
@@ -3502,12 +3502,12 @@ func (a *app) renderAIProfileEditor() {
 			})
 			ui.Column().Style(style.Width(110)).Children(func() {
 				ui.Field("上下文上限", func() {
-					ui.TextInput(p.aiContextWinText).Placeholder("如 128000").OnSubmit(a.commitAISettings).Key("setAIContextWin")
+					ui.TextInput(p.aiContextWinText).Keyboard(ui.KeyboardNumber).InputMethod(false).Placeholder("如 128000").OnSubmit(a.commitAISettings).Key("setAIContextWin")
 				})
 			})
 			ui.Column().Style(style.Width(90)).Children(func() {
 				ui.Field("最大步数", func() {
-					ui.TextInput(p.aiMaxStepsText).Placeholder("20").OnSubmit(a.commitAISettings).Key("setAIMaxSteps")
+					ui.TextInput(p.aiMaxStepsText).Keyboard(ui.KeyboardNumber).InputMethod(false).Placeholder("20").OnSubmit(a.commitAISettings).Key("setAIMaxSteps")
 				})
 			})
 		})

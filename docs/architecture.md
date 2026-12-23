@@ -222,10 +222,10 @@ hostKeyDialog → authDialog → challengeDialog → hostDialog → proxiesDialo
 
 | 依赖 | 用途 | 协议 |
 |---|---|---|
-| `github.com/egoist/mygo` v1.0.0-beta.14 | 保留式响应式原生 UI（`Signal`/`Memo`/`Watch`/`Show`/`For`/`DynamicOn`）、CSS Grid（`Columns`/`RepeatAutoFit`）、`ZStack`、声明式 `style`（含 `Size`/`Insets`/`BreakAll`）、原生菜单（`ItemStyle`/`SeparatorStyle`）、`ui/markdown`、窗口、终端插件（libghostty-vt）、玻璃插件、系统安全存储、自动化插件 | MIT |
+| `github.com/egoist/mygo` v1.0.0-beta.15 | 保留式响应式原生 UI（`Signal`/`Memo`/`Watch`/`Show`/`For`/`DynamicOn`）、CSS Grid（`Columns`/`RepeatAutoFit`）、`ZStack`、声明式 `style`（含 `Size`/`Insets`/`BreakAll`）、原生菜单（`ItemStyle`/`SeparatorStyle`）、`ui/markdown`、窗口、终端插件（libghostty-vt）、玻璃插件、系统安全存储、自动化插件 | MIT |
 | `golang.org/x/crypto` v0.61.0 | SSH（含 `mlkem768x25519-sha256`、`ssh-mldsa44-ed25519`、`ssh-mldsa-87`）、Argon2id、XChaCha20-Poly1305、knownhosts、agent | BSD-3 |
 | `golang.org/x/net/proxy` | SOCKS5 | BSD-3 |
 | `github.com/pkg/sftp` | SFTP 客户端，以及测试服务器的 SFTP 子系统 | BSD-2 |
 | `github.com/creack/pty` | 只给开发服务器用（真实 shell） | MIT |
 
-MyGo v1.0.0-beta.14 支持 macOS、Windows、Linux、浏览器以及 iOS / Android 原生 UI（`ui/mobile`），但终端插件（`plugins/terminal` / `libghostty-vt`）目前仅支持桌面端；移动端需另做适配界面并复用 `core/`（且需解决移动端 VT 仿真方案）。
+MyGo v1.0.0-beta.15 支持 macOS、Windows、Linux、浏览器以及 iOS / Android 原生 UI（`ui/mobile`），其终端插件（`plugins/terminal` / `libghostty-vt`）也已加入 iOS / Android 的 `Options.Conn` 远程流支持；但预编译移动端 `libghostty-vt` 产物以及移动端触控滚动、选字、软键盘交互仍待补齐与适配。

@@ -1796,7 +1796,7 @@ func (a *app) openAIExplain(errorText string) {
 	}
 }
 
-// openAIExplainFromActivePane 从当前同窗格近期复制内容或当前活动终端屏幕提取报错文本并启动分析。
+// openAIExplainFromActivePane 优先提取当前终端选区，其次为同窗格近期复制内容，最后回退到活动终端末尾 80 行并启动分析。
 func (a *app) openAIExplainFromActivePane() {
 	cur := a.current()
 	tabID, paneID, paneIdx, paneTotal := 0, 0, 1, 1
@@ -1821,12 +1821,22 @@ func (a *app) openAIExplainFromActivePane() {
 	}
 
 	var text, src string
-	sameTab := a.lastCopiedTabID == 0 || (tabID > 0 && a.lastCopiedTabID == tabID)
-	samePane := a.lastCopiedPaneID == 0 || (paneID > 0 && a.lastCopiedPaneID == paneID)
-	if !a.lastCopiedAt.IsZero() && time.Since(a.lastCopiedAt) <= 15*time.Second && sameTab && samePane {
-		text = strings.TrimSpace(a.lastCopiedText)
-		if text != "" {
-			src = paneName + " · 最近复制"
+	if cur != nil && cur.focus != nil && cur.focus.term != nil {
+		if sel := cur.focus.term.Selection(); sel.Selected {
+			if trimmed := strings.TrimSpace(sel.Text); trimmed != "" {
+				text = trimmed
+				src = paneName + " · 当前选区"
+			}
+		}
+	}
+	if text == "" {
+		sameTab := a.lastCopiedTabID == 0 || (tabID > 0 && a.lastCopiedTabID == tabID)
+		samePane := a.lastCopiedPaneID == 0 || (paneID > 0 && a.lastCopiedPaneID == paneID)
+		if !a.lastCopiedAt.IsZero() && time.Since(a.lastCopiedAt) <= 15*time.Second && sameTab && samePane {
+			text = strings.TrimSpace(a.lastCopiedText)
+			if text != "" {
+				src = paneName + " · 最近复制"
+			}
 		}
 	}
 	if text == "" {
@@ -4775,13 +4785,17 @@ func (a *app) aiMarkdownOptions() *markdown.Options {
 			},
 			WrapCode: true,
 			Reveal:   &markdown.Reveal{Unit: markdown.AtOnce, Fade: -1},
-			OnLink: func(url string) {
+			OnLink: func(url string) bool {
+				if strings.HasPrefix(url, "#") {
+					return false
+				}
 				if a.openURL == nil || a.openURL(url) != nil {
 					if c != nil {
 						c.WriteClipboard(url)
 					}
 					a.toast(ui.Toast{Title: "无法打开浏览器，已复制链接"})
 				}
+				return true
 			},
 			CodeBlock: func(b *markdown.CodeBlockView) {
 				curCtx := ui.Current()

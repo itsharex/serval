@@ -753,6 +753,16 @@ func TestTerminalCopyOnSelectAndRightClickPersist(t *testing.T) {
 
 	h.click("完成")
 	h.tt.Frame()
+	p := h.a.tabs[0].focus
+	h.pump("等待终端视图就绪", func() bool {
+		return p != nil && p.term != nil && p.termEl.Valid()
+	})
+	h.tt.SetClipboard("RIGHT_CLICK_LIVE_OK")
+	h.tt.RightClickAt(p.termEl.Bounds().Center())
+	h.pump("等待右键直接粘贴在已打开终端生效", func() bool {
+		return strings.Contains(p.term.Text(), "RIGHT_CLICK_LIVE_OK")
+	})
+
 	h.a.rememberOnDevice(true)
 	h.reopen()
 	if !h.a.settings.TerminalCopyOnSelect || h.a.settings.TerminalRightClick != "paste" {

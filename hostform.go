@@ -1058,7 +1058,7 @@ func (a *app) hostDialogBody(f *hostForm) {
 					ui.Row().Style(style.Gap(10)).Children(func() {
 						ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
 							ui.Field("设备路径", func() {
-								ui.TextInput(f.address).Keyboard(ui.KeyboardASCII).Placeholder("/dev/ttyUSB0 或 COM1").OnSubmit(a.saveForm).OnChange(func() {
+								ui.TextInput(f.address).Keyboard(ui.KeyboardASCII).InputMethod(false).Placeholder("/dev/ttyUSB0 或 COM1").OnSubmit(a.saveForm).OnChange(func() {
 									f.err.Set("")
 									f.testMsg.Set("")
 								}).Key("addAddress").AutoFocus()
@@ -1094,7 +1094,7 @@ func (a *app) hostDialogBody(f *hostForm) {
 					ui.Row().Style(style.Gap(10)).Children(func() {
 						ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
 							ui.Field(locales.Address(), func() {
-								ui.TextInput(f.address).Keyboard(ui.KeyboardASCII).Placeholder("example.com 或 user@host:port").OnSubmit(a.saveForm).OnChange(func() {
+								ui.TextInput(f.address).Keyboard(ui.KeyboardASCII).InputMethod(false).Placeholder("example.com 或 user@host:port").OnSubmit(a.saveForm).OnChange(func() {
 									f.err.Set("")
 									f.testMsg.Set("")
 									if user, addr, portStr, ok := parseHostAddressPaste(f.address.Peek()); ok {
@@ -1109,7 +1109,7 @@ func (a *app) hostDialogBody(f *hostForm) {
 						})
 						ui.Column().Style(style.Width(76)).Children(func() {
 							ui.Field(locales.Port(), func() {
-								ui.TextInput(f.port).Keyboard(ui.KeyboardNumber).Placeholder(func() string {
+								ui.TextInput(f.port).Keyboard(ui.KeyboardNumber).InputMethod(false).Placeholder(func() string {
 									if f.protoIdx.Get() == 1 {
 										return "23"
 									}
@@ -1122,7 +1122,7 @@ func (a *app) hostDialogBody(f *hostForm) {
 						})
 					})
 					ui.Field(locales.HostUsername(), func() {
-						ui.TextInput(f.user).Keyboard(ui.KeyboardASCII).Placeholder(func() string {
+						ui.TextInput(f.user).Keyboard(ui.KeyboardASCII).InputMethod(false).Placeholder(func() string {
 							if f.protoIdx.Get() == 1 {
 								return "可选"
 							}

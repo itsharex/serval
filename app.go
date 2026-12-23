@@ -2054,6 +2054,7 @@ func (a *app) createTerminal(t *tab, p *pane, conn shellConn, shell *sshconn.She
 		Cursor:           a.terminalCursor(),
 		Scrollback:       a.terminalScrollback(),
 		CopyOnSelect:     a.terminalCopyOnSelect(),
+		CopyVisibleOnly:  true, // 复制时省略 SGR 8 隐藏文本，避免把隐藏字符带入剪贴板
 		RightClick:       a.terminalRightClick(),
 		Padding:          terminal.Padding{X: 10, Y: 8},
 		ShellIntegration: true, // 支持 OSC 133 提示符标记：本地 zsh 自动注入，远端发送标记时在改宽前先清旧提示符避免重影
@@ -2222,17 +2223,22 @@ func (a *app) terminalTheme(windowDark bool) *terminal.Theme {
 	return design.Terminal(dark)
 }
 
-// refreshTerminals 让所有运行中的终端应用最新的字体、配色与选中复制设置。
+// refreshTerminals 让所有运行中的终端应用最新的字体、配色、选中复制与右键行为设置。
 func (a *app) refreshTerminals() {
 	font := a.terminalFont()
 	light := a.terminalTheme(false)
 	dark := a.terminalTheme(true)
 	copyOnSelect := a.terminalCopyOnSelect()
+	rightClick := a.terminalRightClick()
 	for _, t := range a.tabs {
 		t.root.each(func(p *pane) {
+			if p.term == nil {
+				return
+			}
 			p.term.SetTheme(light, dark)
 			p.term.SetFont(font)
 			p.term.SetCopyOnSelect(copyOnSelect)
+			p.term.SetRightClick(rightClick)
 		})
 	}
 }

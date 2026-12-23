@@ -327,6 +327,8 @@ func (a *app) webdavConfigFields(keys webdavFieldKeys,
 
 	ui.Field("WebDAV 服务器地址", func() {
 		ui.TextInput(server).
+			Keyboard(ui.KeyboardURL).
+			InputMethod(false).
 			Placeholder(func() string {
 				ph, _, _, _ := webdavGuideForVendor(vendor.Get())
 				return ph
@@ -336,7 +338,7 @@ func (a *app) webdavConfigFields(keys webdavFieldKeys,
 	}).Description("填服务器目录地址即可，无需手动写 /vault.json。")
 
 	ui.Field("WebDAV 账户", func() {
-		ui.TextInput(user).Placeholder("账号或邮箱").OnChange(touch).Key(keys.user)
+		ui.TextInput(user).Keyboard(ui.KeyboardASCII).InputMethod(false).Placeholder("账号或邮箱").OnChange(touch).Key(keys.user)
 	})
 
 	ui.Field("WebDAV 密码", func() {
@@ -410,6 +412,8 @@ func (a *app) s3ConfigFields(keys s3FieldKeys,
 
 	ui.Field("Endpoint 终端节点", func() {
 		ui.TextInput(endpoint).
+			Keyboard(ui.KeyboardURL).
+			InputMethod(false).
 			Placeholder(func() string { return s3MetaFor(vendor.Get()).EndpointPlaceholder }).
 			OnChange(func() {
 				applyEndpoint(endpoint.Peek())
@@ -420,6 +424,8 @@ func (a *app) s3ConfigFields(keys s3FieldKeys,
 
 	ui.Field("区域 (Region)", func() {
 		ui.TextInput(region).
+			Keyboard(ui.KeyboardASCII).
+			InputMethod(false).
 			Placeholder(func() string { return s3MetaFor(vendor.Get()).RegionPlaceholder }).
 			OnChange(touch).
 			Key(keys.region)
@@ -427,6 +433,8 @@ func (a *app) s3ConfigFields(keys s3FieldKeys,
 
 	ui.Field("存储桶 (Bucket)", func() {
 		ui.TextInput(bucket).
+			Keyboard(ui.KeyboardASCII).
+			InputMethod(false).
 			Placeholder(func() string { return s3MetaFor(vendor.Get()).BucketPlaceholder }).
 			OnChange(touch).
 			Key(keys.bucket)
@@ -434,6 +442,8 @@ func (a *app) s3ConfigFields(keys s3FieldKeys,
 
 	ui.Field("Access Key ID", func() {
 		ui.TextInput(accessID).
+			Keyboard(ui.KeyboardASCII).
+			InputMethod(false).
 			Placeholder(func() string { return s3MetaFor(vendor.Get()).AccessIDPlaceholder }).
 			OnChange(touch).
 			Key(keys.accessID)

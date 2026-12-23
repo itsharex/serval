@@ -3486,3 +3486,87 @@ func TestAIStreamFollowsEndUntilScrolledAway(t *testing.T) {
 		t.Fatalf("从历史列表返回后跳离首行，当前位置 %v", p.scroll.Y())
 	}
 }
+
+func TestAIMarkdownOptionsOnLinkAndExplainSelection(t *testing.T) {
+	var seenBodies []string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		seenBodies = append(seenBodies, string(body))
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{
+				"message": map[string]any{"role": "assistant", "content": "ok"},
+			}},
+		})
+	}))
+	defer ts.Close()
+
+	h := newHarness(t)
+	var opened []string
+	h.a.openURL = func(u string) error {
+		opened = append(opened, u)
+		return nil
+	}
+	h.a.openAI()
+	step := &aiStepRecord{Step: 1, Content: "# Section\n\n[jump](#section)"}
+	h.a.ai.turns = []aiTurn{{query: "检查", steps: []*aiStepRecord{step}}}
+	h.a.ai.touchStream()
+	h.tt.Frame()
+	opts := h.a.aiMdOpts
+	if opts == nil {
+		t.Fatal("渲染 AI Markdown 后 aiMdOpts 未初始化")
+	}
+	if handled := opts.OnLink("#section"); handled {
+		t.Fatal("内部锚点 #section 应返回 false 交由内置滚动处理")
+	}
+	if len(opened) != 0 {
+		t.Fatalf("内部锚点不应调用 openURL，实际=%v", opened)
+	}
+	target := "https://github.com/jhzhang09/serval"
+	if handled := opts.OnLink(target); !handled {
+		t.Fatal("外部链接应返回 true 表示已处理")
+	}
+	if len(opened) != 1 || opened[0] != target {
+		t.Fatalf("外部链接应调用 openURL(%q)，实际=%v", target, opened)
+	}
+
+	h.a.settings.AIBaseURL = ts.URL
+	h.a.settings.AIModel = "gpt-4o"
+	h.a.setAIKey("test-sk")
+	h.a.openLocalTerminal()
+	h.pump("等待本地终端就绪", func() bool {
+		return len(h.a.tabs) > 0 && h.a.tabs[0].focus != nil && h.a.tabs[0].focus.term != nil && h.a.tabs[0].focus.termEl.Valid()
+	})
+	p := h.a.tabs[0].focus
+	p.term.Feed([]byte("\x1b[2J\x1b[HSELECTED_BOOM_LINE\r\n"))
+	h.pump("等待终端文本渲染", func() bool {
+		h.tt.Frame()
+		return strings.Contains(p.term.Text(), "SELECTED_BOOM_LINE")
+	})
+
+	bounds := p.termEl.Bounds()
+	from := ui.Point{X: bounds.X + 10, Y: bounds.Y + 14}
+	to := ui.Point{X: bounds.X + 260, Y: bounds.Y + 14}
+	h.tt.Drag(from, to)
+	h.tt.Frame()
+	if sel := p.term.Selection(); !sel.Selected || !strings.Contains(sel.Text, "SELECTED_BOOM_LINE") {
+		t.Fatalf("终端拖拽未能选中目标文本: sel=%+v", sel)
+	}
+
+	// 新鲜剪贴板存在时，活动终端选区仍应优先。
+	h.a.lastCopiedText = "FRESH_CLIP_IGNORED"
+	h.a.lastCopiedAt = time.Now()
+	h.a.lastCopiedTabID = h.a.tabs[0].id
+	h.a.lastCopiedPaneID = p.id
+	h.a.openAIExplainFromActivePane()
+	h.pump("等待选区报错分析完成", func() bool { return !h.a.ai.loading && len(seenBodies) > 0 })
+	if !strings.Contains(h.a.ai.contextSource, "当前选区") {
+		t.Fatalf("期望 contextSource 标明当前选区，实际=%q", h.a.ai.contextSource)
+	}
+	if !strings.Contains(h.a.ai.contextError, "SELECTED_BOOM_LINE") || strings.Contains(h.a.ai.contextError, "FRESH_CLIP_IGNORED") {
+		t.Fatalf("期望优先提取当前选区而非近期复制，实际=%q", h.a.ai.contextError)
+	}
+	if !strings.Contains(seenBodies[len(seenBodies)-1], "SELECTED_BOOM_LINE") {
+		t.Fatalf("AI 请求体应包含当前选区内容，实际=%s", seenBodies[len(seenBodies)-1])
+	}
+}

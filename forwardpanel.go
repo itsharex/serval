@@ -688,12 +688,12 @@ func (a *app) forwardEditPage() {
 				ui.Row().Style(style.Gap(10)).Children(func() {
 					ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
 						ui.Field("监听地址", func() {
-							ui.TextInput(p.bindHost).Keyboard(ui.KeyboardASCII).Placeholder("127.0.0.1").OnSubmit(a.saveForward).Key("forwardBindHost")
+							ui.TextInput(p.bindHost).Keyboard(ui.KeyboardASCII).InputMethod(false).Placeholder("127.0.0.1").OnSubmit(a.saveForward).Key("forwardBindHost")
 						})
 					})
 					ui.Column().Style(style.Width(110)).Children(func() {
 						ui.Field("监听端口", func() {
-							ui.TextInput(p.bindPort).Keyboard(ui.KeyboardNumber).Placeholder("8080").OnSubmit(a.saveForward).Key("forwardBindPort")
+							ui.TextInput(p.bindPort).Keyboard(ui.KeyboardNumber).InputMethod(false).Placeholder("8080").OnSubmit(a.saveForward).Key("forwardBindPort")
 						})
 					})
 				})
@@ -704,12 +704,12 @@ func (a *app) forwardEditPage() {
 					ui.Row().Style(style.Gap(10)).Children(func() {
 						ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
 							ui.Field("目标地址", func() {
-								ui.TextInput(p.targetHost).Keyboard(ui.KeyboardASCII).Placeholder("127.0.0.1").OnSubmit(a.saveForward).Key("forwardTargetHost")
+								ui.TextInput(p.targetHost).Keyboard(ui.KeyboardASCII).InputMethod(false).Placeholder("127.0.0.1").OnSubmit(a.saveForward).Key("forwardTargetHost")
 							})
 						})
 						ui.Column().Style(style.Width(110)).Children(func() {
 							ui.Field("目标端口", func() {
-								ui.TextInput(p.targetPort).Keyboard(ui.KeyboardNumber).Placeholder("5432").OnSubmit(a.saveForward).Key("forwardTargetPort")
+								ui.TextInput(p.targetPort).Keyboard(ui.KeyboardNumber).InputMethod(false).Placeholder("5432").OnSubmit(a.saveForward).Key("forwardTargetPort")
 							})
 						})
 					})

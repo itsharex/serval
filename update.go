@@ -467,13 +467,17 @@ func (a *app) updateMarkdownOptions() *markdown.Options {
 				FontSize: design.TextSmall,
 				CodeFont: design.FontTerminal,
 			},
-			OnLink: func(url string) {
+			OnLink: func(url string) bool {
+				if strings.HasPrefix(url, "#") {
+					return false
+				}
 				if a.openURL == nil || a.openURL(url) != nil {
 					if c != nil {
 						c.WriteClipboard(url)
 					}
 					a.toast(ui.Toast{Title: "无法打开浏览器，已复制链接"})
 				}
+				return true
 			},
 		}
 	}

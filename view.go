@@ -1102,7 +1102,7 @@ func (a *app) hostRow(h hosts.Host, highlight func() string) {
 				}).
 				PopoverMenu(menu)
 			if !isFiltering {
-				row.Drag(hostDrag{ID: h.ID})
+				row.Drag(hostDrag{ID: h.ID}).DragStartDistance(6)
 			}
 			row.Children(func() {
 				ui.Show(busy, func() {
@@ -1460,6 +1460,7 @@ func (a *app) tabItem(t *tab) {
 		).
 		PopoverMenu(a.tabMenu(t)).
 		Drag(tabDrag{ID: t.id}).
+		DragStartDistance(6).
 		OnHover(hovered.Set).
 		OnDragOver(func(dragged tabDrag, over bool) {
 			if !over || dragged.ID == t.id {

@@ -599,3 +599,32 @@ func TestAppInAppUpdateInstallError(t *testing.T) {
 		t.Fatalf("安装失败后应保留重试与手动下载入口: texts=%q", h.tt.Texts())
 	}
 }
+
+func TestUpdateMarkdownOptionsOnLink(t *testing.T) {
+	h := newHarness(t)
+	var opened []string
+	h.a.openURL = func(u string) error {
+		opened = append(opened, u)
+		return nil
+	}
+	h.a.update.latest.Set(&ReleaseInfo{Version: "99.9.9", Notes: "# Changelog\n\n[jump](#changelog)"})
+	h.a.update.sheetOpen.Set(true)
+	h.tt.Frame()
+	opts := h.a.update.mdOpts
+	if opts == nil {
+		t.Fatal("渲染更新日志后 update.mdOpts 未初始化")
+	}
+	if handled := opts.OnLink("#changelog"); handled {
+		t.Fatal("内部锚点 #changelog 应返回 false 交由内置滚动处理")
+	}
+	if len(opened) != 0 {
+		t.Fatalf("内部锚点不应调用 openURL，实际=%v", opened)
+	}
+	target := "https://github.com/jhzhang09/serval"
+	if handled := opts.OnLink(target); !handled {
+		t.Fatal("外部链接应返回 true 表示已处理")
+	}
+	if len(opened) != 1 || opened[0] != target {
+		t.Fatalf("外部链接应调用 openURL(%q)，实际=%v", target, opened)
+	}
+}
